@@ -3,7 +3,7 @@
   "protocolMajor": 1,
   "id": "hikoo.gate-of-ai",
   "name": "万径通 · Gate of AI",
-  "version": "0.3.34",
+  "version": "0.1.0-beta.1",
   "kind": "composite",
   "platforms": [
     "any"
