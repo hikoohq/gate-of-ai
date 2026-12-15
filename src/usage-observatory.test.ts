@@ -145,7 +145,7 @@ test("subscription aggregation measures full duration and streaming still measur
   const origin = await http(t, (_, res) => res.writeHead(200, { "content-type": "text/event-stream" })
     .end([delta, done].map(event => "data: " + JSON.stringify(event) + "\n\n").join("")));
   const app = await oauth(t, origin);
-  app.grants.add("subscription");
+  app.grants.set("subscription", "first");
   const { endpoint } = await app.issue(await app.save("subscription", provider(origin, { protocol, authMode: "subscription", subscriptionTarget: "first" })));
   assert.deepEqual(await (await post(endpoint, { stream: false })).json(), body);
   assert.match(await (await post(endpoint, { stream: true })).text(), /response.output_text.delta/);

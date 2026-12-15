@@ -2198,12 +2198,239 @@ body:has(#gate-page) .sp-toast-viewport {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .gate-batch-import-row {
-    transition: none;
+/* ---- TODO #10: Top-level Source Wall & Converged Auth Controls (0 hex, 0 transition: all) ---- */
+
+.gate-source-switch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-space-2);
+  margin-bottom: var(--sp-space-3);
+  min-width: 0;
+}
+
+.gate-source-switch-hint {
+  margin: 0;
+  font-size: var(--sp-text-data-small);
+  color: var(--sp-ink-2);
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.gate-sub-wall-section {
+  display: grid;
+  gap: var(--sp-space-3);
+  min-width: 0;
+}
+
+.gate-sub-wall-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: var(--sp-space-2);
+  min-width: 0;
+}
+
+.gate-sub-wall-note {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-m);
+  background: var(--sp-pane-tint);
+  font-size: var(--sp-text-data-small);
+  color: var(--sp-ink-2);
+  line-height: 1.5;
+}
+
+.gate-edit-source-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-space-2);
+  padding: 8px 10px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-m);
+  background: var(--sp-pane-tint);
+  min-width: 0;
+}
+
+.gate-edit-source-info {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--sp-text-data-small);
+  color: var(--sp-ink-2);
+}
+
+.gate-edit-source-info strong {
+  color: var(--sp-ink);
+  font-weight: 600;
+}
+
+.gate-local-auth-box {
+  display: grid;
+  gap: var(--sp-space-3);
+  min-width: 0;
+}
+
+.gate-local-auth-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-m);
+  background: var(--sp-pane-tint);
+  cursor: pointer;
+  min-width: 0;
+  transition:
+    border-color var(--sp-dur-micro) var(--sp-ease-out-fast),
+    background-color var(--sp-dur-micro) var(--sp-ease-out-fast);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gate-local-auth-toggle:hover {
+    border-color: var(--sp-line-hover);
+    background: var(--sp-hover);
   }
 }
 
-:root[data-sp-reduced-motion="true"] .gate-batch-import-row {
+.gate-local-auth-toggle input {
+  flex: none;
+  margin-top: 3px;
+}
+
+.gate-local-auth-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gate-local-auth-copy strong {
+  font-size: var(--sp-text-control);
+  font-weight: 600;
+  color: var(--sp-ink);
+}
+
+.gate-local-auth-copy small {
+  font-size: var(--sp-text-data-small);
+  color: var(--sp-ink-2);
+  line-height: 1.45;
+}
+
+.gate-auth-adv-section {
+  display: grid;
+  gap: 0;
+  border-top: 1px solid var(--sp-line);
+  padding-top: var(--sp-space-2);
+  min-width: 0;
+}
+
+.gate-auth-adv-trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 6px;
+  margin-inline-start: -6px;
+  border: 0;
+  border-radius: var(--sp-radius-s);
+  background: transparent;
+  color: var(--sp-ink-2);
+  font-family: var(--sp-font-body);
+  font-size: var(--sp-text-data-small);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--sp-dur-micro) var(--sp-ease-out-fast),
+    background-color var(--sp-dur-micro) var(--sp-ease-out-fast),
+    transform 100ms var(--sp-ease-out-fast);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gate-auth-adv-trigger:hover {
+    color: var(--sp-ink);
+    background: var(--sp-hover);
+  }
+}
+
+.gate-auth-adv-trigger:active {
+  transform: scale(0.98);
+}
+
+.gate-auth-adv-trigger:focus-visible {
+  outline: 2px solid var(--sp-focus);
+  outline-offset: 1px;
+}
+
+.gate-auth-adv-chevron {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--sp-dur-micro) var(--sp-ease-out-fast);
+}
+
+.gate-auth-adv-trigger[aria-expanded="true"] .gate-auth-adv-chevron {
+  transform: scaleY(-1);
+}
+
+.gate-auth-adv-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--sp-line-gold);
+  border-radius: 999px;
+  background: var(--sp-tag-bg);
+  color: var(--sp-tag-ink);
+  font-size: var(--sp-text-data-tiny);
+  white-space: nowrap;
+}
+
+.gate-auth-adv-body {
+  padding-top: var(--sp-space-2);
+  display: grid;
+  gap: var(--sp-space-2);
+  min-width: 0;
+}
+
+.gate-auth-legacy-fallback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-space-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gate-batch-import-row,
+  .gate-local-auth-toggle,
+  .gate-auth-adv-trigger,
+  .gate-auth-adv-chevron {
+    transition: none;
+  }
+
+  .gate-auth-adv-trigger:active {
+    transform: none;
+  }
+}
+
+:root[data-sp-reduced-motion="true"] .gate-batch-import-row,
+:root[data-sp-reduced-motion="true"] .gate-local-auth-toggle,
+:root[data-sp-reduced-motion="true"] .gate-auth-adv-trigger,
+:root[data-sp-reduced-motion="true"] .gate-auth-adv-chevron {
   transition: none;
+}
+
+:root[data-sp-reduced-motion="true"] .gate-auth-adv-trigger:active {
+  transform: none;
 }

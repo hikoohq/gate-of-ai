@@ -16,6 +16,7 @@ import {
   readGatewayVirtualModels,
   type GatewayListItem,
   type ProviderAdapterInfo,
+  type SubscriptionTargetInfo,
 } from "./gateway-summary.js";
 import type { GatewayVirtualModel } from "./network-types.js";
 
@@ -1244,6 +1245,241 @@ export function applyAdapterPresetToDraft(
   return { draft: reconciled.draft, meta: nextMeta };
 }
 
+export type ProviderAuthPresetProfile =
+  | "subscription"
+  | "official-cloud"
+  | "local-no-key"
+  | "generic-custom";
+
+/**
+ * Classifies how Card 2 auth fields should be converged for a provider draft:
+ * - `subscription`: Subscription OAuth panel directly (no API/No-Key radios).
+ * - `official-cloud`: Direct API Key input + collapsible custom auth header/prefix.
+ * - `local-no-key`: Default keyless with optional opt-in API Key toggle (e.g. Ollama / LM Studio / vLLM).
+ * - `generic-custom`: Full API Key / No-Key toggle + visible custom auth header/prefix (generic-* or local custom adapter).
+ */
+export function classifyProviderAuthProfile(
+  draft: Pick<GatewayDraft, "authMode" | "adapter">,
+  adapter?: Pick<ProviderAdapterInfo, "id" | "source" | "defaultAuthMode">,
+): ProviderAuthPresetProfile {
+  if (draft.authMode === "subscription") return "subscription";
+  if (!adapter || adapter.source === "local" || adapter.id.startsWith("generic-")) {
+    return "generic-custom";
+  }
+  if (adapter.defaultAuthMode === "none") {
+    return "local-no-key";
+  }
+  return "official-cloud";
+}
+
+export function hasCustomAuthHeaderConfig(
+  draft: Pick<GatewayDraft, "authHeader" | "authPrefix" | "authPrefixNone">,
+): boolean {
+  return Boolean(draft.authHeader.trim() || draft.authPrefix.trim() || draft.authPrefixNone);
+}
+
+/**
+ * Applies a top-level Subscription OAuth target to the draft cleanly without silently clobbering
+ * user-edited id/name, and keeps auto-preset tracking aligned with `applyAdapterPresetToDraft`.
+ */
+export function applySubscriptionTargetToDraft(
+  draft: GatewayDraft,
+  target: Pick<SubscriptionTargetInfo, "targetId" | "displayName" | "baseUrl" | "protocols">,
+  meta: AutoPresetMeta,
+  options?: { existingIds?: ReadonlySet<string>; fromPresetWall?: boolean },
+): { draft: GatewayDraft; meta: AutoPresetMeta } {
+  const fromPresetWall = Boolean(options?.fromPresetWall);
+  const nextMeta: AutoPresetMeta = {
+    ...meta,
+    generatedHeaderValues: { ...meta.generatedHeaderValues },
+  };
+  const nextProtocol = target.protocols.includes(draft.protocol)
+    ? draft.protocol
+    : (target.protocols[0] ?? draft.protocol);
+  const nextUrl = target.baseUrl;
+
+  let nextId = draft.id;
+  let nextName = draft.name;
+  if (fromPresetWall) {
+    const curId = draft.id.trim();
+    if (!curId || curId === nextMeta.lastAutoPresetId) {
+      const slug = `${target.targetId.replace(/-cli$/i, "")}-sub`;
+      const generatedId = buildUniquePresetGatewayId(slug, options?.existingIds);
+      nextId = generatedId;
+      nextMeta.lastAutoPresetId = generatedId;
+    }
+    const curName = draft.name.trim();
+    if (!curName || curName === nextMeta.lastAutoPresetName) {
+      nextName = target.displayName;
+      nextMeta.lastAutoPresetName = target.displayName;
+    }
+  }
+
+  const nextEndpoints: ProtocolEndpointsDraftMap = {
+    "openai-chat": createEmptyEndpointDraft(false),
+    "openai-responses": createEmptyEndpointDraft(false),
+    "anthropic-messages": createEmptyEndpointDraft(false),
+  };
+  nextEndpoints[nextProtocol] = {
+    ...(draft.endpoints[nextProtocol] ?? createEmptyEndpointDraft(true)),
+    enabled: true,
+    upstreamUrl: nextUrl,
+  };
+  nextMeta.lastAutoPresetUrl = nextUrl;
+
+  const updated = syncDraftPrimaryFields({
+    ...draft,
+    id: nextId,
+    name: nextName,
+    authMode: "subscription",
+    subscriptionTarget: target.targetId,
+    adapter: "",
+    apiKey: "",
+    clearApiKey: false,
+    authHeader: "",
+    authPrefix: "",
+    authPrefixNone: false,
+    protocol: nextProtocol,
+    upstreamUrl: nextUrl,
+    endpoints: nextEndpoints,
+  });
+
+  const reconciled = reconcileDraftApiKeyDestination(draft, updated, {
+    forceClearOnAdapterChange: true,
+  });
+  return { draft: reconciled.draft, meta: nextMeta };
+}
+
+export interface SubscriptionLinkSnapshot {
+  gatewayId: string;
+  prev: {
+    adapter: string;
+    authMode: GatewayDraft["authMode"];
+    upstreamUrl: string;
+    protocol: GatewayProtocol;
+    endpoints: GatewayDraft["endpoints"];
+    authHeader: string;
+    authPrefix: string;
+    authPrefixNone: boolean;
+    headers: GatewayDraft["headers"];
+    id: string;
+    name: string;
+    presetMeta: AutoPresetMeta;
+  };
+  linked: {
+    adapter: string;
+    upstreamUrl: string;
+    protocol: GatewayProtocol;
+    id: string;
+    name: string;
+  };
+}
+
+export function resolveSubscriptionLinkTransition(params: {
+  subLink: "enter" | "leave";
+  gatewayId: string;
+  prev: GatewayDraft;
+  rawNext: GatewayDraft;
+  prevPresetMeta: AutoPresetMeta;
+  currentPresetMeta: AutoPresetMeta;
+  snapshot: SubscriptionLinkSnapshot | null;
+}): {
+  draft: GatewayDraft;
+  presetMeta: AutoPresetMeta;
+  snapshot: SubscriptionLinkSnapshot | null;
+} {
+  const { subLink, gatewayId, prev, rawNext, prevPresetMeta, currentPresetMeta, snapshot } = params;
+  if (subLink === "enter") {
+    if (prev.authMode !== "subscription" || !snapshot || snapshot.gatewayId !== gatewayId) {
+      return {
+        draft: rawNext,
+        presetMeta: currentPresetMeta,
+        snapshot: {
+          gatewayId,
+          prev: {
+            adapter: prev.adapter,
+            authMode: prev.authMode,
+            upstreamUrl: prev.upstreamUrl,
+            protocol: prev.protocol,
+            endpoints: prev.endpoints,
+            authHeader: prev.authHeader,
+            authPrefix: prev.authPrefix,
+            authPrefixNone: prev.authPrefixNone,
+            headers: prev.headers,
+            id: prev.id,
+            name: prev.name,
+            presetMeta: {
+              ...prevPresetMeta,
+              generatedHeaderValues: { ...prevPresetMeta.generatedHeaderValues },
+            },
+          },
+          linked: {
+            adapter: rawNext.adapter,
+            upstreamUrl: rawNext.upstreamUrl,
+            protocol: rawNext.protocol,
+            id: rawNext.id,
+            name: rawNext.name,
+          },
+        },
+      };
+    }
+    return {
+      draft: rawNext,
+      presetMeta: currentPresetMeta,
+      snapshot: {
+        gatewayId,
+        prev: snapshot.prev,
+        linked: {
+          adapter: rawNext.adapter,
+          upstreamUrl: rawNext.upstreamUrl,
+          protocol:
+            prev.protocol === snapshot.linked.protocol || rawNext.protocol !== prev.protocol
+              ? rawNext.protocol
+              : snapshot.linked.protocol,
+          id: rawNext.id,
+          name: rawNext.name,
+        },
+      },
+    };
+  }
+
+  if (prev.authMode !== "subscription" || !snapshot || snapshot.gatewayId !== gatewayId) {
+    return { draft: rawNext, presetMeta: currentPresetMeta, snapshot: null };
+  }
+
+  const restoredProto = prev.protocol === snapshot.linked.protocol ? snapshot.prev.protocol : rawNext.protocol;
+  const restoredUrl = prev.upstreamUrl === snapshot.linked.upstreamUrl ? snapshot.prev.upstreamUrl : rawNext.upstreamUrl;
+  const restoredAuthMode =
+    snapshot.prev.authMode === "subscription"
+      ? rawNext.authMode === "subscription"
+        ? "api-key"
+        : rawNext.authMode
+      : snapshot.prev.authMode;
+  const restoreId = prev.id === snapshot.linked.id;
+  const restoreName = prev.name === snapshot.linked.name;
+  const restoredPresetMeta: AutoPresetMeta = {
+    ...snapshot.prev.presetMeta,
+    generatedHeaderValues: { ...snapshot.prev.presetMeta.generatedHeaderValues },
+    lastAutoPresetId: restoreId ? snapshot.prev.presetMeta.lastAutoPresetId : currentPresetMeta.lastAutoPresetId,
+    lastAutoPresetName: restoreName ? snapshot.prev.presetMeta.lastAutoPresetName : currentPresetMeta.lastAutoPresetName,
+  };
+  const nextDraft = syncDraftPrimaryFields({
+    ...rawNext,
+    adapter: prev.adapter === snapshot.linked.adapter ? snapshot.prev.adapter : rawNext.adapter,
+    authMode: restoredAuthMode,
+    upstreamUrl: restoredUrl,
+    protocol: restoredProto,
+    endpoints: prev.upstreamUrl === snapshot.linked.upstreamUrl ? snapshot.prev.endpoints : rawNext.endpoints,
+    authHeader: snapshot.prev.authHeader,
+    authPrefix: snapshot.prev.authPrefix,
+    authPrefixNone: snapshot.prev.authPrefixNone,
+    headers: snapshot.prev.headers,
+    id: restoreId ? snapshot.prev.id : rawNext.id,
+    name: restoreName ? snapshot.prev.name : rawNext.name,
+  });
+  return { draft: nextDraft, presetMeta: restoredPresetMeta, snapshot: null };
+}
+
 export function findDisallowedRetryCodes(raw: string): number[] {
   return raw
     .split(/[\s,，]+/)
@@ -1498,7 +1734,7 @@ export function buildGatewayPayload(
     id,
     document: doc,
     ...(allowDraftApiKey ? { apiKey: draft.apiKey } : {}),
-    ...((draft.authMode === "api-key" && draft.clearApiKey) || draft.authMode === "subscription" ? { clearApiKey: true } : {}),
+    ...(draft.clearApiKey ? { clearApiKey: true } : {}),
     ...(canUseOpenRouterMgmt && trimmedMgmtKey && !draft.clearManagementKey ? { managementKey: trimmedMgmtKey } : {}),
     ...(canUseOpenRouterMgmt && draft.clearManagementKey ? { clearManagementKey: true } : {}),
     ...(isCustomProxy && draft.proxyUsername ? { proxyUsername: draft.proxyUsername } : {}),

@@ -10,6 +10,7 @@ import {
   GROUP_SECTIONS,
   PROVIDER_SECTIONS,
   applyAdapterPresetToDraft,
+  applySubscriptionTargetToDraft,
   buildGatewayPayload,
   canonicalModelRow,
   copyGatewaySection,
@@ -26,6 +27,7 @@ import {
   positiveSafeInt,
   readGatewayUserTags,
   reconcileDraftApiKeyDestination,
+  resolveSubscriptionLinkTransition,
   updateProtocolEndpointDraft,
   type AutoPresetMeta,
   type GatewayDraft,
@@ -40,6 +42,7 @@ import {
   type LocalAdapterIssue,
   type LocalAdapterRecord,
   type ProviderAdapterInfo,
+  type SubscriptionLinkSnapshot,
   type SubscriptionTargetInfo,
 } from "./gateway-draft.js";
 import { gt } from "./i18n.js";
@@ -185,11 +188,7 @@ export function useGatewayController() {
   const creatingRef = useRef(creating); creatingRef.current = creating;
   const selectedRef = useRef(selected); selectedRef.current = selected;
   const preCreateRef = useRef<{ id: string; entryKind: GatewayListItem["entryKind"] } | null>(null);
-  const subLinkSnapshotRef = useRef<{
-    gatewayId: string;
-    prev: { adapter: string; upstreamUrl: string; protocol: GatewayProtocol };
-    linked: { adapter: string; upstreamUrl: string; protocol: GatewayProtocol };
-  } | null>(null);
+  const subLinkSnapshotRef = useRef<SubscriptionLinkSnapshot | null>(null);
   const deleteTargetRef = useRef(deleteTarget); deleteTargetRef.current = deleteTarget;
   const mountedRef = useRef(true);
 
@@ -669,6 +668,10 @@ export function useGatewayController() {
         subLink?: "enter" | "leave";
       },
     ) => {
+      const prevPresetMeta: AutoPresetMeta = {
+        ...presetMetaRef.current,
+        generatedHeaderValues: { ...presetMetaRef.current.generatedHeaderValues },
+      };
       if (options?.touchAuth) presetMetaRef.current.authTouchedByUser = true;
       if (options?.bumpApiKeySeq) setApiKeyEditSeq((n) => n + 1);
       if (options?.bumpProxyCredSeq) setProxyCredEditSeq((n) => n + 1);
@@ -677,39 +680,19 @@ export function useGatewayController() {
       const gatewayId = creatingRef.current ? "__create__" : (selectedRef.current?.id ?? "");
       const prev = draftRef.current;
       let rawNext = updater(prev);
-      if (subLink === "enter") {
-        const existing = subLinkSnapshotRef.current;
-        if (prev.authMode !== "subscription" || !existing || existing.gatewayId !== gatewayId) {
-          subLinkSnapshotRef.current = {
-            gatewayId,
-            prev: { adapter: prev.adapter, upstreamUrl: prev.upstreamUrl, protocol: prev.protocol },
-            linked: { adapter: rawNext.adapter, upstreamUrl: rawNext.upstreamUrl, protocol: rawNext.protocol },
-          };
-        } else {
-          subLinkSnapshotRef.current = {
-            gatewayId,
-            prev: existing.prev,
-            linked: {
-              adapter: rawNext.adapter,
-              upstreamUrl: rawNext.upstreamUrl,
-              protocol:
-                prev.protocol === existing.linked.protocol || rawNext.protocol !== prev.protocol
-                  ? rawNext.protocol
-                  : existing.linked.protocol,
-            },
-          };
-        }
-      } else if (subLink === "leave") {
-        const snap = subLinkSnapshotRef.current;
-        subLinkSnapshotRef.current = null;
-        if (prev.authMode === "subscription" && snap && snap.gatewayId === gatewayId) {
-          rawNext = {
-            ...rawNext,
-            adapter: prev.adapter === snap.linked.adapter ? snap.prev.adapter : rawNext.adapter,
-            upstreamUrl: prev.upstreamUrl === snap.linked.upstreamUrl ? snap.prev.upstreamUrl : rawNext.upstreamUrl,
-            protocol: prev.protocol === snap.linked.protocol ? snap.prev.protocol : rawNext.protocol,
-          };
-        }
+      if (subLink) {
+        const transitioned = resolveSubscriptionLinkTransition({
+          subLink,
+          gatewayId,
+          prev,
+          rawNext,
+          prevPresetMeta,
+          currentPresetMeta: presetMetaRef.current,
+          snapshot: subLinkSnapshotRef.current,
+        });
+        rawNext = transitioned.draft;
+        presetMetaRef.current = transitioned.presetMeta;
+        subLinkSnapshotRef.current = transitioned.snapshot;
       }
       const reconciled = reconcileDraftApiKeyDestination(prev, rawNext);
       draftRef.current = reconciled.draft;
@@ -780,6 +763,65 @@ export function useGatewayController() {
       applyAdapterToDraft(presetId, preset, "preset");
     },
     [adapters, applyAdapterToDraft],
+  );
+
+  const handleSelectSubscriptionPreset = useCallback(
+    (targetId: string) => {
+      if (!targetId) return;
+      const target = subscriptionTargets.find((item) => item.targetId === targetId);
+      if (!target) return;
+      const existingIds = new Set(listStateRef.current.gateways.map((g) => g.id));
+      handleDraftChange(
+        (prev) => {
+          const applied = applySubscriptionTargetToDraft(prev, target, presetMetaRef.current, {
+            existingIds,
+            fromPresetWall: creatingRef.current,
+          });
+          presetMetaRef.current = applied.meta;
+          return applied.draft;
+        },
+        { invalidateTest: true, touchAuth: true, bumpApiKeySeq: true, subLink: "enter" },
+      );
+    },
+    [handleDraftChange, subscriptionTargets],
+  );
+
+  const handleSwitchSourceMode = useCallback(
+    (mode: "api" | "subscription") => {
+      const cur = draftRef.current;
+      if (mode === "subscription") {
+        if (cur.authMode === "subscription") return;
+        const targetId =
+          cur.subscriptionTarget && subscriptionTargets.some((t) => t.targetId === cur.subscriptionTarget)
+            ? cur.subscriptionTarget
+            : subscriptionTargets[0]?.targetId;
+        if (targetId) {
+          handleSelectSubscriptionPreset(targetId);
+        } else {
+          handleDraftChange(
+            (prev) => ({
+              ...prev,
+              authMode: "subscription",
+              adapter: "",
+              apiKey: "",
+              clearApiKey: false,
+            }),
+            { invalidateTest: true, touchAuth: true, bumpApiKeySeq: true, subLink: "enter" },
+          );
+        }
+        return;
+      }
+      if (cur.authMode !== "subscription") return;
+      handleDraftChange(
+        (prev) => ({
+          ...prev,
+          authMode: "api-key",
+          subscriptionTarget: "",
+        }),
+        { invalidateTest: true, touchAuth: true, subLink: "leave" },
+      );
+    },
+    [handleDraftChange, handleSelectSubscriptionPreset, subscriptionTargets],
   );
 
   const applySectionSaveSuccess = useCallback(
@@ -1394,7 +1436,7 @@ export function useGatewayController() {
     apiKeyEditSeq, proxyCredEditSeq,
     editorGen, providerCount, groupCount, attentionCount, allUserTags,
     openEditor, startDerivedGroup, handleResetDraft, handleResetSection, clearSelection, cancelCreate, withDiscardGuard, refresh,
-    handleSelectGateway, handleDraftChange, handleAdapterChange, handleSelectPreset, handleSave, handleSaveSection,
+    handleSelectGateway, handleDraftChange, handleAdapterChange, handleSelectPreset, handleSelectSubscriptionPreset, handleSwitchSourceMode, handleSave, handleSaveSection,
     handleLocalAdapterSaved, handleLocalAdapterDeleted,
     handleSaveGatewayUserTags, handleSaveNodeUserTags, handleTest,
     handleConfirmDelete, handleCooldownExpired, handleModelsFetched, handlePickDefault, handlePickMapping, handleMergedProviders, collectRemoteDraft,

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   Button,
+  CascadingModelSelect,
   ConfigSectionCard,
   Field,
   Notice,
@@ -9,6 +10,7 @@ import {
   SaveBoundaryPill,
   StatusBadge,
   useUiLocale,
+  type CascadingModelOption,
   type PaperComboboxOption,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayCachedModels } from "../../../src/contract.js";
@@ -356,24 +358,60 @@ export function ProtocolEndpointsCard({
                 htmlFor={`${idPrefix}-defmodel-${effectiveProto}`}
                 className="gate-field-compact"
               >
-                <input
-                  id={`${idPrefix}-defmodel-${effectiveProto}`}
-                  className="sp-input sp-input--mono"
-                  name={`defaultModel-${effectiveProto}`}
-                  value={endpoint.defaultModel}
-                  placeholder={gt("gate.models.defaultPh")}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    onDraftChange(
-                      (prev) =>
-                        updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
-                          ...ep,
-                          defaultModel: value,
-                        })),
-                      { invalidateTest: true },
-                    );
-                  }}
-                />
+                {(() => {
+                  const byId = new Map<string, CascadingModelOption>();
+                  for (const row of endpoint.models) {
+                    const mid = row.id.trim();
+                    if (!mid || byId.has(mid)) continue;
+                    byId.set(mid, {
+                      id: mid,
+                      ...(row.requestModel.trim() && row.requestModel.trim() !== mid
+                        ? { description: row.requestModel.trim() }
+                        : {}),
+                      ...(row.contextLength ? { contextLength: row.contextLength } : {}),
+                      ...(endpoint.defaultModel.trim() === mid ? { isDefault: true } : {}),
+                    });
+                  }
+                  const cachedModels =
+                    selected?.cachedModelsByProtocol?.[effectiveProto]?.models ??
+                    (effectiveProto === selected?.protocol ? selected?.cachedModels?.models : undefined) ??
+                    [];
+                  for (const rm of cachedModels) {
+                    if (!rm.id || byId.has(rm.id)) continue;
+                    byId.set(rm.id, {
+                      id: rm.id,
+                      ...(rm.name && rm.name !== rm.id ? { label: rm.name } : {}),
+                      ...(rm.contextLength ? { contextLength: rm.contextLength } : {}),
+                    });
+                  }
+                  const defaultModelOptions = Array.from(byId.values());
+                  return (
+                    <CascadingModelSelect
+                      id={`${idPrefix}-defmodel-${effectiveProto}`}
+                      name={`defaultModel-${effectiveProto}`}
+                      value={endpoint.defaultModel}
+                      options={defaultModelOptions}
+                      placeholder={gt("gate.models.defaultPh")}
+                      ariaLabel={
+                        isSubscription
+                          ? gt("gate.models.defaultLabel")
+                          : gt("gate.proto.defModelLabel", { proto: PROTOCOL_SHORT[effectiveProto] })
+                      }
+                      mono
+                      clearable
+                      onChange={(value) => {
+                        onDraftChange(
+                          (prev) =>
+                            updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                              ...ep,
+                              defaultModel: value,
+                            })),
+                          { invalidateTest: true },
+                        );
+                      }}
+                    />
+                  );
+                })()}
               </Field>
 
               <div className="sp-field">

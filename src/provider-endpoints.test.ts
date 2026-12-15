@@ -25,7 +25,7 @@ test("one provider serves native endpoint protocols, bridges a model, and keeps 
   const app = await setup(t);
   const requestModel = "native-upstream";
   const limits = { contextLength: 256_000, maxOutputTokens: 16_384 };
-  const document = { ...provider(origin + "/chat/v1", { authMode: "api-key", defaultModel: "chat" }), endpoints: {
+  const document = { ...provider(origin + "/chat/v1", { authMode: "api-key", authPrefix: "Bearer ", defaultModel: "chat" }), endpoints: {
     "anthropic-messages": { upstreamUrl: origin + "/native", defaultModel: "native",
       models: [{ id: "native", requestModel, ...limits }] },
   } };
@@ -111,7 +111,7 @@ test("merge previews real destinations and migrates source references before del
     return { document: (await readResource(home, "identity", id)).document };
   } });
   home = app.home;
-  const target = provider("https://provider.example/chat", { authMode: "api-key", defaultModel: "chat" });
+  const target = provider("https://provider.example/chat", { authMode: "api-key", authPrefix: "Bearer ", defaultModel: "chat" });
   const source = provider("https://provider.example/native", { authMode: "api-key", protocol: "anthropic-messages", defaultModel: "native" });
   await app.save("chat", target, { apiKey });
   await app.save("messages", source, { apiKey });

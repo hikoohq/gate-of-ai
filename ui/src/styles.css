@@ -14,6 +14,7 @@
 @import "@hikoo-core/ai-weaver-ui/styles/paper-card.css";
 @import "@hikoo-core/ai-weaver-ui/styles/paper-card-back.css";
 @import "@hikoo-core/ai-weaver-ui/styles/paper-filter.css";
+@import "@hikoo-core/ai-weaver-ui/styles/cascading-model-select.css";
 @import "@hikoo-core/ai-weaver-ui/styles/harness-panel.css";
 @import "@hikoo-core/ai-weaver-ui/styles/harness-matrix.css";
 @import "@hikoo-core/ai-weaver-ui/styles/harness-accounts.css";

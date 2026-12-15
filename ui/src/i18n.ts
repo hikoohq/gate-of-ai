@@ -454,19 +454,25 @@ export const GATE_MESSAGES = {
   },
   "gate.conn.authMode.none.title": { "zh-CN": "无需密钥（本地上游）", en: "No Key (Local Upstream)" },
   "gate.conn.authMode.none.desc": {
-    "zh-CN": "适用于本机 Ollama / vLLM 等免鉴权接口，保存时自动清理旧密。",
-    en: "For unauthenticated local services like Ollama / vLLM; clears old keys on save.",
+    "zh-CN": "适用于本机 Ollama / vLLM 等免鉴权接口，不向上游发送鉴权头；已有 API Key 仍保留在 Vault，直至显式清除。",
+    en: "For unauthenticated local services like Ollama / vLLM (no auth header sent). Any saved API Key remains in Vault until explicitly cleared.",
   },
   "gate.conn.authMode.sub.title": { "zh-CN": "订阅 OAuth（Harness 托管）", en: "Subscription OAuth (Harness Managed)" },
   "gate.conn.authMode.sub.desc": {
     "zh-CN": "通过浏览器授权官方订阅账号，刷新令牌仅存本地 Vault，锁定官方端点。",
     en: "Authorize official subscription via browser; refresh tokens stay in Vault with locked endpoints.",
   },
-  "gate.conn.warnRevokeSub": { "zh-CN": "保存时将自动清除当前网关在 Vault 中已存的订阅 OAuth 凭据。", en: "Saving will clear stored subscription OAuth credentials from Vault." },
-  "gate.conn.infoClearApiKey": { "zh-CN": "切换为订阅 OAuth 模式并保存后，将自动清除该网关原有 API Key。", en: "Switching to Subscription OAuth and saving will clear the existing API Key." },
+  "gate.conn.warnRevokeSub": {
+    "zh-CN": "切换为 API 接入后，Vault 中已授权的订阅 OAuth 凭据仍会保留，切回订阅模式可直接复用（如需彻底解除请显式登出）。",
+    en: "Switching to API access keeps your Vault OAuth credentials intact so you can switch back anytime (log out explicitly to revoke).",
+  },
+  "gate.conn.infoClearApiKey": {
+    "zh-CN": "切换为订阅 OAuth 模式后仅使用订阅凭据，Vault 中已保存的 API Key 仍会保留，切回 API 模式可直接复用。",
+    en: "Subscription OAuth uses only OAuth tokens while preserving your stored API Key in Vault for switching back.",
+  },
   "gate.conn.infoNoKey": {
-    "zh-CN": "无需密钥模式不向上游发送鉴权头（适用于本机 Ollama / vLLM 等服务）；保存时将自动清除该网关在 Vault 中可能残留的旧密钥。",
-    en: "No auth header is sent upstream (ideal for local Ollama/vLLM). Any leftover Vault key is cleared on save.",
+    "zh-CN": "无需密钥模式不向上游发送鉴权头（适用于本机 Ollama / vLLM 等服务）；若此前保存过 API Key，Vault 凭据仍会保留（切回开启即可复用或显式清除）。",
+    en: "No auth header is sent upstream (ideal for local Ollama/vLLM). Any saved API Key stays in Vault until you re-enable or explicitly clear it.",
   },
   "gate.conn.apiKey.label": { "zh-CN": "上游 API Key（仅存本地 Vault）", en: "Upstream API Key (Local Vault Only)" },
   "gate.conn.apiKey.phSaved": { "zh-CN": "Vault 已加密存储（留空沿用当前密钥，输入即覆盖）", en: "Encrypted in Vault (leave blank to keep, type to overwrite)" },
@@ -2272,6 +2278,46 @@ export const GATE_MESSAGES = {
     "zh-CN": "已将 {sources} 个来源供应商合并至「{name}」（同步迁移 {identities} 个身份、{groups} 个模型组、{keys} 个导出 Key）。",
     en: "Merged {sources} source provider(s) into \"{name}\" ({identities} identities, {groups} groups, {keys} export keys migrated).",
   },
+  // TODO #10: Top-level source switch & converged auth UI
+  "gate.source.title": { "zh-CN": "选择接入来源与供应商预设", en: "Choose Source & Provider Preset" },
+  "gate.source.sub": {
+    "zh-CN": "先选择 API 供应商预设或订阅 OAuth 登录；切换来源时边界独立，不会互相覆盖配置。",
+    en: "Choose an API provider preset or Subscription OAuth first—switching sources keeps boundaries clean without overwriting fields.",
+  },
+  "gate.source.aria": { "zh-CN": "供应商接入来源", en: "Provider connection source" },
+  "gate.source.tabApi": { "zh-CN": "API 供应商预设", en: "API Provider Presets" },
+  "gate.source.tabSub": { "zh-CN": "订阅 OAuth 登录", en: "Subscription OAuth" },
+  "gate.source.subHint": {
+    "zh-CN": "复用本机官方订阅账号登录，自动锁定官方协议与端点地址，无需手动填写 API Key。",
+    en: "Reuse an official subscription login via Harness OAuth. Protocol and official endpoint are locked automatically—no API Key required.",
+  },
+  "gate.source.subPill": { "zh-CN": "订阅 OAuth", en: "Subscription OAuth" },
+  "gate.source.subBadge": { "zh-CN": "官方订阅", en: "Subscription" },
+  "gate.source.subSelectedNote": {
+    "zh-CN": "已选择「{name}」订阅 OAuth，端点与协议已锁定为官方地址，保存后即可在下方完成授权登录。",
+    en: "Selected Subscription OAuth for {name}. Endpoint and protocol are locked to the official host—save and authorize below.",
+  },
+  "gate.source.editLabel": { "zh-CN": "当前接入方式", en: "Connection Source" },
+  "gate.source.editApi": { "zh-CN": "API 供应商接入", en: "API Provider" },
+  "gate.source.editSub": { "zh-CN": "订阅 OAuth 登录", en: "Subscription OAuth" },
+  "gate.source.switchToSub": { "zh-CN": "改用订阅 OAuth", en: "Switch to Subscription OAuth" },
+  "gate.source.switchToApi": { "zh-CN": "改用 API 供应商", en: "Switch to API Provider" },
+  "gate.conn.advHeader.toggle": { "zh-CN": "高级：自定义鉴权头与前缀", en: "Advanced: Custom Auth Header & Prefix" },
+  "gate.conn.advHeader.configured": { "zh-CN": "已自定义", en: "Customized" },
+  "gate.conn.advHeader.hint": {
+    "zh-CN": "官方云预设已按协议内置标准鉴权头（默认 {header}），仅在代理中转或特殊网关要求不同 Header 时需要修改。",
+    en: "Official cloud presets already configure standard auth headers ({header}). Change this only when routing through a custom proxy.",
+  },
+  "gate.conn.localKey.toggleTitle": { "zh-CN": "启用 API Key 鉴权（可选）", en: "Enable API Key Auth (optional)" },
+  "gate.conn.localKey.toggleDesc": {
+    "zh-CN": "本地服务默认免 Key 直连；如果本机或局域网服务开启了鉴权校验，可勾选此处按需填写 API Key。",
+    en: "Local servers connect without a key by default. Enable this if your local or LAN instance requires an API Key.",
+  },
+  "gate.conn.legacyNoKeyWarn": {
+    "zh-CN": "当前保留了存量免 Key 配置，官方云供应商通常需要 API Key 才能正常请求。",
+    en: "This official cloud provider currently keeps a legacy keyless config. Official endpoints typically require an API Key.",
+  },
+  "gate.conn.legacySwitchApiKey": { "zh-CN": "切换为 API Key 鉴权", en: "Switch to API Key" },
 } as const satisfies MessageBundle;
 
 i18n.register(GATE_MESSAGES);

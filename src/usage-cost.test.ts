@@ -159,7 +159,7 @@ test("API and subscription billing stay separate through auth changes and reload
 test("Direct and group requests record subscription billing at the provider", { timeout: 5000 }, async (t) => {
   const origin = await http(t, (_, res) => json(res, { id: "response-fixture", usage: { input_tokens: 5, output_tokens: 3 } }));
   const app = await oauth(t, origin);
-  app.grants.add("metered");
+  app.grants.set("metered", "first");
   const sub = await app.save("metered", provider(origin, { authMode: "subscription", subscriptionTarget: "first", protocol }));
   const pool = await app.save("pool", group([sub.id], { protocol }));
   for (const gateway of [sub, pool]) {

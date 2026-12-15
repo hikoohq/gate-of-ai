@@ -4,10 +4,10 @@ import type { GatewayGroupStrategy, GatewayProtocol } from "@hikoo-core/ai-scrol
 import {
   AnimatedCollapse,
   Button,
+  CascadingModelSelect,
   ConfigSectionCard,
   Field,
   Notice,
-  PaperCombobox,
   QuotaPoolMatrix,
   SaveBoundaryPill,
   Select,
@@ -15,6 +15,7 @@ import {
   formatVortexError,
   useUiBridge,
   useUiLocale,
+  type CascadingModelOption,
   type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
 import {
@@ -83,26 +84,30 @@ function parseMatrixRowIndex(rowId: string): number {
 function buildRouteModelOptions(
   target: GatewayListItem | undefined,
   remoteModels: readonly GatewayRemoteModel[] | undefined,
-): SelectOptionItem[] {
+): CascadingModelOption[] {
   if (!target) return [];
-  const byUpstream = new Map<string, string>();
+  const byUpstream = new Map<string, CascadingModelOption>();
   for (const m of collectProviderCatalogModels(target)) {
     const upstreamId = m.requestModel?.trim() || m.id;
     if (!byUpstream.has(upstreamId)) {
-      const label = m.requestModel && m.requestModel !== m.id
-        ? `${upstreamId} (${m.id})`
-        : m.isDefault
-          ? gt("gate.group.route.defaultTag", { id: upstreamId })
-          : upstreamId;
-      byUpstream.set(upstreamId, label);
+      byUpstream.set(upstreamId, {
+        id: upstreamId,
+        ...(m.requestModel && m.requestModel !== m.id ? { description: m.id } : {}),
+        ...(m.contextLength ? { contextLength: m.contextLength } : {}),
+        ...(m.isDefault ? { isDefault: true } : {}),
+      });
     }
   }
   for (const rm of remoteModels ?? []) {
     if (!byUpstream.has(rm.id)) {
-      byUpstream.set(rm.id, rm.name && rm.name !== rm.id ? `${rm.id} · ${rm.name}` : rm.id);
+      byUpstream.set(rm.id, {
+        id: rm.id,
+        ...(rm.name && rm.name !== rm.id ? { label: rm.name } : {}),
+        ...(rm.contextLength ? { contextLength: rm.contextLength } : {}),
+      });
     }
   }
-  return Array.from(byUpstream.entries(), ([value, label]) => ({ value, label }));
+  return Array.from(byUpstream.values());
 }
 
 function summarizeVmRoutes(vm: VirtualModelDraft, byId: ReadonlyMap<string, GatewayListItem>): string {
@@ -658,11 +663,12 @@ export function ModelGroupForm({
                 onChange={(value) => handlers.onUpdate(idx, { gatewayId: value })}
               />
               <div className="gate-chain-model-input">
-                <PaperCombobox
+                <CascadingModelSelect
                   ariaLabel={gt("gate.group.route.modelAria", { n: idx + 1 })}
                   value={route.model}
                   options={modelOptions}
                   mono
+                  clearable
                   placeholder={gt("gate.group.route.modelPh")}
                   onChange={(val) => handlers.onUpdate(idx, { model: val })}
                 />

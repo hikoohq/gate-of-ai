@@ -77,7 +77,7 @@ export async function setup(t: TestContext, adapter?: ExternalAdapter, extra?: E
   const home = await mkdtemp(join(tmpdir(), "gate-of-ai-"));
   const secrets = new Map<string, string>(), rejectedCommits = new Set<string>(), rejectedSecrets = new Set<string>();
   const confirmed = new Map<string, string>();
-  const statusLookups: string[] = [];
+  const statusLookups: string[] = [], authorizedKeyReads: string[] = [];
   const tags: UserTagsStoreFile = { specVersion: "1", items: {} };
   const events = new EventEmitter();
   const status = (id: string) => ({
@@ -112,6 +112,7 @@ export async function setup(t: TestContext, adapter?: ExternalAdapter, extra?: E
             if (typeof p.digest === "string") confirmed.set(id, p.digest);
             return status(id) as T;
           case "gateway.readAuthorized":
+            authorizedKeyReads.push(id);
             if (savedKey && p.expectedDigest !== undefined && p.expectedDigest !== confirmed.get(id))
               throw failedPrecondition("Gateway destination changed.", { code: "GATEWAY_KEY_DESTINATION_CHANGED" });
             return { apiKey: savedKey } as T;
@@ -153,7 +154,7 @@ export async function setup(t: TestContext, adapter?: ExternalAdapter, extra?: E
     call<{ endpoint: HarnessModelEndpoint; leaseId: string }>("gateway.issueEndpoint",
       { gatewayId: id, targetId: "fixture", ...(protocol ? { protocol } : {}) }, caller);
   const get = (id: string) => call<GatewayListItem>("gateways.get", { id });
-  return { home, call, save, issue, get, restart, secrets, events, tags, rejectedCommits, rejectedSecrets, statusLookups };
+  return { home, call, save, issue, get, restart, secrets, events, tags, rejectedCommits, rejectedSecrets, statusLookups, authorizedKeyReads };
 }
 
 test("external gateways are read-only and never use the official credential namespace", async t => {

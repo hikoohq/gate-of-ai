@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { json as requestJson } from "node:stream/consumers";
 import { test } from "node:test";
 import { isVortexError } from "@hikoo-core/ai-law-contracts";
-import { PLUGIN_ID, type GatewayAuthStatus, type GatewayModelListResult, type GatewayQuotaQueryResult, type GatewayTestResult,
+import { PLUGIN_ID, type GatewayAuthStatus, type GatewayListItem, type GatewayModelListResult, type GatewayQuotaQueryResult, type GatewayTestResult,
   type GatewayUsageSummary, type SubscriptionTargetInfo } from "./contract.js";
 import { apiKey, expectError, group, http, json, post, provider, ui } from "./gateway.test.js";
 import { initialToken, oauth, protocol, refreshedToken } from "./test/subscription-fixture.js";
@@ -24,11 +24,12 @@ test("subscription destinations and OAuth lifecycle use the authorized target", 
   await assert.rejects(app.save("sub", subscription(origin, { subscriptionTarget: "missing" })), errorCode("SUBSCRIPTION_UNSUPPORTED"));
   await assert.rejects(app.auth("start"), { code: "NOT_FOUND" });
   await assert.rejects(app.call("gateways.subscription.status", { id: "sub" }, { ...ui, callerId: "other-ui" }), { code: "FORBIDDEN" });
-  await app.save("sub", provider(origin, { protocol, authMode: "api-key" }), { apiKey });
+  const original = await app.save("sub", provider(origin, { protocol, authMode: "api-key" }), { apiKey });
   const proxy = { mode: "custom", url: "http://proxy.example.test:3128" };
   const auth = { username: "fixture-user", password: "fixture-password" };
   const saved = await app.save("sub", subscription(origin, { proxy }), { proxyUsername: auth.username, proxyPassword: auth.password });
-  assert.deepEqual([saved.apiKeyConfigured, saved.subscriptionAuthorized, saved.subscriptionTarget], [false, false, "first"]);
+  assert.deepEqual([saved.apiKeyConfigured, saved.subscriptionAuthorized, saved.subscriptionTarget], [true, false, "first"]);
+  assert.equal(saved.confirmedDigest, original.confirmedDigest);
   await assert.rejects(app.issue(saved), errorCode("LOGIN_REQUIRED"));
   assert.deepEqual(await app.auth("start"), { flowId: "login-fixture" });
   assert.equal((await app.auth<GatewayAuthStatus>("status")).state, "logged-in");
@@ -38,12 +39,62 @@ test("subscription destinations and OAuth lifecycle use the authorized target", 
   assert.deepEqual(await app.auth("logout"), { loggedOut: true });
   for (const method of ["gateway.auth.start", "gateway.authorizeSubscription", "gateway.auth.logout"])
     assert.deepEqual(app.calls.filter(call => call.method === method).at(-1)?.params.proxy, { ...proxy, auth });
-  for (const doc of [subscription(alternate, { subscriptionTarget: "second" }), provider(alternate, { protocol })]) {
-    await app.auth("start");
-    assert.equal((await app.save("sub", doc)).subscriptionAuthorized, false);
-    assert.equal(app.grants.has("sub"), false);
+  await app.auth("start");
+  const switched = await app.save("sub", subscription(alternate, { subscriptionTarget: "second" }));
+  assert.equal(switched.subscriptionAuthorized, false);
+  assert.equal((await app.get("sub")).subscriptionAuthorized, false);
+  assert.equal(app.grants.get("sub"), "first");
+  await assert.rejects(app.issue(switched), errorCode("LOGIN_REQUIRED"));
+  assert.equal((await app.save("sub", subscription(origin))).subscriptionAuthorized, true);
+  assert.equal(app.calls.filter(({ method }) => method === "gateway.auth.logout").length, 1);
+});
+
+test("switching credential modes preserves both Vault records and authorizes only the selected credential", { timeout: 5000 }, async t => {
+  const requests: Array<string | undefined> = [];
+  const origin = await http(t, (req, res) => {
+    req.resume();
+    requests.push(req.headers.authorization);
+    json(res, { id: "response-fixture", usage: { input_tokens: 1, output_tokens: 1 } });
+  });
+  const app = await oauth(t, origin);
+  const id = "sub", noAuth = provider(origin, { protocol }), keyAuth = { ...noAuth, authMode: "api-key" };
+  const saved = await app.save(id, keyAuth, { apiKey });
+  let selected = await app.save(id, subscription(origin));
+  await app.auth("start");
+  const send = async (gateway: GatewayListItem, authorization: string | undefined) => {
+    const { endpoint } = await app.issue(gateway);
+    const response = await post(endpoint, { input: "fixture", stream: false });
+    assert.equal(response.status, 200);
+    await response.json();
+    assert.deepEqual(requests.splice(0), [authorization]);
+  };
+  const reads = app.authorizedKeyReads.length;
+  await send(selected, "Bearer " + initialToken);
+  selected = await app.save(id, noAuth);
+  await send(selected, undefined);
+  assert.equal(app.authorizedKeyReads.length, reads);
+  const { gateways } = await app.call<{ gateways: GatewayListItem[] }>("gateways.list");
+  for (const item of [selected, await app.get(id), gateways.find(row => row.id === id)!]) {
+    assert.deepEqual([item.apiKeyConfigured, item.subscriptionAuthorized, item.configConfirmed, item.confirmedDigest],
+      [true, true, true, saved.confirmedDigest]);
   }
-  assert.equal(app.calls.filter(({ method }) => method === "gateway.auth.logout").length, 3);
+
+  const otherUrl = origin + "/other";
+  await app.save(id, { ...noAuth, upstreamUrl: otherUrl });
+  await assert.rejects(app.save(id, { ...keyAuth, upstreamUrl: otherUrl }), errorCode("GATEWAY_KEY_DESTINATION_CHANGED"));
+  const restored = await app.save(id, keyAuth);
+  assert.equal(restored.confirmedDigest, saved.confirmedDigest);
+  await send(restored, "Bearer " + apiKey);
+  assert.equal(app.calls.some(({ method }) => method === "gateway.auth.logout"), false);
+
+  const optionalKey = "fixture-optional-key";
+  await send(await app.save(id, noAuth, { apiKey: optionalKey }), undefined);
+  await send(await app.save(id, keyAuth), "Bearer " + optionalKey);
+  const cleared = await app.save(id, noAuth, { clearApiKey: true });
+  assert.deepEqual([cleared.apiKeyConfigured, cleared.subscriptionAuthorized], [false, true]);
+  await send(await app.save(id, subscription(origin)), "Bearer " + initialToken);
+  await app.auth("logout");
+  assert.equal((await app.get(id)).subscriptionAuthorized, false);
 });
 
 test("subscriptions forward SSE and aggregate exactly once for non-streaming clients", { timeout: 5000 }, async (t) => {

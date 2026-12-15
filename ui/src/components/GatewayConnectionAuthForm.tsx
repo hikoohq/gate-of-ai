@@ -18,13 +18,14 @@ import {
   PROTOCOL_OPTIONS,
   PROTOCOL_SHORT,
   applyRegionToDraft,
+  classifyProviderAuthProfile,
   errorText,
+  hasCustomAuthHeaderConfig,
   isOpenRouterOfficialUrl,
   matchAdapterRegion,
   resolveAdapterConsoleUrl,
   resolveAdapterEndpointUrl,
   resolveProtocolSwitchDraft,
-  syncDraftPrimaryFields,
   type GatewayDraft,
   type GatewayListItem,
   type ProviderAdapterInfo,
@@ -73,6 +74,8 @@ export interface GatewayConnectionAuthFormProps {
   onSubscriptionLogout: () => void;
   onDraftChange: DraftUpdater;
   onAdapterChange: (adapterId: string) => void;
+  onSwitchSourceMode?: (mode: "api" | "subscription") => void;
+  onSelectSubscriptionPreset?: (targetId: string) => void;
   onCreateLocalAdapter?: () => void;
   onManageLocalAdapters?: () => void;
   onEditLocalAdapter?: (adapterId: string) => void;
@@ -104,6 +107,8 @@ export function GatewayConnectionAuthForm({
   onSubscriptionLogout,
   onDraftChange,
   onAdapterChange,
+  onSwitchSourceMode,
+  onSelectSubscriptionPreset,
   onCreateLocalAdapter,
   onManageLocalAdapters,
   onEditLocalAdapter,
@@ -122,6 +127,7 @@ export function GatewayConnectionAuthForm({
   const [revealingMgmtKey, setRevealingMgmtKey] = useState(false);
   const [copiedMgmtKey, setCopiedMgmtKey] = useState(false);
   const [revealMgmtKeyError, setRevealMgmtKeyError] = useState<string | null>(null);
+  const [advHeadersOpen, setAdvHeadersOpen] = useState(() => hasCustomAuthHeaderConfig(draft));
 
   const revealEpochRef = useRef(0);
   const mgmtRevealEpochRef = useRef(0);
@@ -153,7 +159,14 @@ export function GatewayConnectionAuthForm({
 
   useEffect(() => {
     clearRevealedKey();
+    setAdvHeadersOpen(hasCustomAuthHeaderConfig(draft));
   }, [selected?.id, creating, selected?.apiKeyConfigured]);
+
+  useEffect(() => {
+    if (hasCustomAuthHeaderConfig(draft)) {
+      setAdvHeadersOpen(true);
+    }
+  }, [draft.authHeader, draft.authPrefix, draft.authPrefixNone]);
 
   useEffect(() => {
     clearRevealedMgmtKey();
@@ -299,61 +312,25 @@ export function GatewayConnectionAuthForm({
   const resolvedConsoleUrl = resolveAdapterConsoleUrl(selectedAdapter, draft.upstreamUrl);
   const safeAdapterConsoleUrl = isSafeHttpsUrl(resolvedConsoleUrl) ? resolvedConsoleUrl! : null;
 
-  const willRevokeSubscription =
+  const willPreserveSubscription =
     !creating &&
     selected?.authMode === "subscription" &&
     Boolean(selected.subscriptionAuthorized) &&
-    (!isSubscription ||
-      Boolean(
-        draft.subscriptionTarget &&
-          selected.subscriptionTarget &&
-          draft.subscriptionTarget !== selected.subscriptionTarget,
-      ));
+    !isSubscription;
 
-  const willClearApiKeyOnSub =
+  const willPreserveApiKeyOnSub =
     !creating && Boolean(selected?.apiKeyConfigured) && isSubscription;
 
-  const applySubscriptionTarget = (targetId: string) => {
-    const target = subscriptionTargets.find((item) => item.targetId === targetId);
-    onDraftChange(
-      (prev) => {
-        const nextProtocol = target
-          ? (target.protocols.includes(prev.protocol) ? prev.protocol : (target.protocols[0] ?? prev.protocol))
-          : prev.protocol;
-        const nextUrl = target ? target.baseUrl : prev.upstreamUrl;
-        return syncDraftPrimaryFields({
-          ...prev,
-          authMode: "subscription" as GatewayAuthMode,
-          subscriptionTarget: targetId,
-          adapter: "",
-          apiKey: "",
-          clearApiKey: false,
-          authHeader: "",
-          authPrefix: "",
-          authPrefixNone: false,
-          protocol: nextProtocol,
-          upstreamUrl: nextUrl,
-          endpoints: {
-            ...prev.endpoints,
-            [nextProtocol]: {
-              ...prev.endpoints[nextProtocol],
-              enabled: true,
-              upstreamUrl: nextUrl,
-            },
-          },
-        });
-      },
-      { invalidateTest: true, touchAuth: true, bumpApiKeySeq: true, subLink: "enter" },
-    );
+  const handleSwitchToSubscription = () => {
+    onSwitchSourceMode?.("subscription");
   };
 
-  const handleSwitchToSubscription = () => {
-    const targetId =
-      draft.subscriptionTarget && subscriptionTargets.some((t) => t.targetId === draft.subscriptionTarget)
-        ? draft.subscriptionTarget
-        : (subscriptionTargets[0]?.targetId ?? draft.subscriptionTarget);
-    applySubscriptionTarget(targetId);
+  const handleSwitchToApiSource = () => {
+    onSwitchSourceMode?.("api");
   };
+
+  const authProfile = classifyProviderAuthProfile(draft, selectedAdapter);
+  const hasCustomHeaders = hasCustomAuthHeaderConfig(draft);
 
   const defaultHeader = draft.protocol === "anthropic-messages" ? "x-api-key" : "Authorization";
   const defaultPrefix = defaultHeader === "Authorization" ? "Bearer " : "";
@@ -365,6 +342,293 @@ export function GatewayConnectionAuthForm({
   );
   const authBadge = (
     <SaveBoundaryPill state={creating ? "pending" : isAuthDirty ? "dirty" : "active"} />
+  );
+
+  const customAuthHeadersFields = (
+    <div className="sp-form-row">
+      <Field label={gt("gate.conn.authHeader.label")} htmlFor={`${idPrefix}-authhdr`}>
+        <input
+          id={`${idPrefix}-authhdr`}
+          className="sp-input sp-input--mono"
+          name="authHeader"
+          value={draft.authHeader}
+          placeholder={gt("gate.conn.authHeader.ph", { header: defaultHeader })}
+          onChange={(event) =>
+            onDraftChange((prev) => ({ ...prev, authHeader: event.target.value }), {
+              invalidateTest: true,
+              touchAuth: true,
+            })
+          }
+        />
+      </Field>
+      <div className="sp-field">
+        <label className="sp-field-label" htmlFor={`${idPrefix}-authpfx`}>
+          {gt("gate.conn.authPrefix.label")}
+        </label>
+        <input
+          id={`${idPrefix}-authpfx`}
+          className="sp-input sp-input--mono"
+          name="authPrefix"
+          value={draft.authPrefixNone ? "" : draft.authPrefix}
+          disabled={draft.authPrefixNone}
+          placeholder={
+            draft.authPrefixNone
+              ? gt("gate.conn.authPrefix.phNone")
+              : defaultPrefix
+                ? gt("gate.conn.authPrefix.phDefault", { prefix: defaultPrefix })
+                : gt("gate.conn.authPrefix.phEmpty")
+          }
+          onChange={(event) =>
+            onDraftChange((prev) => ({ ...prev, authPrefix: event.target.value }), {
+              invalidateTest: true,
+              touchAuth: true,
+            })
+          }
+        />
+        <label className="sp-check" style={{ marginTop: 6 }}>
+          <input
+            type="checkbox"
+            name="authPrefixNone"
+            checked={draft.authPrefixNone}
+            onChange={(event) =>
+              onDraftChange((prev) => ({ ...prev, authPrefixNone: event.target.checked }), {
+                invalidateTest: true,
+                touchAuth: true,
+              })
+            }
+          />
+          <span>{gt("gate.conn.authPrefix.noneCheck")}</span>
+        </label>
+      </div>
+    </div>
+  );
+
+  const renderApiKeySection = (collapseCustomHeaders: boolean) => (
+    <>
+      <div className="sp-form-row">
+        <Field label={gt("gate.conn.apiKey.label")} htmlFor={`${idPrefix}-apikey`}>
+          <input
+            id={`${idPrefix}-apikey`}
+            className="sp-input sp-input--mono"
+            type="password"
+            autoComplete="off"
+            name="apiKey"
+            value={draft.apiKey}
+            placeholder={
+              selected?.apiKeyConfigured
+                ? gt("gate.conn.apiKey.phSaved")
+                : gt("gate.conn.apiKey.phEmpty")
+            }
+            onChange={(event) => {
+              const nextKey = event.target.value;
+              onDraftChange(
+                (prev) => ({
+                  ...prev,
+                  apiKey: nextKey,
+                  clearApiKey: nextKey ? false : prev.clearApiKey,
+                }),
+                { invalidateTest: true, bumpApiKeySeq: true },
+              );
+            }}
+          />
+        </Field>
+        <div className="sp-field">
+          <span className="sp-field-label">{gt("gate.conn.vaultState")}</span>
+          <div className="sp-meta" style={{ paddingTop: 6 }}>
+            {selected?.apiKeyConfigured ? (
+              <StatusBadge tone="ok">{gt("gate.detail.prop.vaultSaved")}</StatusBadge>
+            ) : (
+              <StatusBadge tone="waiting">{gt("gate.conn.vaultEmpty")}</StatusBadge>
+            )}
+          </div>
+          {selected?.apiKeyConfigured && (
+            <label className="sp-check" style={{ marginTop: 6 }}>
+              <input
+                type="checkbox"
+                name="clearApiKey"
+                checked={draft.clearApiKey}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  onDraftChange(
+                    (prev) => ({
+                      ...prev,
+                      clearApiKey: checked,
+                      apiKey: checked ? "" : prev.apiKey,
+                    }),
+                    { invalidateTest: true, bumpApiKeySeq: true },
+                  );
+                }}
+              />
+              <span>{gt("gate.conn.clearApiKey")}</span>
+            </label>
+          )}
+        </div>
+      </div>
+
+      {!creating && selected?.apiKeyConfigured && !draft.clearApiKey && (
+        <div className="gate-secret-box" data-secret-scope="provider-apikey">
+          <div className="gate-secret-head">
+            <span className="gate-secret-title">{gt("gate.conn.revealTitle")}</span>
+            <div className="gate-secret-actions">
+              {revealedKey !== null && (
+                <Button
+                  size="small"
+                  type="button"
+                  data-action="copy-apikey"
+                  onClick={() => void handleCopyApiKey(revealedKey)}
+                >
+                  {copiedKey ? gt("gate.common.copied") : gt("gate.common.copy")}
+                </Button>
+              )}
+              <Button
+                size="small"
+                type="button"
+                busy={revealingKey}
+                data-action="reveal-apikey"
+                onClick={() => void handleToggleRevealApiKey()}
+              >
+                {revealedKey !== null ? gt("gate.common.hide") : gt("gate.common.reveal")}
+              </Button>
+            </div>
+          </div>
+          {revealKeyError && <Notice tone="error" text={revealKeyError} />}
+          <div className="gate-secret-value sp-mono">
+            {revealedKey !== null ? revealedKey : "••••••••••••••••"}
+          </div>
+        </div>
+      )}
+
+      {showOpenRouterMgmtKey && (
+        <>
+          <div className="sp-form-row">
+            <Field
+              label={gt("gate.conn.mgmtKey.label")}
+              htmlFor={`${idPrefix}-mgmtkey`}
+              hint={gt("gate.conn.mgmtKey.hint")}
+            >
+              <input
+                id={`${idPrefix}-mgmtkey`}
+                className="sp-input sp-input--mono"
+                type="password"
+                autoComplete="off"
+                name="managementKey"
+                value={draft.managementKey}
+                placeholder={
+                  selected?.managementKeyConfigured
+                    ? gt("gate.conn.mgmtKey.phSaved")
+                    : gt("gate.conn.mgmtKey.phEmpty")
+                }
+                onChange={(event) => {
+                  const nextVal = event.target.value;
+                  onDraftChange((prev) => ({
+                    ...prev,
+                    managementKey: nextVal,
+                    clearManagementKey: nextVal ? false : prev.clearManagementKey,
+                  }));
+                }}
+              />
+            </Field>
+            <div className="sp-field">
+              <span className="sp-field-label">{gt("gate.conn.vaultState")}</span>
+              <div className="sp-meta" style={{ paddingTop: 6 }}>
+                {selected?.managementKeyConfigured ? (
+                  <StatusBadge tone="ok">{gt("gate.detail.prop.vaultSaved")}</StatusBadge>
+                ) : (
+                  <StatusBadge tone="idle">{gt("gate.common.notSet")}</StatusBadge>
+                )}
+              </div>
+              {selected?.managementKeyConfigured && (
+                <label className="sp-check" style={{ marginTop: 6 }}>
+                  <input
+                    type="checkbox"
+                    name="clearManagementKey"
+                    checked={draft.clearManagementKey}
+                    onChange={(event) => {
+                      const checked = event.target.checked;
+                      onDraftChange((prev) => ({
+                        ...prev,
+                        clearManagementKey: checked,
+                        managementKey: checked ? "" : prev.managementKey,
+                      }));
+                    }}
+                  />
+                  <span>{gt("gate.conn.mgmtKey.clear")}</span>
+                </label>
+              )}
+            </div>
+          </div>
+
+          {!creating && selected?.managementKeyConfigured && !draft.clearManagementKey && (
+            <div className="gate-secret-box" data-secret-scope="provider-management-key">
+              <div className="gate-secret-head">
+                <span className="gate-secret-title">{gt("gate.conn.mgmtKey.revealTitle")}</span>
+                <div className="gate-secret-actions">
+                  {revealedMgmtKey !== null && (
+                    <Button
+                      size="small"
+                      type="button"
+                      data-action="copy-management-key"
+                      onClick={() => void handleCopyMgmtKey(revealedMgmtKey)}
+                    >
+                      {copiedMgmtKey ? gt("gate.common.copied") : gt("gate.common.copy")}
+                    </Button>
+                  )}
+                  <Button
+                    size="small"
+                    type="button"
+                    busy={revealingMgmtKey}
+                    data-action="reveal-management-key"
+                    onClick={() => void handleToggleRevealMgmtKey()}
+                  >
+                    {revealedMgmtKey !== null ? gt("gate.common.hide") : gt("gate.common.reveal")}
+                  </Button>
+                </div>
+              </div>
+              {revealMgmtKeyError && <Notice tone="error" text={revealMgmtKeyError} />}
+              <div className="gate-secret-value sp-mono">
+                {revealedMgmtKey !== null ? revealedMgmtKey : "••••••••••••••••"}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {collapseCustomHeaders ? (
+        <div className="gate-auth-adv-section" data-auth-advanced-headers="collapsible">
+          <button
+            type="button"
+            className="gate-auth-adv-trigger"
+            aria-expanded={advHeadersOpen}
+            aria-controls={`${idPrefix}-adv-headers`}
+            onClick={() => setAdvHeadersOpen((open) => !open)}
+          >
+            <svg className="gate-auth-adv-chevron" viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M2.5 4.5L6 8l3.5-3.5" vectorEffect="non-scaling-stroke" />
+            </svg>
+            <span>{gt("gate.conn.advHeader.toggle")}</span>
+            {hasCustomHeaders && (
+              <span className="gate-auth-adv-badge">{gt("gate.conn.advHeader.configured")}</span>
+            )}
+          </button>
+          <div
+            id={`${idPrefix}-adv-headers`}
+            className="sp-collapse"
+            data-open={advHeadersOpen ? "true" : "false"}
+          >
+            <div className="sp-collapse-inner">
+              <div className="gate-auth-adv-body">
+                <p className="sp-field-hint" style={{ margin: 0 }}>
+                  {gt("gate.conn.advHeader.hint", { header: defaultHeader })}
+                </p>
+                {customAuthHeadersFields}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        customAuthHeadersFields
+      )}
+    </>
   );
 
   return (
@@ -379,6 +643,36 @@ export function GatewayConnectionAuthForm({
         footActions={basicFootActions}
       >
         <div className="sp-form">
+          {!creating && (subscriptionTargets.length > 0 || isSubscription) && (
+            <div className="gate-edit-source-strip" data-edit-source-mode={isSubscription ? "subscription" : "api"}>
+              <div className="gate-edit-source-info">
+                <span>{gt("gate.source.editLabel")}：</span>
+                <strong>{isSubscription ? gt("gate.source.editSub") : gt("gate.source.editApi")}</strong>
+              </div>
+              {isSubscription ? (
+                <Button
+                  size="small"
+                  variant="quiet"
+                  type="button"
+                  data-action="switch-source-api"
+                  onClick={handleSwitchToApiSource}
+                >
+                  {gt("gate.source.switchToApi")}
+                </Button>
+              ) : (
+                <Button
+                  size="small"
+                  variant="quiet"
+                  type="button"
+                  data-action="switch-source-subscription"
+                  onClick={handleSwitchToSubscription}
+                >
+                  {gt("gate.source.switchToSub")}
+                </Button>
+              )}
+            </div>
+          )}
+
           <div className="sp-form-row">
             <Field
               label={gt("gate.conn.id.label")}
@@ -618,78 +912,11 @@ export function GatewayConnectionAuthForm({
         footHint={authFootHint ?? footHint}
         footActions={authFootActions ?? footActions}
       >
-        <div className="sp-form">
-          <div className="gate-mode-switch" role="radiogroup" aria-label={gt("gate.conn.authMode.aria")}>
-            <label className="gate-mode-option">
-              <input
-                type="radio"
-                name="authMode"
-                value="api-key"
-                checked={draft.authMode === "api-key"}
-                onChange={() =>
-                  onDraftChange((prev) => ({ ...prev, authMode: "api-key" as GatewayAuthMode }), {
-                    invalidateTest: true,
-                    touchAuth: true,
-                    subLink: "leave",
-                  })
-                }
-              />
-              <span>
-                <strong>{gt("gate.conn.authMode.apiKey.title")}</strong>
-                <small>{gt("gate.conn.authMode.apiKey.desc")}</small>
-              </span>
-            </label>
-            <label className="gate-mode-option">
-              <input
-                type="radio"
-                name="authMode"
-                value="none"
-                checked={draft.authMode === "none"}
-                onChange={() =>
-                  onDraftChange(
-                    (prev) => ({
-                      ...prev,
-                      authMode: "none" as GatewayAuthMode,
-                      apiKey: "",
-                      clearApiKey: false,
-                    }),
-                    {
-                      invalidateTest: true,
-                      touchAuth: true,
-                      bumpApiKeySeq: true,
-                      subLink: "leave",
-                    },
-                  )
-                }
-              />
-              <span>
-                <strong>{gt("gate.conn.authMode.none.title")}</strong>
-                <small>{gt("gate.conn.authMode.none.desc")}</small>
-              </span>
-            </label>
-            {(subscriptionTargets.length > 0 || isSubscription) && (
-              <label className="gate-mode-option">
-                <input
-                  type="radio"
-                  name="authMode"
-                  value="subscription"
-                  checked={isSubscription}
-                  onChange={handleSwitchToSubscription}
-                />
-                <span>
-                  <strong>{gt("gate.conn.authMode.sub.title")}</strong>
-                  <small>{gt("gate.conn.authMode.sub.desc")}</small>
-                </span>
-              </label>
-            )}
-          </div>
+        <div className="sp-form" data-auth-profile={authProfile}>
+          {willPreserveSubscription && <Notice tone="info" text={gt("gate.conn.warnRevokeSub")} />}
+          {willPreserveApiKeyOnSub && <Notice tone="info" text={gt("gate.conn.infoClearApiKey")} />}
 
-          {willRevokeSubscription && <Notice tone="warn" text={gt("gate.conn.warnRevokeSub")} />}
-          {willClearApiKeyOnSub && <Notice tone="info" text={gt("gate.conn.infoClearApiKey")} />}
-
-          {draft.authMode === "none" ? (
-            <Notice tone="info" text={gt("gate.conn.infoNoKey")} />
-          ) : isSubscription ? (
+          {authProfile === "subscription" ? (
             <SubscriptionAuthPanel
               idPrefix={idPrefix}
               creating={creating}
@@ -701,257 +928,124 @@ export function GatewayConnectionAuthForm({
               loading={subscriptionLoading}
               busyAction={subscriptionBusy}
               warning={subscriptionWarning}
-              onSelectTarget={applySubscriptionTarget}
+              onSelectTarget={(targetId) => onSelectSubscriptionPreset?.(targetId)}
               onStart={onSubscriptionStart}
               onCancel={onSubscriptionCancel}
               onLogout={onSubscriptionLogout}
             />
+          ) : authProfile === "official-cloud" ? (
+            draft.authMode === "none" ? (
+              <div className="gate-auth-legacy-fallback" data-auth-legacy-nokey="true">
+                <Notice tone="warn" text={gt("gate.conn.legacyNoKeyWarn")} />
+                <Button
+                  size="small"
+                  type="button"
+                  data-action="legacy-switch-apikey"
+                  onClick={() =>
+                    onDraftChange((prev) => ({ ...prev, authMode: "api-key" as GatewayAuthMode }), {
+                      invalidateTest: true,
+                      touchAuth: true,
+                    })
+                  }
+                >
+                  {gt("gate.conn.legacySwitchApiKey")}
+                </Button>
+              </div>
+            ) : (
+              renderApiKeySection(true)
+            )
+          ) : authProfile === "local-no-key" ? (
+            <div className="gate-local-auth-box" data-auth-local-optin="true">
+              <label className="gate-local-auth-toggle">
+                <input
+                  type="checkbox"
+                  name="enableLocalApiKey"
+                  checked={draft.authMode === "api-key"}
+                  onChange={(event) => {
+                    const enabled = event.target.checked;
+                    onDraftChange(
+                      (prev) => ({
+                        ...prev,
+                        authMode: (enabled ? "api-key" : "none") as GatewayAuthMode,
+                        ...(enabled ? {} : { apiKey: "", clearApiKey: false }),
+                      }),
+                      {
+                        invalidateTest: true,
+                        touchAuth: true,
+                        bumpApiKeySeq: !enabled,
+                      },
+                    );
+                  }}
+                />
+                <span className="gate-local-auth-copy">
+                  <strong>{gt("gate.conn.localKey.toggleTitle")}</strong>
+                  <small>{gt("gate.conn.localKey.toggleDesc")}</small>
+                </span>
+              </label>
+
+              {draft.authMode === "api-key" ? (
+                renderApiKeySection(true)
+              ) : (
+                <Notice tone="info" text={gt("gate.conn.infoNoKey")} />
+              )}
+            </div>
           ) : (
             <>
-              <div className="sp-form-row">
-                <Field label={gt("gate.conn.apiKey.label")} htmlFor={`${idPrefix}-apikey`}>
+              <div className="gate-mode-switch" role="radiogroup" aria-label={gt("gate.conn.authMode.aria")}>
+                <label className="gate-mode-option">
                   <input
-                    id={`${idPrefix}-apikey`}
-                    className="sp-input sp-input--mono"
-                    type="password"
-                    autoComplete="off"
-                    name="apiKey"
-                    value={draft.apiKey}
-                    placeholder={
-                      selected?.apiKeyConfigured
-                        ? gt("gate.conn.apiKey.phSaved")
-                        : gt("gate.conn.apiKey.phEmpty")
+                    type="radio"
+                    name="authMode"
+                    value="api-key"
+                    checked={draft.authMode === "api-key"}
+                    onChange={() =>
+                      onDraftChange((prev) => ({ ...prev, authMode: "api-key" as GatewayAuthMode }), {
+                        invalidateTest: true,
+                        touchAuth: true,
+                        subLink: "leave",
+                      })
                     }
-                    onChange={(event) => {
-                      const nextKey = event.target.value;
+                  />
+                  <span>
+                    <strong>{gt("gate.conn.authMode.apiKey.title")}</strong>
+                    <small>{gt("gate.conn.authMode.apiKey.desc")}</small>
+                  </span>
+                </label>
+                <label className="gate-mode-option">
+                  <input
+                    type="radio"
+                    name="authMode"
+                    value="none"
+                    checked={draft.authMode === "none"}
+                    onChange={() =>
                       onDraftChange(
                         (prev) => ({
                           ...prev,
-                          apiKey: nextKey,
-                          clearApiKey: nextKey ? false : prev.clearApiKey,
+                          authMode: "none" as GatewayAuthMode,
+                          apiKey: "",
+                          clearApiKey: false,
                         }),
-                        { invalidateTest: true, bumpApiKeySeq: true },
-                      );
-                    }}
-                  />
-                </Field>
-                <div className="sp-field">
-                  <span className="sp-field-label">{gt("gate.conn.vaultState")}</span>
-                  <div className="sp-meta" style={{ paddingTop: 6 }}>
-                    {selected?.apiKeyConfigured ? (
-                      <StatusBadge tone="ok">{gt("gate.detail.prop.vaultSaved")}</StatusBadge>
-                    ) : (
-                      <StatusBadge tone="waiting">{gt("gate.conn.vaultEmpty")}</StatusBadge>
-                    )}
-                  </div>
-                  {selected?.apiKeyConfigured && (
-                    <label className="sp-check" style={{ marginTop: 6 }}>
-                      <input
-                        type="checkbox"
-                        name="clearApiKey"
-                        checked={draft.clearApiKey}
-                        onChange={(event) => {
-                          const checked = event.target.checked;
-                          onDraftChange(
-                            (prev) => ({
-                              ...prev,
-                              clearApiKey: checked,
-                              apiKey: checked ? "" : prev.apiKey,
-                            }),
-                            { invalidateTest: true, bumpApiKeySeq: true },
-                          );
-                        }}
-                      />
-                      <span>{gt("gate.conn.clearApiKey")}</span>
-                    </label>
-                  )}
-                </div>
-              </div>
-
-              {!creating && selected?.apiKeyConfigured && !draft.clearApiKey && (
-                <div className="gate-secret-box" data-secret-scope="provider-apikey">
-                  <div className="gate-secret-head">
-                    <span className="gate-secret-title">{gt("gate.conn.revealTitle")}</span>
-                    <div className="gate-secret-actions">
-                      {revealedKey !== null && (
-                        <Button
-                          size="small"
-                          type="button"
-                          data-action="copy-apikey"
-                          onClick={() => void handleCopyApiKey(revealedKey)}
-                        >
-                          {copiedKey ? gt("gate.common.copied") : gt("gate.common.copy")}
-                        </Button>
-                      )}
-                      <Button
-                        size="small"
-                        type="button"
-                        busy={revealingKey}
-                        data-action="reveal-apikey"
-                        onClick={() => void handleToggleRevealApiKey()}
-                      >
-                        {revealedKey !== null ? gt("gate.common.hide") : gt("gate.common.reveal")}
-                      </Button>
-                    </div>
-                  </div>
-                  {revealKeyError && <Notice tone="error" text={revealKeyError} />}
-                  <div className="gate-secret-value sp-mono">
-                    {revealedKey !== null ? revealedKey : "••••••••••••••••"}
-                  </div>
-                </div>
-              )}
-
-              {showOpenRouterMgmtKey && (
-                <>
-                  <div className="sp-form-row">
-                    <Field
-                      label={gt("gate.conn.mgmtKey.label")}
-                      htmlFor={`${idPrefix}-mgmtkey`}
-                      hint={gt("gate.conn.mgmtKey.hint")}
-                    >
-                      <input
-                        id={`${idPrefix}-mgmtkey`}
-                        className="sp-input sp-input--mono"
-                        type="password"
-                        autoComplete="off"
-                        name="managementKey"
-                        value={draft.managementKey}
-                        placeholder={
-                          selected?.managementKeyConfigured
-                            ? gt("gate.conn.mgmtKey.phSaved")
-                            : gt("gate.conn.mgmtKey.phEmpty")
-                        }
-                        onChange={(event) => {
-                          const nextVal = event.target.value;
-                          onDraftChange((prev) => ({
-                            ...prev,
-                            managementKey: nextVal,
-                            clearManagementKey: nextVal ? false : prev.clearManagementKey,
-                          }));
-                        }}
-                      />
-                    </Field>
-                    <div className="sp-field">
-                      <span className="sp-field-label">{gt("gate.conn.vaultState")}</span>
-                      <div className="sp-meta" style={{ paddingTop: 6 }}>
-                        {selected?.managementKeyConfigured ? (
-                          <StatusBadge tone="ok">{gt("gate.detail.prop.vaultSaved")}</StatusBadge>
-                        ) : (
-                          <StatusBadge tone="idle">{gt("gate.common.notSet")}</StatusBadge>
-                        )}
-                      </div>
-                      {selected?.managementKeyConfigured && (
-                        <label className="sp-check" style={{ marginTop: 6 }}>
-                          <input
-                            type="checkbox"
-                            name="clearManagementKey"
-                            checked={draft.clearManagementKey}
-                            onChange={(event) => {
-                              const checked = event.target.checked;
-                              onDraftChange((prev) => ({
-                                ...prev,
-                                clearManagementKey: checked,
-                                managementKey: checked ? "" : prev.managementKey,
-                              }));
-                            }}
-                          />
-                          <span>{gt("gate.conn.mgmtKey.clear")}</span>
-                        </label>
-                      )}
-                    </div>
-                  </div>
-
-                  {!creating && selected?.managementKeyConfigured && !draft.clearManagementKey && (
-                    <div className="gate-secret-box" data-secret-scope="provider-management-key">
-                      <div className="gate-secret-head">
-                        <span className="gate-secret-title">{gt("gate.conn.mgmtKey.revealTitle")}</span>
-                        <div className="gate-secret-actions">
-                          {revealedMgmtKey !== null && (
-                            <Button
-                              size="small"
-                              type="button"
-                              data-action="copy-management-key"
-                              onClick={() => void handleCopyMgmtKey(revealedMgmtKey)}
-                            >
-                              {copiedMgmtKey ? gt("gate.common.copied") : gt("gate.common.copy")}
-                            </Button>
-                          )}
-                          <Button
-                            size="small"
-                            type="button"
-                            busy={revealingMgmtKey}
-                            data-action="reveal-management-key"
-                            onClick={() => void handleToggleRevealMgmtKey()}
-                          >
-                            {revealedMgmtKey !== null ? gt("gate.common.hide") : gt("gate.common.reveal")}
-                          </Button>
-                        </div>
-                      </div>
-                      {revealMgmtKeyError && <Notice tone="error" text={revealMgmtKeyError} />}
-                      <div className="gate-secret-value sp-mono">
-                        {revealedMgmtKey !== null ? revealedMgmtKey : "••••••••••••••••"}
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-
-              <div className="sp-form-row">
-                <Field label={gt("gate.conn.authHeader.label")} htmlFor={`${idPrefix}-authhdr`}>
-                  <input
-                    id={`${idPrefix}-authhdr`}
-                    className="sp-input sp-input--mono"
-                    name="authHeader"
-                    value={draft.authHeader}
-                    placeholder={gt("gate.conn.authHeader.ph", { header: defaultHeader })}
-                    onChange={(event) =>
-                      onDraftChange((prev) => ({ ...prev, authHeader: event.target.value }), {
-                        invalidateTest: true,
-                        touchAuth: true,
-                      })
-                    }
-                  />
-                </Field>
-                <div className="sp-field">
-                  <label className="sp-field-label" htmlFor={`${idPrefix}-authpfx`}>
-                    {gt("gate.conn.authPrefix.label")}
-                  </label>
-                  <input
-                    id={`${idPrefix}-authpfx`}
-                    className="sp-input sp-input--mono"
-                    name="authPrefix"
-                    value={draft.authPrefixNone ? "" : draft.authPrefix}
-                    disabled={draft.authPrefixNone}
-                    placeholder={
-                      draft.authPrefixNone
-                        ? gt("gate.conn.authPrefix.phNone")
-                        : defaultPrefix
-                          ? gt("gate.conn.authPrefix.phDefault", { prefix: defaultPrefix })
-                          : gt("gate.conn.authPrefix.phEmpty")
-                    }
-                    onChange={(event) =>
-                      onDraftChange((prev) => ({ ...prev, authPrefix: event.target.value }), {
-                        invalidateTest: true,
-                        touchAuth: true,
-                      })
-                    }
-                  />
-                  <label className="sp-check" style={{ marginTop: 6 }}>
-                    <input
-                      type="checkbox"
-                      name="authPrefixNone"
-                      checked={draft.authPrefixNone}
-                      onChange={(event) =>
-                        onDraftChange((prev) => ({ ...prev, authPrefixNone: event.target.checked }), {
+                        {
                           invalidateTest: true,
                           touchAuth: true,
-                        })
-                      }
-                    />
-                    <span>{gt("gate.conn.authPrefix.noneCheck")}</span>
-                  </label>
-                </div>
+                          bumpApiKeySeq: true,
+                          subLink: "leave",
+                        },
+                      )
+                    }
+                  />
+                  <span>
+                    <strong>{gt("gate.conn.authMode.none.title")}</strong>
+                    <small>{gt("gate.conn.authMode.none.desc")}</small>
+                  </span>
+                </label>
               </div>
+
+              {draft.authMode === "none" ? (
+                <Notice tone="info" text={gt("gate.conn.infoNoKey")} />
+              ) : (
+                renderApiKeySection(false)
+              )}
             </>
           )}
         </div>

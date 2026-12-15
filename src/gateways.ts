@@ -114,6 +114,7 @@ const keyDestinationChanged = (details?: GatewayKeyDestinationChangedDetails) =>
 );
 const sameDestination = (saved: Gateway, draft: Gateway) => gatewayDestinationDigest(saved) === gatewayDestinationDigest(draft) &&
   (!isProviderGateway(saved) || !isProviderGateway(draft) || saved.adapter === draft.adapter);
+const usesApiKey = (gateway: Gateway) => isProviderGateway(gateway) && (gateway.authMode ?? "api-key") === "api-key";
 
 function destinationFields(gateway?: Gateway): Record<GatewayDestinationChangedField, unknown> {
   const provider = gateway && isProviderGateway(gateway) ? gateway : undefined;
@@ -318,7 +319,7 @@ export class Gateways {
       ...(gateway.defaultModel !== undefined ? { defaultModel: gateway.defaultModel } : {}),
       ...(gateway.timeoutMs !== undefined ? { timeoutMs: gateway.timeoutMs } : {}),
       document: openDocument(gateway), diskDigest, confirmedDigest,
-      configConfirmed: isGatewayGroup(gateway) || !status?.apiKeyConfigured || confirmedDigest === diskDigest,
+      configConfirmed: !usesApiKey(gateway) || !status?.apiKeyConfigured || confirmedDigest === diskDigest,
       apiKeyConfigured: status?.apiKeyConfigured ?? false,
       proxyAuthConfigured: isProviderGateway(gateway) && gateway.proxy?.mode === "custom" ? proxyAuthConfigured : false,
       health: this.health.get(gateway.id),
@@ -347,7 +348,7 @@ export class Gateways {
     return {
       ...base, entryKind: "provider", upstreamUrl: gateway.upstreamUrl, authMode: gateway.authMode ?? "api-key",
       ...(gateway.subscriptionTarget !== undefined ? { subscriptionTarget: gateway.subscriptionTarget } : {}),
-      subscriptionAuthorized: gateway.authMode === "subscription" && status?.subscriptionAuthorized === true,
+      subscriptionAuthorized: status?.subscriptionAuthorized === true,
       ...(gateway.authHeader !== undefined ? { authHeader: gateway.authHeader } : {}),
       ...(gateway.authPrefix !== undefined ? { authPrefix: gateway.authPrefix } : {}),
       ...(gateway.headers !== undefined ? { headers: gateway.headers } : {}),
@@ -425,14 +426,22 @@ export class Gateways {
     return collectGroupModelIds(group, group.virtualModels?.length ? [] : await this.readAllGateways());
   }
 
-  private async providerStatuses(providers: readonly ProviderGateway[]) {
-    const gatewayIds = [...new Set(providers.map(({ id }) => id))];
+  private async checkSubscriptionStatus(gateway: Gateway, status?: VaultStatus) {
+    if (!isProviderGateway(gateway) || gateway.authMode !== "subscription" || status?.subscriptionAuthorized !== true) return status;
+    const auth = await this.subscriptions.status(gateway.id).catch(() => undefined);
+    return { ...status, subscriptionAuthorized: auth?.state === "logged-in" && !auth.reason };
+  }
+
+  private async credentialStatuses(gateways: readonly Gateway[]) {
+    const gatewayIds = [...new Set(gateways.filter(gateway => !isExternalGateway(gateway)).map(({ id }) => id))];
     const statuses = gatewayIds.length ? await this.core<VaultStatus[]>("gateway.status", { gatewayIds }) : [];
-    return new Map(statuses.map(status => [status.gatewayId, status]));
+    const byId = new Map(statuses.map(status => [status.gatewayId, status]));
+    return new Map(await Promise.all(gateways.map(async gateway =>
+      [gateway.id, await this.checkSubscriptionStatus(gateway, byId.get(gateway.id))] as const)));
   }
 
   async readyProviderIds(providers: readonly ProviderGateway[]): Promise<Set<string>> {
-    const statusById = await this.providerStatuses(providers);
+    const statusById = await this.credentialStatuses(providers);
     return new Set(providers.filter((target) => {
       const st = statusById.get(target.id);
       return target.authMode === "subscription" ? st?.subscriptionAuthorized === true
@@ -443,7 +452,7 @@ export class Gateways {
   async validateMarketRoutes(routes: { slotKey: string; gatewayId: string; model?: string }[]) {
     const byId = await this.readProviderMap();
     const targets = routes.map(({ gatewayId }) => byId.get(gatewayId));
-    const statuses = await this.providerStatuses(targets.filter((target): target is ProviderGateway =>
+    const statuses = await this.credentialStatuses(targets.filter((target): target is ProviderGateway =>
       !!target && isProviderGateway(target) && target.authMode !== "none"));
     const seen = new Set<string>();
     const issues = routes.flatMap(({ slotKey, gatewayId }, index): GatewayRouteValidationIssue[] => {
@@ -487,7 +496,7 @@ export class Gateways {
   }
 
   private async authorizedKey(gateway: ManagedGateway): Promise<string | undefined> {
-    if (isGatewayGroup(gateway) || gateway.authMode === "none") return;
+    if (!usesApiKey(gateway)) return;
     const { apiKey } = await this.core<{ apiKey?: string }>("gateway.readAuthorized", {
       gatewayId: gateway.id, expectedDigest: gatewayDestinationDigest(gateway),
     });
@@ -506,12 +515,10 @@ export class Gateways {
     const customProxyIds = rows
       .filter((g): g is ProviderGateway => isProviderGateway(g) && g.proxy?.mode === "custom")
       .map((g) => g.id);
-    const managedIds = rows.filter(gateway => !isExternalGateway(gateway)).map(({ id }) => id);
-    const [statuses, proxyAuthMap] = await Promise.all([
-      managedIds.length ? this.core<VaultStatus[]>("gateway.status", { gatewayIds: managedIds }) : [],
+    const [byId, proxyAuthMap] = await Promise.all([
+      this.credentialStatuses(rows),
       this.settings.getProviderProxyAuthMap(customProxyIds),
     ]);
-    const byId = new Map(statuses.map((status) => [status.gatewayId, status]));
     const nodeTagPrefix = "proxy-node:";
     const nodeTags = Object.fromEntries<string[]>(Object.entries(tagStore.items)
       .filter(([key]) => key.startsWith(nodeTagPrefix))
@@ -537,14 +544,14 @@ export class Gateways {
       const gateway = await this.read(id);
       if (isExternalGateway(gateway)) return this.listItem(gateway, this.userTags(gateway, await this.tagStore()));
       const needsProxyStatus = isProviderGateway(gateway) && gateway.proxy?.mode === "custom";
-      const [[status], cache, proxyAuthMap, tagStore, adopted] = await Promise.all([
-        this.core<VaultStatus[]>("gateway.status", { gatewayIds: [id] }),
+      const [statuses, cache, proxyAuthMap, tagStore, adopted] = await Promise.all([
+        this.credentialStatuses([gateway]),
         this.cache.readAll(),
         needsProxyStatus ? this.settings.getProviderProxyAuthMap([id]) : Promise.resolve(new Map<string, boolean>()),
         this.tagStore(),
         readMarketAdoptedIds(this.home),
       ]);
-      return { ...this.listItem(gateway, this.userTags(gateway, tagStore), status,
+      return { ...this.listItem(gateway, this.userTags(gateway, tagStore), statuses.get(id),
         proxyAuthMap.get(id) ?? false, this.cache.pick(cache, id), true, adopted.gateway), ...await this.managementStatus(gateway) };
     });
   }
@@ -580,12 +587,11 @@ export class Gateways {
     const requestedTags = params.userTags === undefined ? undefined : normalizeUserTags(params.userTags);
     const subscription = !isGatewayGroup(gateway) && gateway.authMode === "subscription";
     if (subscription) await this.subscriptions.requireSubscriptionTarget(gateway);
-    const isNoApiKey = isGatewayGroup(gateway) || gateway.authMode === "none" || subscription;
-    const apiKey = isNoApiKey ? undefined : normalizeApiKey(params.apiKey);
+    const apiKey = isGatewayGroup(gateway) || subscription ? undefined : normalizeApiKey(params.apiKey);
     const managementKey = normalizeApiKey(params.managementKey);
     if (managementKey && (params.clearManagementKey || !isOpenRouterManagementGateway(gateway)))
       throw invalidArgument("Management Key 仅适用于 OpenRouter 官方 HTTPS 网关，且不能同时填写和清除。");
-      const clearApiKey = isNoApiKey || params.clearApiKey === true;
+    const clearApiKey = isGatewayGroup(gateway) || params.clearApiKey === true;
     if (clearApiKey && apiKey) throw invalidArgument("Choose either a new API key or clearing the API key.");
     return this.serial(id, async () => {
       if (params.create === true) await this.assertEditableId(id);
@@ -605,17 +611,22 @@ export class Gateways {
       }
       const destinationChanged = !previousGateway || !sameDestination(previousGateway, gateway);
       const digest = gatewayDestinationDigest(gateway);
+      const apiKeyActive = usesApiKey(gateway);
+      // A newly supplied optional key is bound to its destination when API key mode is enabled.
+      const keyDigest = apiKeyActive || isGatewayGroup(gateway) ? digest
+        : apiKey !== undefined && isProviderGateway(gateway) ? gatewayDestinationDigest({ ...gateway, authMode: "api-key" }) : undefined;
       const clearManagementRequested = params.clearManagementKey === true;
       const clearOrphanedManagement = !previousGateway || !isOpenRouterManagementGateway(gateway);
       const previousManagement = managementKey !== undefined || clearManagementRequested || clearOrphanedManagement
         ? await this.readManagementKey(id) : undefined;
       const clearManagement = clearManagementRequested || (clearOrphanedManagement && managementKey === undefined && previousManagement !== undefined);
       const changeManagement = managementKey !== undefined || clearManagement;
-      if (!apiKey && !clearApiKey) {
+      if (apiKeyActive && !apiKey && !clearApiKey) {
         const [status] = await this.core<VaultStatus[]>("gateway.status", { gatewayIds: [id] });
-        if (status?.apiKeyConfigured && (destinationChanged || status.confirmedDigest !== digest)
+        const previousApiGateway = previousGateway && usesApiKey(previousGateway) ? previousGateway : undefined;
+        if (status?.apiKeyConfigured && (!previousGateway || (previousApiGateway && destinationChanged) || status.confirmedDigest !== digest)
           && !(params.confirmReuseApiKey === true && !params.create && previousGateway !== undefined)) {
-          throw keyDestinationChanged(destinationChangedDetails(destinationChanged ? previousGateway : undefined,
+          throw keyDestinationChanged(destinationChangedDetails(destinationChanged ? previousApiGateway : undefined,
             gateway, clearManagement && previousManagement !== undefined));
         }
       }
@@ -653,11 +664,6 @@ export class Gateways {
           { code: "GATEWAY_EXPORT_KEYS_IN_USE" },
         );
       }
-      const previousSubscription = previousGateway && isProviderGateway(previousGateway) && previousGateway.authMode === "subscription"
-        ? previousGateway : undefined;
-      const leavingSubscription = previousSubscription !== undefined
-        && (!subscription || gateway.subscriptionTarget !== previousSubscription.subscriptionTarget);
-      const logoutProxy = leavingSubscription ? await this.settings.resolveEffectiveProxy(previousSubscription).catch(() => undefined) : undefined;
       const tagStore = await this.tagStore();
       const tagRef = { kind: "gateway", id };
       const tagKey = userTagKey("gateway", id);
@@ -675,9 +681,13 @@ export class Gateways {
         try {
           if (changeManagement) await this.setManagementKey(id, managementKey);
           await writeJsonAtomic(path.name, gateway.document);
+          if (keyDigest === undefined && !clearApiKey) {
+            const [savedStatus] = await this.core<VaultStatus[]>("gateway.status", { gatewayIds: [id] });
+            return savedStatus;
+          }
           return await this.core<VaultStatus>("gateway.commit", {
             gatewayId: id,
-            digest,
+            ...(keyDigest !== undefined ? { digest: keyDigest } : {}),
             ...(apiKey !== undefined ? { apiKey } : {}),
             clearApiKey,
           });
@@ -692,15 +702,11 @@ export class Gateways {
         }
       });
       if (requestedTags !== undefined && !writeTagsFirst) await this.core("tags.set", { ...tagRef, tags: requestedTags });
-      if (leavingSubscription || (!subscription && status.subscriptionAuthorized === true)) {
-        await this.subscriptions.logout(id, previousGateway, logoutProxy);
-        status.subscriptionAuthorized = false;
-      }
       this.advanceQuotaGeneration(id);
       this.health.reset(id);
       if (destinationChanged) await this.cache.write(id, undefined).catch(() => undefined);
       const cache = destinationChanged ? undefined : await this.cache.readAll();
-      return { ...this.listItem(gateway, requestedTags ?? previousTags ?? [], status, proxyAuthConfigured,
+      return { ...this.listItem(gateway, requestedTags ?? previousTags ?? [], await this.checkSubscriptionStatus(gateway, status), proxyAuthConfigured,
         cache ? this.cache.pick(cache, id) : undefined, true), ...await this.managementStatus(gateway) };
     });
   }

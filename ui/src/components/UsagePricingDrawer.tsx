@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Button,
+  CascadingModelSelect,
   DataTable,
   EmptyState,
   Field,
   fmtRate,
   LightDialog,
   Notice,
-  PaperCombobox,
   Select,
   useUiBridge,
   useUiLocale,
+  type CascadingModelOption,
   type DataTableColumn,
   type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -152,18 +153,26 @@ export function UsagePricingDrawer({
     ];
   }, [gateways, locale, rules]);
 
-  const modelSuggestions = useMemo(() => {
-    const set = new Set<string>();
-    for (const d of defaults) set.add(d.pattern);
+  const modelSuggestions = useMemo<CascadingModelOption[]>(() => {
+    const byId = new Map<string, CascadingModelOption>();
+    const add = (id: string, contextLength?: number) => {
+      const trimmed = id.trim();
+      if (!trimmed || byId.has(trimmed)) return;
+      byId.set(trimmed, {
+        id: trimmed,
+        ...(contextLength ? { contextLength } : {}),
+      });
+    };
+    for (const d of defaults) add(d.pattern);
     for (const gw of gateways) {
-      if (gw.defaultModel) set.add(gw.defaultModel);
+      if (gw.defaultModel) add(gw.defaultModel);
       for (const m of gw.models ?? []) {
-        set.add(m.id);
-        if (m.requestModel) set.add(m.requestModel);
+        add(m.id, m.contextLength);
+        if (m.requestModel) add(m.requestModel, m.contextLength);
       }
-      for (const vm of gw.virtualModels ?? []) set.add(vm.id);
+      for (const vm of gw.virtualModels ?? []) add(vm.id);
     }
-    return Array.from(set).sort();
+    return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
   }, [defaults, gateways]);
 
   const appendRule = useCallback((preset?: Partial<DraftRule>, fromPresetLabel?: string) => {
@@ -365,12 +374,13 @@ export function UsagePricingDrawer({
                     hint={gt("gate.pricing.fieldModelHint")}
                     htmlFor={`${idPrefix}-model-${idx}`}
                   >
-                    <PaperCombobox
+                    <CascadingModelSelect
                       id={`${idPrefix}-model-${idx}`}
                       ariaLabel={gt("gate.pricing.ariaModel", { n: idx + 1 })}
                       value={rule.model}
                       options={modelSuggestions}
                       mono
+                      clearable
                       placeholder={gt("gate.pricing.modelPh")}
                       onChange={(model) => updateRule(rule.localKey, { model })}
                     />

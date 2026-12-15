@@ -123,6 +123,8 @@ export interface GatewayDetailProps {
   onDraftChange: DraftUpdater;
   onAdapterChange: (adapterId: string) => void;
   onSelectPreset?: (adapterId: string) => void;
+  onSelectSubscriptionPreset?: (targetId: string) => void;
+  onSwitchSourceMode?: (mode: "api" | "subscription") => void;
   onOpenAdapterLibrary?: (mode: import("./LocalAdapterLibraryDialog.js").AdapterLibraryLaunchMode) => void;
   collectRemoteDraft: () => DraftGatewayPayload;
   onModelsFetched: (cached: GatewayCachedModels, protocol?: GatewayProtocol) => void;
@@ -144,7 +146,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
     diagnostics, proxyStatus, actionNotice, testResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, apiKeyEditSeq, proxyCredEditSeq, inspectorRef,
     onOpenGlobalProxy, onOpenUsageTab, onBack, onCancelCreate, onResetSection, onTest, onSave, onSaveSection, onSaveUserTags, onOpenPublish,
-    onDelete, onDraftChange, onAdapterChange, onSelectPreset, onOpenAdapterLibrary, collectRemoteDraft, onModelsFetched, onPickDefault,
+    onDelete, onDraftChange, onAdapterChange, onSelectPreset, onSelectSubscriptionPreset, onSwitchSourceMode, onOpenAdapterLibrary, collectRemoteDraft, onModelsFetched, onPickDefault,
     onPickMapping, onViewDefaultGroup, onDeriveCustomGroup, onStatus, onHealthResetDone, onCooldownExpired, onHealthError,
   } = props;
 
@@ -752,6 +754,11 @@ export function GatewayDetail(props: GatewayDetailProps) {
             <ProviderPresetWall
               adapters={adapters}
               selectedAdapterId={draft.adapter}
+              sourceMode={draft.authMode === "subscription" ? "subscription" : "api"}
+              subscriptionTargets={subscriptionTargets}
+              selectedSubscriptionTarget={draft.subscriptionTarget}
+              onSelectSourceMode={onSwitchSourceMode}
+              onSelectSubscriptionTarget={onSelectSubscriptionPreset}
               onSelectPreset={onSelectPreset ?? onAdapterChange}
               onCreateLocalAdapter={
                 onOpenAdapterLibrary
@@ -777,6 +784,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
               onSubscriptionLogout={onSubscriptionLogout}
               onDraftChange={onDraftChange}
               onAdapterChange={onAdapterChange}
+              onSwitchSourceMode={onSwitchSourceMode}
+              onSelectSubscriptionPreset={onSelectSubscriptionPreset}
               onCreateLocalAdapter={
                 onOpenAdapterLibrary
                   ? () => onOpenAdapterLibrary({ view: "create", onCreatedApply: "select" })
@@ -881,6 +890,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
                     onSubscriptionLogout={onSubscriptionLogout}
                     onDraftChange={onDraftChange}
                     onAdapterChange={onAdapterChange}
+                    onSwitchSourceMode={onSwitchSourceMode}
+                    onSelectSubscriptionPreset={onSelectSubscriptionPreset}
                     onCreateLocalAdapter={
                       onOpenAdapterLibrary
                         ? () => onOpenAdapterLibrary({ view: "create", onCreatedApply: "select" })

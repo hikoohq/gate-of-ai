@@ -1,8 +1,15 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { ProviderQuotaMode } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
-import { Button, ConfigSectionCard, SaveBoundaryPill, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
-import type { ProviderAdapterInfo } from "../gateway-draft.js";
+import {
+  Button,
+  ConfigSectionCard,
+  PaperSegmented,
+  SaveBoundaryPill,
+  useUiLocale,
+  type PaperSegmentedOption,
+} from "@hikoo-core/ai-weaver-ui/react";
+import type { ProviderAdapterInfo, SubscriptionTargetInfo } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 
 const PROTOCOL_BADGE: Record<GatewayProtocol, string> = {
@@ -12,6 +19,7 @@ const PROTOCOL_BADGE: Record<GatewayProtocol, string> = {
 };
 
 type PresetFilter = "all" | "custom" | "balance" | "headers" | "regions" | "local";
+export type ProviderSourceMode = "api" | "subscription";
 
 function quotaModeShort(mode?: ProviderQuotaMode): string | null {
   if (mode === "balance-api") return gt("gate.adapter.quota.balanceApi");
@@ -20,9 +28,9 @@ function quotaModeShort(mode?: ProviderQuotaMode): string | null {
   return null;
 }
 
-function hostPreview(adapter: ProviderAdapterInfo): string {
-  const raw = adapter.defaultUpstreamUrl?.trim();
-  if (!raw) return adapter.id;
+function hostPreview(rawUrl?: string, fallback = ""): string {
+  const raw = rawUrl?.trim();
+  if (!raw) return fallback;
   try {
     const parsed = new URL(raw);
     const path = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/\/+$/, "") : "";
@@ -45,6 +53,11 @@ function matchesFilter(adapter: ProviderAdapterInfo, filter: PresetFilter): bool
 export interface ProviderPresetWallProps {
   adapters: readonly ProviderAdapterInfo[];
   selectedAdapterId: string;
+  sourceMode?: ProviderSourceMode;
+  subscriptionTargets?: readonly SubscriptionTargetInfo[];
+  selectedSubscriptionTarget?: string;
+  onSelectSourceMode?: (mode: ProviderSourceMode) => void;
+  onSelectSubscriptionTarget?: (targetId: string) => void;
   onSelectPreset: (adapterId: string) => void;
   onCreateLocalAdapter?: () => void;
 }
@@ -52,12 +65,22 @@ export interface ProviderPresetWallProps {
 export function ProviderPresetWall({
   adapters,
   selectedAdapterId,
+  sourceMode = "api",
+  subscriptionTargets = [],
+  selectedSubscriptionTarget = "",
+  onSelectSourceMode,
+  onSelectSubscriptionTarget,
   onSelectPreset,
   onCreateLocalAdapter,
 }: ProviderPresetWallProps) {
-  useUiLocale();
+  const locale = useUiLocale();
+  const idPrefix = useId();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<PresetFilter>("all");
+
+  const hasSubscriptionTargets = subscriptionTargets.length > 0;
+  const showSourceSwitch = Boolean(onSelectSourceMode && (hasSubscriptionTargets || sourceMode === "subscription"));
+  const isSubscriptionMode = sourceMode === "subscription";
 
   const counts = useMemo(() => ({
     all: adapters.length,
@@ -86,9 +109,20 @@ export function ProviderPresetWall({
     return [...customList, ...restList];
   }, [adapters, effectiveFilter, query]);
 
-  if (adapters.length === 0) return null;
+  const sourceOptions = useMemo<readonly PaperSegmentedOption<ProviderSourceMode>[]>(() => {
+    void locale;
+    return [
+      { value: "api", label: gt("gate.source.tabApi"), count: adapters.length },
+      { value: "subscription", label: gt("gate.source.tabSub"), count: subscriptionTargets.length },
+    ];
+  }, [adapters.length, locale, subscriptionTargets.length]);
 
-  const selected = adapters.find((item) => item.id === selectedAdapterId);
+  if (adapters.length === 0 && subscriptionTargets.length === 0) return null;
+
+  const selected = !isSubscriptionMode ? adapters.find((item) => item.id === selectedAdapterId) : undefined;
+  const selectedSub = isSubscriptionMode
+    ? subscriptionTargets.find((item) => item.targetId === selectedSubscriptionTarget)
+    : undefined;
   const isOpenCode = Boolean(selected?.id.toLowerCase().includes("opencode"));
   const isNoKey = selected?.defaultAuthMode === "none";
   const showToolbar = adapters.length > 8;
@@ -106,128 +140,196 @@ export function ProviderPresetWall({
   return (
     <ConfigSectionCard
       className="gate-preset-wall-card"
-      title={gt("gate.presetWall.title")}
-      subtitle={gt("gate.presetWall.sub")}
-      count={visibleAdapters.length}
+      title={showSourceSwitch ? gt("gate.source.title") : gt("gate.presetWall.title")}
+      subtitle={showSourceSwitch ? gt("gate.source.sub") : gt("gate.presetWall.sub")}
+      count={isSubscriptionMode ? subscriptionTargets.length : visibleAdapters.length}
       badge={
-        selected ? (
+        isSubscriptionMode ? (
+          selectedSub ? (
+            <SaveBoundaryPill state="active" label={selectedSub.displayName} />
+          ) : (
+            <SaveBoundaryPill state="instant" label={gt("gate.source.subPill")} />
+          )
+        ) : selected ? (
           <SaveBoundaryPill state="active" label={selected.name} />
         ) : (
           <SaveBoundaryPill state="instant" label={gt("gate.presetWall.pill")} />
         )
       }
     >
-      {(showToolbar || onCreateLocalAdapter) && (
-        <div className="gate-preset-toolbar">
-          <div className="gate-preset-search-row">
-            {showToolbar && (
-              <input
-                type="search"
-                className="sp-input gate-preset-search"
-                value={query}
-                placeholder={gt("gate.presetWall.searchPh", { count: adapters.length })}
-                aria-label={gt("gate.presetWall.searchPh", { count: adapters.length })}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            )}
-            {onCreateLocalAdapter && (
-              <Button
-                size="small"
-                variant="quiet"
-                data-action="preset-wall-new-adapter"
-                onClick={onCreateLocalAdapter}
-              >
-                {gt("gate.presetWall.newCustomBtn")}
-              </Button>
-            )}
-          </div>
-          {showToolbar && (
-            <div className="gate-preset-filters" role="group" aria-label={gt("gate.presetWall.aria")}>
-              {filterChips.map((chip) => {
-                const active = effectiveFilter === chip.id;
+      {showSourceSwitch && onSelectSourceMode && (
+        <div className="gate-source-switch-row" data-source-wall-mode={sourceMode}>
+          <PaperSegmented<ProviderSourceMode>
+            idPrefix={`${idPrefix}-src`}
+            ariaLabel={gt("gate.source.aria")}
+            value={sourceMode}
+            options={sourceOptions}
+            onChange={onSelectSourceMode}
+          />
+          {isSubscriptionMode && (
+            <p className="gate-source-switch-hint">{gt("gate.source.subHint")}</p>
+          )}
+        </div>
+      )}
+
+      {isSubscriptionMode ? (
+        <div className="gate-sub-wall-section" data-source-panel="subscription">
+          {subscriptionTargets.length === 0 ? (
+            <p className="gate-preset-wall-empty">{gt("gate.sub.targetNone")}</p>
+          ) : (
+            <div className="gate-sub-wall-grid" role="group" aria-label={gt("gate.sub.targetAria")}>
+              {subscriptionTargets.map((target) => {
+                const isSelected = target.targetId === selectedSubscriptionTarget;
+                const protoText = target.protocols.map((p) => PROTOCOL_BADGE[p] ?? p).join(" / ");
+                const endpointText = hostPreview(target.baseUrl, target.targetId);
                 return (
                   <button
-                    key={chip.id}
+                    key={target.targetId}
                     type="button"
-                    className={`gate-preset-filter-chip${active ? " is-active" : ""}`}
-                    data-preset-filter={chip.id}
-                    aria-pressed={active}
-                    onClick={() => setFilter(chip.id)}
+                    className={`gate-preset-tile${isSelected ? " is-selected" : ""}`}
+                    data-subscription-preset-id={target.targetId}
+                    aria-pressed={isSelected}
+                    title={`${target.displayName} · ${protoText} · ${target.baseUrl}`}
+                    onClick={() => onSelectSubscriptionTarget?.(target.targetId)}
                   >
-                    <span>{chip.label}</span>
-                    <span className="gate-preset-filter-count">{chip.count}</span>
+                    <span className="gate-preset-tile-head">
+                      <span className="gate-preset-tile-title-wrap">
+                        <span className="gate-preset-tile-name">{target.displayName}</span>
+                        <span className="gate-adapter-source-pill">{gt("gate.source.subBadge")}</span>
+                      </span>
+                      <span className="gate-preset-tile-proto">{protoText}</span>
+                    </span>
+                    <span className="gate-preset-tile-foot">
+                      <span className="gate-preset-tile-host">{endpointText}</span>
+                      <span className="gate-preset-tile-cap">OAuth</span>
+                    </span>
                   </button>
                 );
               })}
             </div>
           )}
-        </div>
-      )}
 
-      {visibleAdapters.length === 0 ? (
-        <p className="gate-preset-wall-empty">{gt("gate.presetWall.empty")}</p>
+          {selectedSub && (
+            <p className="gate-sub-wall-note" role="status">
+              {gt("gate.source.subSelectedNote", { name: selectedSub.displayName })}
+            </p>
+          )}
+        </div>
       ) : (
-        <div className="gate-preset-wall-grid" role="group" aria-label={gt("gate.presetWall.aria")}>
-          {visibleAdapters.map((adapter) => {
-            const isSelected = adapter.id === selectedAdapterId;
-            const primaryProto = adapter.supportedProtocols[0];
-            const protoTag =
-              adapter.defaultAuthMode === "none"
-                ? gt("gate.presetWall.noKey")
-                : adapter.supportedProtocols.length > 1
-                  ? gt("gate.presetWall.protoCount", { count: adapter.supportedProtocols.length })
-                  : (primaryProto ? (PROTOCOL_BADGE[primaryProto] ?? primaryProto) : adapter.id);
-            const endpointText = hostPreview(adapter);
-            const quotaTag = quotaModeShort(adapter.quotaMode);
-            const regionCount = adapter.regionalEndpoints?.length ?? 0;
-            const tooltipParts = [
-              adapter.name,
-              adapter.supportedProtocols.map((p) => PROTOCOL_BADGE[p] ?? p).join(" / "),
-              quotaTag,
-              regionCount > 1 ? gt("gate.presetWall.regionCount", { count: regionCount }) : null,
-              adapter.defaultUpstreamUrl ?? adapter.id,
-            ].filter(Boolean);
-            return (
-              <button
-                key={adapter.id}
-                type="button"
-                className={`gate-preset-tile${isSelected ? " is-selected" : ""}`}
-                data-preset-id={adapter.id}
-                aria-pressed={isSelected}
-                title={tooltipParts.join(" · ")}
-                onClick={() => onSelectPreset(adapter.id)}
-              >
-                <span className="gate-preset-tile-head">
-                  <span className="gate-preset-tile-title-wrap">
-                    <span className="gate-preset-tile-name">{adapter.name}</span>
-                    {adapter.source === "local" && (
-                      <span className="gate-adapter-source-pill">{gt("gate.adapter.customTag")}</span>
-                    )}
-                  </span>
-                  <span className="gate-preset-tile-proto">{protoTag}</span>
-                </span>
-                <span className="gate-preset-tile-foot">
-                  <span className="gate-preset-tile-host">{endpointText}</span>
-                  {quotaTag && (
-                    <span className={`gate-preset-tile-cap${adapter.quotaMode === "balance-api" ? " is-balance" : ""}`}>
-                      {quotaTag}
-                    </span>
-                  )}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+        <div data-source-panel="api">
+          {(showToolbar || onCreateLocalAdapter) && (
+            <div className="gate-preset-toolbar">
+              <div className="gate-preset-search-row">
+                {showToolbar && (
+                  <input
+                    type="search"
+                    className="sp-input gate-preset-search"
+                    value={query}
+                    placeholder={gt("gate.presetWall.searchPh", { count: adapters.length })}
+                    aria-label={gt("gate.presetWall.searchPh", { count: adapters.length })}
+                    onChange={(event) => setQuery(event.target.value)}
+                  />
+                )}
+                {onCreateLocalAdapter && (
+                  <Button
+                    size="small"
+                    variant="quiet"
+                    data-action="preset-wall-new-adapter"
+                    onClick={onCreateLocalAdapter}
+                  >
+                    {gt("gate.presetWall.newCustomBtn")}
+                  </Button>
+                )}
+              </div>
+              {showToolbar && (
+                <div className="gate-preset-filters" role="group" aria-label={gt("gate.presetWall.aria")}>
+                  {filterChips.map((chip) => {
+                    const active = effectiveFilter === chip.id;
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        className={`gate-preset-filter-chip${active ? " is-active" : ""}`}
+                        data-preset-filter={chip.id}
+                        aria-pressed={active}
+                        onClick={() => setFilter(chip.id)}
+                      >
+                        <span>{chip.label}</span>
+                        <span className="gate-preset-filter-count">{chip.count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
-      {selected && (
-        <p className="gate-preset-wall-note" role="status">
-          {isOpenCode
-            ? gt("gate.presetWall.noteOpenCode", { name: selected.name })
-            : isNoKey
-              ? gt("gate.presetWall.noteNoKey", { name: selected.name })
-              : gt("gate.presetWall.noteApiKey", { name: selected.name })}
-        </p>
+          {visibleAdapters.length === 0 ? (
+            <p className="gate-preset-wall-empty">{gt("gate.presetWall.empty")}</p>
+          ) : (
+            <div className="gate-preset-wall-grid" role="group" aria-label={gt("gate.presetWall.aria")}>
+              {visibleAdapters.map((adapter) => {
+                const isSelected = adapter.id === selectedAdapterId;
+                const primaryProto = adapter.supportedProtocols[0];
+                const protoTag =
+                  adapter.defaultAuthMode === "none"
+                    ? gt("gate.presetWall.noKey")
+                    : adapter.supportedProtocols.length > 1
+                      ? gt("gate.presetWall.protoCount", { count: adapter.supportedProtocols.length })
+                      : (primaryProto ? (PROTOCOL_BADGE[primaryProto] ?? primaryProto) : adapter.id);
+                const endpointText = hostPreview(adapter.defaultUpstreamUrl, adapter.id);
+                const quotaTag = quotaModeShort(adapter.quotaMode);
+                const regionCount = adapter.regionalEndpoints?.length ?? 0;
+                const tooltipParts = [
+                  adapter.name,
+                  adapter.supportedProtocols.map((p) => PROTOCOL_BADGE[p] ?? p).join(" / "),
+                  quotaTag,
+                  regionCount > 1 ? gt("gate.presetWall.regionCount", { count: regionCount }) : null,
+                  adapter.defaultUpstreamUrl ?? adapter.id,
+                ].filter(Boolean);
+                return (
+                  <button
+                    key={adapter.id}
+                    type="button"
+                    className={`gate-preset-tile${isSelected ? " is-selected" : ""}`}
+                    data-preset-id={adapter.id}
+                    aria-pressed={isSelected}
+                    title={tooltipParts.join(" · ")}
+                    onClick={() => onSelectPreset(adapter.id)}
+                  >
+                    <span className="gate-preset-tile-head">
+                      <span className="gate-preset-tile-title-wrap">
+                        <span className="gate-preset-tile-name">{adapter.name}</span>
+                        {adapter.source === "local" && (
+                          <span className="gate-adapter-source-pill">{gt("gate.adapter.customTag")}</span>
+                        )}
+                      </span>
+                      <span className="gate-preset-tile-proto">{protoTag}</span>
+                    </span>
+                    <span className="gate-preset-tile-foot">
+                      <span className="gate-preset-tile-host">{endpointText}</span>
+                      {quotaTag && (
+                        <span className={`gate-preset-tile-cap${adapter.quotaMode === "balance-api" ? " is-balance" : ""}`}>
+                          {quotaTag}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {selected && (
+            <p className="gate-preset-wall-note" role="status">
+              {isOpenCode
+                ? gt("gate.presetWall.noteOpenCode", { name: selected.name })
+                : isNoKey
+                  ? gt("gate.presetWall.noteNoKey", { name: selected.name })
+                  : gt("gate.presetWall.noteApiKey", { name: selected.name })}
+            </p>
+          )}
+        </div>
       )}
     </ConfigSectionCard>
   );

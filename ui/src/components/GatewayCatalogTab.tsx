@@ -748,6 +748,8 @@ export function GatewayCatalogTab({
                 onDraftChange={ctrl.handleDraftChange}
                 onAdapterChange={ctrl.handleAdapterChange}
                 onSelectPreset={ctrl.handleSelectPreset}
+                onSelectSubscriptionPreset={ctrl.handleSelectSubscriptionPreset}
+                onSwitchSourceMode={ctrl.handleSwitchSourceMode}
                 onOpenAdapterLibrary={entryKind === "provider" ? onOpenAdapterLibrary : undefined}
                 collectRemoteDraft={ctrl.collectRemoteDraft}
                 onModelsFetched={ctrl.handleModelsFetched}
