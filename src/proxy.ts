@@ -1,0 +1,555 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  failedPrecondition, forbidden, invalidArgument, isVortexError, notFound, unauthorized, unavailable,
+  type HarnessModelEndpoint, type VortexErrorCode,
+} from "@hikoo-core/ai-law-contracts";
+import {
+  collectProviderModels, getGatewayIngressProtocols, isExternalGateway, isGatewayGroup,
+  projectProviderEndpoint, resolveProviderModelEndpoint, type GatewayProtocol,
+} from "@hikoo-core/ai-scroll-spec";
+import { readJsonFile, SerialQueue, writeJsonAtomic } from "@hikoo-core/ai-tide-core";
+import { proxyCredentialSecrets } from "@hikoo-core/ai-tide-core/net";
+import { redactSecrets } from "./adapter-http.js";
+import type { AdapterRegistry } from "./adapters.js";
+import { executeRouteAttempt, SAME_ROUTE_RETRY_DELAY_MS } from "./attempt.js";
+import { PLUGIN_ID, type GatewayDiagnosticEntry, type GatewayRuntimeStatus } from "./contract.js";
+import { matchesToken, type ExportKeys } from "./export-keys.js";
+import type { Gateways } from "./gateways.js";
+import { defaultVirtualModel, deriveGroupProtocol, groupModelLimits, providerModelLimits } from "./groups.js";
+import type { HealthTracker } from "./health.js";
+import type { QuotaTracker } from "./quota.js";
+import { GatewayRouter } from "./router.js";
+import { DEFAULT_LISTEN_PORT, listenPortSchema, type SettingsStore } from "./settings.js";
+import { relayErrorResponse, selectModel, UPSTREAM_UNAVAILABLE } from "./upstream.js";
+import type { UsageAttribution, UsageRecordInput, UsageStore } from "./usage.js";
+
+const HOST = "127.0.0.1";
+const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
+
+class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super("The request body exceeds the 64 MiB limit.");
+    this.name = "RequestBodyTooLargeError";
+  }
+}
+const routes = new Map<string, GatewayProtocol>([
+  ["/v1/chat/completions", "openai-chat"], ["/v1/responses", "openai-responses"],
+  ["/v1/messages", "anthropic-messages"], ["/messages", "anthropic-messages"],
+]);
+const localStatus: Partial<Record<VortexErrorCode, number>> = {
+  INVALID_ARGUMENT: 400, NOT_FOUND: 404, UNAUTHORIZED: 401, FORBIDDEN: 403, FAILED_PRECONDITION: 403, NOT_SUPPORTED: 501, UNAVAILABLE: 503,
+};
+
+interface Lease {
+  gatewayId: string;
+  protocol: GatewayProtocol;
+  token: string;
+  attribution: UsageAttribution;
+  server: Server;
+}
+
+interface Access {
+  gatewayId: string;
+  protocol?: GatewayProtocol;
+  token: string;
+  attribution: UsageAttribution;
+  active(): boolean;
+  used?(): void;
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
+
+function failure(res: ServerResponse, status: number, code: string, message: string): void {
+  json(res, status, { error: { code, message } });
+}
+
+async function requestBody(req: IncomingMessage, limit = MAX_REQUEST_BODY_BYTES) {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.byteLength;
+    if (totalBytes > limit) {
+      chunks.length = 0;
+      throw new RequestBodyTooLargeError();
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks, totalBytes).toString("utf8");
+  try {
+    const body: unknown = JSON.parse(raw);
+    if (body && typeof body === "object" && !Array.isArray(body)) return { raw, body: body as Record<string, unknown> };
+  } catch {
+    // The response should identify the invalid input without echoing it.
+  }
+  throw invalidArgument("The request body must be a JSON object.");
+}
+
+function requestToken(req: IncomingMessage): string | undefined {
+  const [authorization = [], apiKeys = []] = [req.headersDistinct.authorization, req.headersDistinct["x-api-key"]];
+  const bearer = /^Bearer +(\S+)$/i.exec(authorization[0] ?? "")?.[1];
+  const apiKey = apiKeys[0];
+  if (authorization.length <= 1 && apiKeys.length <= 1 && (!authorization.length || bearer) &&
+      (!apiKeys.length || !authorization.length || apiKey === bearer)) return bearer ?? apiKey;
+}
+
+interface LoopbackProbe {
+  server: Server;
+  modelId: string;
+  protocol: GatewayProtocol;
+  observed: boolean;
+}
+
+export class GatewayProxy {
+  private server?: Server;
+  private readonly listeners = new Set<Server>();
+  private readonly ports = new SerialQueue();
+  private readonly leases = new Map<string, Lease>();
+  private readonly loopbackProbes = new Map<string, LoopbackProbe>();
+  private readonly diagnostics: GatewayDiagnosticEntry[] = [];
+  private readonly router: GatewayRouter;
+  private readonly sameRouteRetryDelayMs: number;
+  private port = 0;
+  private configuredPort = DEFAULT_LISTEN_PORT;
+  private inFlight = 0;
+
+  constructor(
+    private readonly gateways: Gateways,
+    private readonly adapters: AdapterRegistry,
+    private readonly health: HealthTracker,
+    private readonly settings: SettingsStore,
+    private readonly usage: UsageStore,
+    private readonly quota: Pick<QuotaTracker, "observeHeaders" | "onInferenceSuccess" | "setCatalog" | "smartResetRank">,
+    private readonly keys: ExportKeys,
+    private readonly portFile: string,
+    options?: { sameRouteRetryDelayMs?: number },
+  ) {
+    this.sameRouteRetryDelayMs = options?.sameRouteRetryDelayMs ?? SAME_ROUTE_RETRY_DELAY_MS;
+    this.router = new GatewayRouter(gateways, adapters, health, usage, quota, { sameRouteRetryDelayMs: this.sameRouteRetryDelayMs });
+  }
+
+  async start(): Promise<void> {
+    const settings = await readJsonFile<{ listenPort?: number }>(this.portFile);
+    this.configuredPort = listenPortSchema.parse(settings?.listenPort ?? DEFAULT_LISTEN_PORT);
+    this.server = await this.listen(this.configuredPort).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EADDRINUSE") throw error;
+      return this.listen(0);
+    });
+    this.port = (this.server.address() as AddressInfo).port;
+  }
+
+  private async listen(port: number) {
+    const server = createServer((req, res) => { void this.serve(server, req, res); });
+    await once(server.listen(port, HOST), "listening");
+    this.listeners.add(server);
+    server.once("close", () => this.listeners.delete(server));
+    return server;
+  }
+
+  setPort(port: number) {
+    return this.ports.run(async () => {
+      if (!this.server?.listening) throw unavailable("The local gateway is not listening.");
+      if (this.port === port && this.configuredPort === port) return this.status();
+      const previous = this.server;
+      const next = this.port === port ? previous : await this.listen(port).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EADDRINUSE") throw error;
+        throw failedPrecondition("端口已被占用。", { code: "PORT_IN_USE" });
+      });
+      try { await writeJsonAtomic(this.portFile, { listenPort: port }); }
+      catch (error) { if (next !== previous) next.close(); throw error; }
+      this.server = next;
+      this.port = this.configuredPort = port;
+      this.drain(previous);
+      return this.status();
+    });
+  }
+
+  private drain(server: Server) {
+    if (server !== this.server && server.listening && ![...this.leases.values()].some(lease => lease.server === server)) server.close();
+  }
+
+  status(): GatewayRuntimeStatus {
+    const portFallback = this.port !== this.configuredPort;
+    return {
+      running: this.server?.listening ?? false, host: HOST, port: this.port,
+      configuredPort: this.configuredPort, actualPort: this.port, portFallback,
+      ...(portFallback && { portWarning: { code: "PORT_IN_USE", message: `端口 ${this.configuredPort} 已被占用，当前使用 ${this.port}。` } }),
+      activeLeases: this.leases.size, inFlight: this.inFlight,
+      diagnostics: this.diagnostics.map((entry) => ({ ...entry })),
+    };
+  }
+
+  private pushDiagnostic(entry: GatewayDiagnosticEntry): void {
+    this.diagnostics.push(entry);
+    if (this.diagnostics.length > 50) this.diagnostics.shift();
+  }
+
+  issueEndpoint(params: UsageAttribution & { gatewayId: string; targetId: string; protocol?: GatewayProtocol }): Promise<{ leaseId: string; endpoint: HarnessModelEndpoint }> {
+    const { gatewayId: id, protocol: requestedProtocol, ...attribution } = params;
+    return this.gateways.serial(id, async () => {
+      const { gateway } = await this.gateways.authorized(id);
+      let protocol: GatewayProtocol;
+      let models: HarnessModelEndpoint["models"];
+      let defaultModelId = gateway.defaultModel;
+      if (isGatewayGroup(gateway)) {
+        const checked = await this.gateways.validateGroupReadyForIssue(gateway);
+        protocol = requestedProtocol ?? deriveGroupProtocol(gateway, checked.byId);
+        if (!getGatewayIngressProtocols(gateway).includes(protocol)) throw invalidArgument("The requested gateway protocol is not enabled.");
+        if (checked.virtual || checked.models.length > 0) {
+          models = checked.models.map(id => ({ id, ...groupModelLimits(gateway, checked.byId, id, protocol) }));
+        }
+        if (checked.virtual) defaultModelId = defaultVirtualModel(checked.models, defaultModelId);
+      } else {
+        protocol = requestedProtocol ?? gateway.protocol;
+        if (!getGatewayIngressProtocols(gateway).includes(protocol)) throw invalidArgument("The requested gateway protocol is not enabled.");
+        defaultModelId = resolveProviderModelEndpoint(gateway, undefined, protocol).endpoint.defaultModel ?? gateway.defaultModel;
+        // The proxy keeps public IDs and resolves the upstream request model when routing.
+        models = (gateway.endpoints ? collectProviderModels(gateway) : gateway.models)
+          ?.map(({ id }) => ({ id, ...providerModelLimits(gateway, id, protocol) }));
+      }
+
+      const server = this.server;
+      if (!server?.listening) throw unavailable("The local gateway is not listening.");
+
+      const leaseId = randomUUID();
+      const token = "hikoo-gw-" + randomBytes(24).toString("hex");
+      this.leases.set(leaseId, { gatewayId: id, protocol, token, attribution, server });
+      const version = protocol === "anthropic-messages" ? "" : "/v1";
+      return {
+        leaseId,
+        endpoint: {
+          providerId: PLUGIN_ID,
+          protocol,
+          baseUrl: `http://${HOST}:${this.port}/g/${id}${version}`,
+          apiKey: token,
+          defaultModelId,
+          ...(models !== undefined ? { models } : {}),
+        },
+      };
+    });
+  }
+
+  revokeEndpoint(leaseId: string): boolean {
+    const lease = this.leases.get(leaseId);
+    if (!lease) return false;
+    this.leases.delete(leaseId);
+    this.drain(lease.server);
+    return true;
+  }
+
+  revokeGateway(id: string): void {
+    for (const [leaseId, lease] of this.leases) if (lease.gatewayId === id) this.revokeEndpoint(leaseId);
+    this.router.clearGroupState(id);
+  }
+
+  async dispose(): Promise<void> {
+    await this.ports.run(async () => {
+      this.leases.clear();
+      this.loopbackProbes.clear();
+      this.server = undefined;
+      await Promise.all([...this.listeners].map(server => new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      })));
+    });
+  }
+
+  registerLoopbackProbe(token: string, { modelId, protocol }: Pick<LoopbackProbe, "modelId" | "protocol">) {
+    const server = this.server;
+    if (!server?.listening || !/^hikoo-loopback-probe-[a-f0-9]{24}$/.test(token) || this.loopbackProbes.has(token))
+      throw failedPrecondition("无法启动本机回环探测。");
+    const probe = { server, modelId, protocol, observed: false };
+    this.loopbackProbes.set(token, probe);
+    return {
+      observed: () => this.server === server && server.listening && probe.observed,
+      dispose: () => { if (this.loopbackProbes.get(token) === probe) this.loopbackProbes.delete(token); },
+    };
+  }
+
+  private async observeLoopbackProbe(server: Server, req: IncomingMessage, protocol?: GatewayProtocol): Promise<boolean> {
+    if (server !== this.server || req.socket.remoteAddress !== HOST || req.method !== "POST" || !protocol)
+      return false;
+    const token = requestToken(req);
+    if (!token || !/^hikoo-loopback-probe-[a-f0-9]{24}$/.test(token)) return false;
+    const candidate = Buffer.from(token);
+    for (const [registered, probe] of this.loopbackProbes) {
+      if (!matchesToken(candidate, registered) || probe.protocol !== protocol || probe.server !== server) continue;
+      const { body } = await requestBody(req, 64 * 1024);
+      if (server === this.server && body.model === probe.modelId && this.loopbackProbes.get(registered) === probe) {
+        probe.observed = true;
+        this.loopbackProbes.delete(registered);
+        return true;
+      }
+      break;
+    }
+    return false;
+  }
+
+  private async authenticate(req: IncomingMessage, server: Server, id?: string): Promise<Access> {
+    const token = requestToken(req);
+    if (token) {
+      const candidate = Buffer.from(token);
+      if (id) for (const [leaseId, lease] of this.leases) {
+        if (lease.server === server && lease.gatewayId === id && matchesToken(candidate, lease.token))
+          return { ...lease, active: () => this.leases.has(leaseId) };
+      }
+      if (server === this.server) {
+        const key = await this.keys.authenticate(token);
+        if (key && server === this.server && key.active()) {
+          if (id && id !== key.groupId) throw forbidden("导出 Key 仅可访问所属模型组。");
+          return { gatewayId: key.groupId, token, active: () => server === this.server && key.active(), used: key.used,
+            attribution: { externalKeyId: key.keyId, externalKeyName: key.name } };
+        }
+      }
+    }
+    throw unauthorized("A valid local gateway token is required.");
+  }
+
+  private async models(id: string, access: Access, res: ServerResponse): Promise<void> {
+    const gateway = await this.gateways.serial(id, () => this.gateways.read(id));
+    if (isExternalGateway(gateway)) throw failedPrecondition("External gateways are used directly by the core.");
+    if (access.protocol && !getGatewayIngressProtocols(gateway).includes(access.protocol)) {
+      throw invalidArgument("The gateway protocol changed. Open a new endpoint.", { code: "PROTOCOL_MISMATCH" });
+    }
+    let ids: string[];
+    if (isGatewayGroup(gateway)) {
+      ids = await this.gateways.collectGroupModels({
+        defaultModel: gateway.defaultModel,
+        routes: gateway.routes ?? [],
+        virtualModels: gateway.virtualModels,
+      });
+    } else {
+      ids = collectProviderModels(gateway).map(({ id }) => id);
+    }
+    if (!access.active()) throw unauthorized("The local gateway token was revoked.");
+    access.used?.();
+    json(res, 200, {
+      object: "list",
+      data: (access.protocol ? ids : [...new Set(ids)].sort()).map(id => ({ id, object: "model", created: 0, owned_by: PLUGIN_ID })),
+    });
+  }
+
+  private async serve(server: Server, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    this.inFlight++;
+    const started = performance.now();
+    const clientController = new AbortController();
+    const onAbort = () => clientController.abort();
+    const onClose = () => { if (!res.writableEnded) onAbort(); };
+    req.on("aborted", onAbort);
+    res.on("close", onClose);
+    let diagnostic: GatewayDiagnosticEntry | undefined;
+    let activeGatewayId: string | undefined;
+    let quotaGeneration: symbol | undefined;
+    const quotaCurrent = () => activeGatewayId !== undefined && this.gateways.quotaGeneration(activeGatewayId) === quotaGeneration;
+    let activeBilling: UsageRecordInput["billing"];
+    let pricingGateway: UsageRecordInput["pricingGateway"];
+    let attribution: UsageAttribution | undefined;
+    let usageRecorded = false;
+    let probeAccess: Access | undefined;
+    let probePath: string | undefined;
+    let probeProtocol: GatewayProtocol | undefined;
+    let probeDiagnostic: GatewayDiagnosticEntry | undefined;
+    const secrets: Array<string | undefined> = [];
+    const safeModel = (value?: string) => value && redactSecrets(value, secrets) === value ? value : undefined;
+    const usageModels = () => {
+      const upstreamModel = safeModel(diagnostic?.upstreamModel);
+      return { model: safeModel(diagnostic?.logicalModel) ?? upstreamModel, upstreamModel };
+    };
+    const recordUsage = (gatewayId: string, outcome: Pick<UsageRecordInput, "error" | "errorCode" | "httpStatus" | "usage">) =>
+      this.usage.record({ ...attribution, gatewayId, billing: activeBilling, ...usageModels(), ...outcome,
+        protocol: diagnostic?.upstreamProtocol ?? diagnostic?.protocol, durationMs: performance.now() - started, secrets, pricingGateway });
+
+    try {
+      const url = new URL(req.url ?? "/", `http://${HOST}`);
+      const route = /^\/g\/([a-z0-9][a-z0-9-]{0,63})(\/.*)$/.exec(url.pathname);
+      const path = route?.[2] ?? url.pathname;
+      if (!route && path !== "/v1/models" && !routes.has(path)) throw notFound("Unknown gateway route.");
+      const protocol = routes.get(path);
+      if (!route && this.loopbackProbes.size && await this.observeLoopbackProbe(server, req, protocol)) {
+        failure(res, 401, "UNAUTHORIZED", "This probe credential cannot be used for inference.");
+        return;
+      }
+      const access = await this.authenticate(req, server, route?.[1]), { gatewayId: id } = access;
+      secrets.push(access.token);
+      attribution = access.attribution;
+      if (req.method === "GET" && path === "/v1/models") {
+        await this.models(id, access, res);
+        return;
+      }
+      if (access.attribution?.externalKeyId && server === this.server && req.socket.remoteAddress === HOST && req.method === "POST") {
+        probeAccess = access;
+        if (protocol) probePath = path;
+        probeProtocol = protocol;
+      }
+      if (req.method !== "POST" || !protocol) throw notFound("Unknown gateway route.");
+      if (access.protocol && protocol !== access.protocol) {
+        throw invalidArgument("The request route requires a different model protocol.", { code: "PROTOCOL_MISMATCH" });
+      }
+
+      const { raw, body } = await requestBody(req);
+      const { gateway: savedGateway, apiKey, proxy, refreshAccessToken, generation } = await this.gateways.serial(id, async () => {
+        if (!access.active()) throw unauthorized("The local gateway token was revoked.");
+        const authorized = await this.gateways.authorized(id);
+        if (!isGatewayGroup(authorized.gateway)) {
+          authorized.proxy ??= await this.settings.resolveEffectiveProxy(authorized.gateway);
+        }
+        return { ...authorized, generation: this.gateways.quotaGeneration(id) };
+      });
+      if (!access.active()) throw unauthorized("The local gateway token was revoked.");
+      clientController.signal.throwIfAborted();
+      if (!getGatewayIngressProtocols(savedGateway).includes(protocol)) {
+        throw invalidArgument("The gateway protocol changed. Open a new endpoint.", { code: "PROTOCOL_MISMATCH" });
+      }
+      access.used?.();
+
+      if (isGatewayGroup(savedGateway)) {
+        await this.router.routeGroupRequest({
+          group: savedGateway,
+          protocol,
+          search: url.search,
+          rawBody: raw,
+          body,
+          req,
+          res,
+          leaseToken: access.token,
+          attribution,
+          startedAt: started,
+          isLeaseActive: access.active,
+          clientSignal: clientController.signal,
+          recordDiagnostic: (entry) => {
+            probeDiagnostic = { ...entry, ts: new Date().toISOString(), latencyMs: Math.round(performance.now() - started) };
+            this.pushDiagnostic(probeDiagnostic);
+          },
+        });
+        return;
+      }
+
+      const requestedModel = typeof body.model === "string" ? body.model : undefined;
+      const { endpoint } = resolveProviderModelEndpoint(savedGateway, requestedModel, protocol);
+      const gateway = projectProviderEndpoint(savedGateway, endpoint.protocol);
+      activeGatewayId = id;
+      quotaGeneration = generation;
+      activeBilling = gateway.authMode === "subscription" ? "subscription" : "api";
+      pricingGateway = gateway;
+      secrets.push(apiKey, ...proxyCredentialSecrets(proxy));
+      const model = body.model === undefined || typeof body.model === "string" ? selectModel(gateway, requestedModel) : undefined;
+      const forcedProbe = this.health.evaluateRoute(id).state !== "healthy";
+      const recordSingleDiagnostic = (entry: Omit<GatewayDiagnosticEntry, "ts" | "latencyMs">) => {
+        diagnostic = { ...entry, ts: new Date().toISOString(), latencyMs: Math.round(performance.now() - started) };
+        probeDiagnostic = diagnostic;
+      };
+
+      const result = await executeRouteAttempt({
+        provider: gateway,
+        savedProvider: savedGateway,
+        clientProtocol: protocol,
+        search: url.search,
+        body,
+        rawBody: raw,
+        req,
+        res,
+        clientSignal: clientController.signal,
+        isLeaseActive: access.active,
+        apiKey,
+        proxy,
+        refreshAccessToken,
+        quotaGeneration: generation,
+        quotaCurrent,
+        secrets,
+        logicalModel: model?.logicalModel,
+        upstreamModel: model?.upstreamModel,
+        declaredMaxOutputTokens: model?.declaredMaxOutputTokens,
+        timeoutMs: gateway.timeoutMs ?? 120_000,
+        waitForBody: false,
+        forcedProbe,
+        sameRouteRetryDelayMs: this.sameRouteRetryDelayMs,
+        attribution,
+        startedAt: started,
+        adapters: this.adapters,
+        health: this.health,
+        quota: this.quota,
+      });
+
+      if (result.kind === "completed" || result.kind === "aborted") {
+        recordSingleDiagnostic(result.diagEntry);
+        this.usage.record({ ...result.usageOutcome, durationMs: performance.now() - started, secrets });
+        usageRecorded = true;
+        return;
+      }
+      if (result.kind === "redirect") {
+        recordSingleDiagnostic({ ...result.diagBase, httpStatus: result.httpStatus, errorCode: result.code });
+        this.usage.record({ ...result.usageOutcome, durationMs: performance.now() - started, secrets });
+        usageRecorded = true;
+        failure(res, 502, result.code, result.message);
+        return;
+      }
+      if (result.kind === "http_error") {
+        recordSingleDiagnostic({ ...result.diagBase, httpStatus: result.upstream.status, errorCode: result.code });
+        try {
+          await relayErrorResponse(result.upstream, result.errRead, res, result.responseSecrets, result.clientProtocol);
+        } finally {
+          this.usage.record({ ...result.usageOutcome, durationMs: performance.now() - started, secrets });
+          usageRecorded = true;
+        }
+        return;
+      }
+      recordSingleDiagnostic({ ...result.diagBase, httpStatus: result.status, errorCode: result.code });
+      if (!(result.kind === "auth_local" && result.skipUsage)) {
+        this.usage.record({ ...result.usageOutcome, durationMs: performance.now() - started, secrets });
+      }
+      usageRecorded = true;
+      if (!res.headersSent && !res.destroyed) {
+        failure(res, result.status, result.code, redactSecrets(result.message, secrets));
+      }
+    } catch (error) {
+      const aborted = clientController.signal.aborted;
+      const tooLarge = error instanceof RequestBodyTooLargeError;
+      const local = isVortexError(error) ? error : undefined;
+      const status = tooLarge ? 413 : local ? localStatus[local.code] ?? 500 : 502;
+      const code = tooLarge
+        ? "GATEWAY_REQUEST_TOO_LARGE"
+        : local
+          ? String(local.details?.code ?? local.code)
+          : aborted ? "GATEWAY_CLIENT_DISCONNECTED" : UPSTREAM_UNAVAILABLE;
+      if (diagnostic && !diagnostic.errorCode) diagnostic.errorCode = code;
+      if (activeGatewayId && !usageRecorded) {
+        recordUsage(activeGatewayId, { error: !aborted, errorCode: code, httpStatus: diagnostic?.httpStatus ?? status });
+      }
+      if (!res.headersSent && !res.destroyed) {
+        const message = tooLarge ? error.message : "Unable to complete the upstream request.";
+        if (tooLarge) res.setHeader("connection", "close");
+        failure(res, status, code, redactSecrets(local?.message ?? message, secrets));
+      } else if (!res.writableEnded && !res.destroyed) {
+        res.destroy();
+      }
+    } finally {
+      const keyId = probeAccess?.attribution?.externalKeyId;
+      const activeDiag = probeDiagnostic ?? diagnostic;
+      if (keyId && probeAccess?.active() && res.writableEnded && !clientController.signal.aborted) {
+        const status = res.statusCode, errorCode = activeDiag?.errorCode;
+        const connected = status >= 200 && status < 300 && !errorCode && activeDiag !== undefined;
+        const model = safeModel(activeDiag?.logicalModel);
+        this.keys.observeProbe(started, { connected, keyId, observedAt: new Date().toISOString(), status,
+          protocol: probeProtocol, path: probePath,
+          model: model && /^[a-z0-9._:/@+-]{1,160}$/i.test(model) ? model : undefined,
+          errorKind: connected ? "none" : !probeProtocol ? "path" : status === 401 || status === 403 ? "auth"
+            : status === 404 ? "model" : status === 429 ? "rate_limited" : "upstream" }, model);
+      }
+      req.off("aborted", onAbort);
+      res.off("close", onClose);
+      if (diagnostic) {
+        diagnostic.logicalModel = safeModel(diagnostic.logicalModel);
+        diagnostic.upstreamModel = safeModel(diagnostic.upstreamModel);
+        diagnostic.latencyMs = Math.round(performance.now() - started);
+        this.pushDiagnostic(diagnostic);
+      }
+      this.inFlight--;
+    }
+  }
+}

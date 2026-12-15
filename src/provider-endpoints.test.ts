@@ -1,0 +1,193 @@
+import * as assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { failedPrecondition, type HarnessModelEndpoint } from "@hikoo-core/ai-law-contracts";
+import { readResource, writeResource, type Document } from "@hikoo-core/ai-scroll-spec";
+import type { GatewayMergeCandidateGroup, GatewayMergePlan, GatewayMergeResult, GatewayModelListResult, GatewayTestResult } from "./contract.js";
+import { apiKey, group, http, json, post, provider, setup, ui } from "./gateway.test.js";
+
+test("one provider serves native endpoint protocols, bridges a model, and keeps model discovery scoped", async t => {
+  const requests: Array<{ url?: string; model?: string; key?: string }> = [];
+  const origin = await http(t, async (req, res) => {
+    const native = req.url?.startsWith("/native");
+    let raw = "";
+    for await (const bytes of req) raw += bytes;
+    requests.push({ url: req.url, model: raw ? JSON.parse(raw).model : undefined,
+      key: native ? String(req.headers["x-api-key"]) : req.headers.authorization });
+    if (req.method === "GET") return json(res, { data: [{
+      id: native ? "remote-native" : "remote-chat", context_length: native ? 200_000 : 128_000,
+    }] });
+    if (native) return json(res, { id: "message", type: "message", role: "assistant",
+      content: [{ type: "text", text: "native response" }], stop_reason: "end_turn", usage: { input_tokens: 3, output_tokens: 2 } });
+    return json(res, { id: "chat", choices: [{ message: { role: "assistant", content: "chat response" } }] });
+  });
+  const app = await setup(t);
+  const requestModel = "native-upstream";
+  const limits = { contextLength: 256_000, maxOutputTokens: 16_384 };
+  const document = { ...provider(origin + "/chat/v1", { authMode: "api-key", defaultModel: "chat" }), endpoints: {
+    "anthropic-messages": { upstreamUrl: origin + "/native", defaultModel: "native",
+      models: [{ id: "native", requestModel, ...limits }] },
+  } };
+  const saved = await app.save("provider", document, { apiKey });
+  const { endpoint: chat } = await app.issue(saved);
+  const { endpoint: native } = await app.call<{ endpoint: HarnessModelEndpoint }>("gateway.issueEndpoint",
+    { gatewayId: saved.id, targetId: "fixture", protocol: "anthropic-messages" }, { callerKind: "plugin", callerId: "vortex.core" });
+  assert.deepEqual(native.models, [{ id: "chat" }, { id: "native", ...limits }]);
+  const messages = [{ role: "user", content: "Hello" }];
+  const response = await fetch(native.baseUrl + "/v1/messages", { method: "POST", headers: { "x-api-key": native.apiKey },
+    body: JSON.stringify({ model: "native", messages, max_tokens: 12 }) });
+  type NativeReply = { content: Array<{ text: string }> };
+  assert.equal((await response.json() as NativeReply).content[0].text, "native response");
+  const bridge = await post(chat, { model: "native", messages });
+  assert.equal((await bridge.json() as { choices: Array<{ message: { content: string } }> }).choices[0].message.content, "native response");
+  assert.deepEqual(requests.splice(0), [
+    { url: "/native/v1/messages", model: requestModel, key: apiKey },
+    { url: "/native/v1/messages", model: requestModel, key: apiKey },
+  ]);
+
+  const team = await app.save("team", group([saved.id], { protocol: "anthropic-messages" }));
+  assert.deepEqual((await app.issue(team)).endpoint.models, native.models);
+  const { keyId } = await app.call<{ keyId: string }>("gateways.exportKeys.create", { groupId: "team" }, ui);
+  const { apiKey: exported } = await app.call<{ apiKey: string }>("gateways.exportKeys.reveal", { groupId: "team", keyId }, ui);
+  const root = new URL(chat.baseUrl).origin;
+  const models = await fetch(root + "/v1/models", { headers: { authorization: "Bearer " + exported } });
+  assert.deepEqual((await models.json() as { data: Array<{ id: string }> }).data.map(({ id }) => id), ["chat", "native"]);
+  const groupResponse = await fetch(root + "/v1/messages", { method: "POST", headers: { "x-api-key": exported },
+    body: JSON.stringify({ model: "native", messages, max_tokens: 12 }) });
+  assert.equal(groupResponse.status, 200);
+  assert.equal((await groupResponse.json() as NativeReply).content[0].text, "native response");
+  assert.equal(requests.pop()?.url, "/native/v1/messages");
+
+  const virtual = group([], { virtualModels: [{ id: "assistant", routes: [{ gatewayId: saved.id, model: requestModel }] }] });
+  const { endpoint: virtualEndpoint } = await app.issue(await app.save("virtual", virtual), undefined, "openai-chat");
+  assert.deepEqual(virtualEndpoint.models, [{ id: "assistant", ...limits }]);
+  const virtualResponse = await post(virtualEndpoint, { model: "assistant", messages });
+  assert.equal(virtualResponse.status, 200);
+  assert.deepEqual(requests.pop(), { url: "/native/v1/messages", model: requestModel, key: apiKey });
+  // Bull #12: unmapped virtual model route resolves matching secondary endpoint instead of primary.
+  const unmapped = group([], { virtualModels: [{ id: "native", routes: [{ gatewayId: saved.id }] }] });
+  const { endpoint: unmappedEp } = await app.issue(await app.save("unmapped-v", unmapped), undefined, "openai-chat");
+  assert.equal((await post(unmappedEp, { model: "native", messages })).status, 200);
+  assert.deepEqual(requests.pop(), { url: "/native/v1/messages", model: requestModel, key: apiKey });
+  const probed = await app.call<GatewayTestResult>("gateways.test", { id: "virtual", document: virtual, protocol: "openai-chat" }, ui);
+  assert.deepEqual(probed.groupResults?.map(({ ok, upstreamProtocol, protocolBridged }) => [ok, upstreamProtocol, protocolBridged]),
+    [[true, "anthropic-messages", true]]);
+  assert.deepEqual(requests.pop(), { url: "/native/v1/messages", model: requestModel, key: apiKey });
+
+  const tested = await app.call<GatewayTestResult>("gateways.test", { id: saved.id, document }, ui);
+  assert.deepEqual(tested.protocolResults?.map(row => [row.protocol, row.ok]), [["openai-chat", true], ["anthropic-messages", true]]);
+  const listed = (protocol?: string) => app.call<GatewayModelListResult>("gateways.listModels", { id: saved.id, protocol }, ui);
+  assert.deepEqual((await listed()).models.map(row => row.id), ["remote-chat"]);
+  const remote = (await listed("anthropic-messages")).models;
+  assert.deepEqual(remote, [{ id: "remote-native", contextLength: 200_000 }]);
+  assert.deepEqual((await app.get(saved.id)).cachedModels?.models.map(row => row.id), ["remote-chat"]);
+
+  const metadataOnly = { ...document, endpoints: { "anthropic-messages": {
+    ...document.endpoints["anthropic-messages"], models: [{ id: "native", requestModel, contextLength: remote[0].contextLength }],
+  } } };
+  const updated = await app.save(saved.id, metadataOnly);
+  const reopened = await app.get(saved.id);
+  assert.equal(updated.diskDigest, saved.diskDigest);
+  assert.equal(reopened.apiKeyConfigured, true);
+  assert.equal(reopened.configConfirmed, true);
+  assert.deepEqual(reopened.endpoints?.["anthropic-messages"]?.models, metadataOnly.endpoints["anthropic-messages"].models);
+
+  const modified = { ...document, endpoints: { "anthropic-messages": { ...document.endpoints["anthropic-messages"],
+    upstreamUrl: origin + "/other" } } };
+  await writeFile(join(app.home, "gateways", saved.id + ".json"), JSON.stringify(modified));
+  const blocked = await post(chat, { model: "native", messages });
+  assert.equal((await blocked.json() as { error: { code: string } }).error.code, "GATEWAY_KEY_DESTINATION_CHANGED");
+});
+
+test("merge previews real destinations and migrates source references before deleting a duplicate credential", async t => {
+  let home: string, failIdentitySave = true;
+  const app = await setup(t, undefined, { subscriptionAuthorized: () => false, handle: async (_cap, method, params) => {
+    assert.equal(method, "identities.save");
+    if (failIdentitySave) throw failedPrecondition("Identity write did not complete.");
+    const { id, document, expectedDocument } = params as { id: string; document: Document; expectedDocument: Document };
+    assert.deepEqual((await readResource(home, "identity", id)).document, expectedDocument);
+    await writeResource(home, "identity", id, document);
+    return { document: (await readResource(home, "identity", id)).document };
+  } });
+  home = app.home;
+  const target = provider("https://provider.example/chat", { authMode: "api-key", defaultModel: "chat" });
+  const source = provider("https://provider.example/native", { authMode: "api-key", protocol: "anthropic-messages", defaultModel: "native" });
+  await app.save("chat", target, { apiKey });
+  await app.save("messages", source, { apiKey });
+  await app.save("team", group(["messages"], { protocol: "anthropic-messages" }));
+  const sourceKey = await app.call<{ keyId: string; name: string }>("gateways.exportKeys.create", { groupId: "messages", name: "msg-key" }, ui);
+  const { apiKey: exportedToken } = await app.call<{ apiKey: string }>("gateways.exportKeys.reveal", { groupId: "messages", keyId: sourceKey.keyId }, ui);
+  await writeResource(home, "identity", "daily", { harness: "fixture", gateway: "messages" });
+  const selection = { targetId: "chat", sourceIds: ["messages"] };
+  const preview = (params = {}) =>
+    app.call<{ candidates: GatewayMergeCandidateGroup[]; plan: GatewayMergePlan }>("gateways.merge.preview", params, ui);
+  const merge = async () => app.call<GatewayMergeResult>("gateways.merge",
+    { ...selection, expectedFingerprint: (await preview(selection)).plan.expectedFingerprint }, ui);
+  assert.equal((await preview()).candidates[0].targetId, selection.targetId);
+  assert.deepEqual((await preview(selection)).plan.affectedIdentities, [{ id: "daily", name: "daily" }]);
+  assert.deepEqual((await preview(selection)).plan.affectedExportKeys, [{ keyId: sourceKey.keyId, name: "msg-key", sourceGatewayId: "messages" }]);
+  assert.ok(!JSON.stringify(await preview(selection)).includes(apiKey));
+
+  await assert.rejects(merge(), /Identity write did not complete/);
+  assert.equal((await app.get("team")).routes?.[0].gatewayId, "messages");
+  assert.equal((await app.get("messages")).apiKeyConfigured, true);
+  assert.equal((await app.get("chat")).endpoints, undefined);
+  assert.equal((await app.call<{ keys: Array<{ keyId: string }> }>("gateways.exportKeys.list", { groupId: "messages" }, ui)).keys.length, 1);
+  failIdentitySave = false;
+  // Bull #06 / D02: first source delete failure rolls back migrated export key and references.
+  app.rejectedSecrets.add("forget:messages");
+  await assert.rejects(merge(), /Forget failed/);
+  assert.equal((await app.call<{ keys: Array<{ keyId: string }> }>("gateways.exportKeys.list", { groupId: "messages" }, ui)).keys.length, 1);
+  assert.equal((await app.call<{ keys: Array<{ keyId: string }> }>("gateways.exportKeys.list", { groupId: "chat" }, ui)).keys.length, 0);
+  app.rejectedSecrets.delete("forget:messages");
+  const merged = await merge();
+  assert.deepEqual(merged.mergedSourceIds, ["messages"]);
+  assert.deepEqual(merged.updatedGroupIds, ["team"]);
+  assert.deepEqual(merged.updatedIdentityIds, ["daily"]);
+  assert.deepEqual(merged.migratedExportKeyIds, [sourceKey.keyId]);
+  assert.deepEqual((await app.call<{ keys: Array<{ keyId: string }> }>("gateways.exportKeys.list", { groupId: "chat" }, ui)).keys.map(k => k.keyId), [sourceKey.keyId]);
+  const { actualPort } = await app.call<{ actualPort?: number }>("gateway.status");
+  const migratedModels = await fetch(`http://127.0.0.1:${actualPort}/v1/models`, { headers: { authorization: "Bearer " + exportedToken } });
+  assert.equal(migratedModels.status, 200);
+  assert.deepEqual(((await migratedModels.json()) as { data: Array<{ id: string }> }).data.map(m => m.id), ["chat", "native"]);
+  assert.deepEqual((await app.get("team")).routes?.map(route => route.gatewayId), ["chat"]);
+  const migrated = (await readResource(home, "identity", "daily")).document;
+  assert.deepEqual([migrated.gateway, migrated.model], ["chat", "native"]);
+  assert.equal(merged.gateway.endpoints?.["anthropic-messages"]?.upstreamUrl, source.upstreamUrl);
+  assert.equal(app.secrets.size, 2);
+  assert.ok(!(await readFile(join(home, "gateways", "chat.json"), "utf8")).includes(apiKey));
+  await assert.rejects(app.get("messages"), { code: "NOT_FOUND" });
+
+  await app.save("other", provider("https://other.example/responses", { protocol: "openai-responses", authMode: "api-key" }));
+  const unsafe = (await preview({ targetId: "chat", sourceIds: ["other"] })).plan;
+  assert.equal(unsafe.canMerge, false);
+  assert.equal(unsafe.conflicts[0].code, "MERGE_ORIGIN_CONFLICT");
+  await app.save("other", provider("https://provider.example/responses", {
+    protocol: "openai-responses", authMode: "api-key", authHeader: "x-private-auth", authPrefix: "Token ",
+  }));
+  const incompatible = (await preview({ targetId: "chat", sourceIds: ["other"] })).plan;
+  assert.equal(incompatible.canMerge, false);
+  assert.equal(incompatible.conflicts[0].code, "MERGE_AUTH_HEADER_CONFLICT");
+});
+
+test("merge blocks a derived identity whose inherited model alias would switch endpoints", async t => {
+  const app = await setup(t);
+  const shared = { defaultModel: "shared", authMode: "api-key" };
+  await app.save("chat", provider("https://provider.example/chat", {
+    ...shared, models: [{ id: "shared", requestModel: "chat-upstream" }],
+  }), { apiKey });
+  await app.save("messages", provider("https://provider.example/native", {
+    ...shared, protocol: "anthropic-messages", models: [{ id: "shared", requestModel: "native-upstream" }],
+  }), { apiKey });
+  await writeResource(app.home, "identity", "daily", { name: "日常助手", harness: "fixture", gateway: "messages" });
+  const selection = { targetId: "chat", sourceIds: ["messages"] };
+  const { plan } = await app.call<{ plan: GatewayMergePlan }>("gateways.merge.preview", selection, ui);
+  assert.equal(plan.canMerge, false);
+  const [issue] = plan.conflicts;
+  assert.equal(issue.code, "MERGE_IDENTITY_MODEL_AMBIGUOUS");
+  assert.match(issue.message, /日常助手.*shared/);
+  await assert.rejects(app.call("gateways.merge", { ...selection, expectedFingerprint: plan.expectedFingerprint }, ui),
+    { details: { code: "MERGE_IDENTITY_MODEL_AMBIGUOUS" } });
+  assert.equal((await readResource(app.home, "identity", "daily")).document.gateway, "messages");
+});

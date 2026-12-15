@@ -1,0 +1,108 @@
+import * as assert from "node:assert/strict";
+import { test } from "node:test";
+import { setup, ui } from "./gateway.test.js";
+import type {
+  ProxyImportCommitResult,
+  ProxyImportPreviewResult,
+  ProxyKernelStatus,
+  StandardProxyProtocol,
+} from "./contract.js";
+
+const FAKE_UUID = "00000000-0000-4000-8000-000000000001";
+
+const SAMPLE_KERNEL: ProxyKernelStatus = {
+  kernel: "xray-core",
+  license: "MPL-2.0",
+  repositoryUrl: "https://github.com/XTLS/Xray-core",
+  pinnedVersion: "v26.11.9",
+  installed: true,
+  state: "stopped",
+  source: "managed",
+  version: "26.11.9",
+  binaryPath: "/tmp/hikoo-test/kernels/xray/xray",
+  managedBinaryPath: "/tmp/hikoo-test/kernels/xray/xray",
+  customBinaryPath: null,
+  activeNodeIds: [],
+  pid: null,
+  lastError: null,
+};
+
+test("gateway.network.kernel.* and importParse/importCommit/setAuth bridge RPCs enforce access and forward payloads", async (t) => {
+  const calls: Array<{ method: string; input: Record<string, unknown> }> = [];
+  const app = await setup(t, undefined, {
+    subscriptionAuthorized: () => false,
+    handle: (_cap, method, input) => {
+      calls.push({ method, input });
+      if (method === "network.kernel.status" || method === "network.kernel.install") return SAMPLE_KERNEL;
+      if (method === "network.kernel.uninstall") {
+        return { ...SAMPLE_KERNEL, installed: false, state: "missing", source: "none", version: null, binaryPath: null };
+      }
+      if (method === "network.nodes.importParse") {
+        const protocol: StandardProxyProtocol = input.defaultFourPartProtocol === "socks5" ? "socks5" : "http";
+        return {
+          importToken: "tok-demo-1",
+          nodes: [{
+            candidateId: "cand-1",
+            node: {
+              id: "proxy-demo1",
+              name: "198.51.100.10:6011",
+              protocol,
+              host: "198.51.100.10",
+              port: 6011,
+              hasAuth: true,
+              enabled: true,
+            },
+            hasSecret: true,
+            fourPart: true,
+          }],
+          skippedUnsupported: [],
+        } satisfies ProxyImportPreviewResult;
+      }
+      if (method === "network.nodes.importCommit") {
+        return {
+          config: { specVersion: "1", nodes: [], rules: [], defaultNodeId: "system" },
+          importedIds: ["proxy-demo1"],
+        } satisfies ProxyImportCommitResult;
+      }
+      if (method === "network.nodes.setAuth") return { nodeId: input.nodeId, hasAuth: true };
+      if (method === "network.nodes.revealSecret") {
+        return { nodeId: input.nodeId, hasAuth: true, username: null, password: null, uuid: FAKE_UUID };
+      }
+      throw new Error("Unexpected method: " + method);
+    },
+  });
+
+  const status = await app.call<ProxyKernelStatus>("gateway.network.kernel.status", {}, ui);
+  assert.equal(status.version, "26.11.9");
+  await app.call("gateway.network.kernel.install", { mode: "local", binaryPath: "/opt/homebrew/bin/xray" }, ui);
+  await app.call("gateway.network.kernel.uninstall", {}, ui);
+
+  const preview = await app.call<ProxyImportPreviewResult>(
+    "gateway.network.nodes.importParse",
+    { raw: "198.51.100.10:6011:demo_user:demo-pass-placeholder", defaultFourPartProtocol: "socks5" },
+    ui,
+  );
+  assert.equal(preview.importToken, "tok-demo-1");
+  assert.equal(preview.nodes[0].node.protocol, "socks5");
+
+  const committed = await app.call<ProxyImportCommitResult>(
+    "gateway.network.nodes.importCommit",
+    { importToken: preview.importToken, items: [{ candidateId: "cand-1", protocol: "http" }] },
+    ui,
+  );
+  assert.deepEqual(committed.importedIds, ["proxy-demo1"]);
+
+  await app.call("gateway.network.nodes.setAuth", { nodeId: "vless-demo", uuid: FAKE_UUID }, ui);
+  const revealed = await app.call<{ configured: boolean; uuid: string | null }>(
+    "gateway.network.nodes.revealSecret",
+    { nodeId: "vless-demo" },
+    ui,
+  );
+  assert.deepEqual([revealed.configured, revealed.uuid], [true, FAKE_UUID]);
+
+  await assert.rejects(
+    app.call("gateway.network.kernel.install", { mode: "download" }, { callerKind: "plugin", callerId: "third.party" }),
+    { code: "FORBIDDEN" },
+  );
+  assert.equal(calls.find((c) => c.method === "network.kernel.install")?.input.mode, "local");
+});

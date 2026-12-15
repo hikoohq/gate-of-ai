@@ -1,0 +1,49 @@
+{
+  "manifestVersion": 1,
+  "protocolMajor": 1,
+  "id": "hikoo.gate-of-ai",
+  "name": "万径通 · Gate of AI",
+  "version": "0.3.34",
+  "kind": "composite",
+  "platforms": [
+    "any"
+  ],
+  "activation": "eager",
+  "privileges": [
+    "gateway",
+    "harness",
+    "avatar"
+  ],
+  "capabilities": [
+    {
+      "name": "gateway",
+      "version": 1,
+      "methods": [
+        "gateways.list",
+        "gateways.get",
+        "gateways.quota.get",
+        "gateways.adapters",
+        "gateway.status",
+        "gateways.canRunModel",
+        "gateway.usage.feed",
+        "gateway.usage.summary",
+        "market.gateways.create",
+        "market.gateways.verifyRoutes",
+        "market.gateways.validateRoutes",
+        "gateway.issueEndpoint",
+        "gateway.revokeEndpoint"
+      ]
+    }
+  ],
+  "entry": {
+    "module": "./dist/index.js"
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "万径通 · Gate of AI",
+    "modes": [
+      "embedded",
+      "standalone"
+    ]
+  }
+}

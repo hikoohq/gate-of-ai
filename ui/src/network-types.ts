@@ -1,0 +1,263 @@
+import {
+  ENCRYPTED_PROXY_PROTOCOLS,
+  OFFICIAL_MARKET_CATEGORIES,
+  PROXY_NODE_DIRECT,
+  PROXY_NODE_PROTOCOLS,
+  PROXY_NODE_SYSTEM,
+  STANDARD_PROXY_PROTOCOLS,
+  isEncryptedProxyProtocol,
+  type EgressPreset,
+  type EncryptedProxyProtocol,
+  type NetworkRoutingConfig,
+  type ProxyImportCommitParams,
+  type ProxyImportCommitResult,
+  type ProxyImportPreviewItem,
+  type ProxyImportPreviewResult,
+  type ProxyImportSkipped,
+  type ProxyKernelInstallParams,
+  type ProxyKernelSource,
+  type ProxyKernelState,
+  type ProxyKernelStatus,
+  type ProxyNode,
+  type ProxyNodeProbeResult,
+  type ProxyNodeProtocol,
+  type ProxyNodeSecret,
+  type ProxyNodeXrayOptions,
+  type StandardProxyProtocol,
+  type VendorRouteRule,
+  type XraySecurityMode,
+  type XrayTransportNetwork,
+} from "@hikoo-core/ai-law-contracts";
+import type { GatewayVirtualModel } from "@hikoo-core/ai-scroll-spec";
+import { gt, type GateMessageKey } from "./i18n.js";
+
+type ProxyImportCommitItem = ProxyImportCommitParams["items"][number];
+
+export {
+  ENCRYPTED_PROXY_PROTOCOLS,
+  OFFICIAL_MARKET_CATEGORIES,
+  PROXY_NODE_DIRECT,
+  PROXY_NODE_PROTOCOLS,
+  PROXY_NODE_SYSTEM,
+  STANDARD_PROXY_PROTOCOLS,
+  isEncryptedProxyProtocol,
+  type EgressPreset,
+  type EncryptedProxyProtocol,
+  type GatewayVirtualModel,
+  type NetworkRoutingConfig,
+  type ProxyImportCommitItem,
+  type ProxyImportCommitResult,
+  type ProxyImportPreviewItem,
+  type ProxyImportPreviewResult,
+  type ProxyImportSkipped,
+  type ProxyKernelInstallParams,
+  type ProxyKernelSource,
+  type ProxyKernelState,
+  type ProxyKernelStatus,
+  type ProxyNode,
+  type ProxyNodeProbeResult,
+  type ProxyNodeProtocol,
+  type ProxyNodeSecret,
+  type ProxyNodeXrayOptions,
+  type StandardProxyProtocol,
+  type VendorRouteRule,
+  type XraySecurityMode,
+  type XrayTransportNetwork,
+};
+
+export interface RevealNodeSecretResult {
+  configured: boolean;
+  username: string | null;
+  password: string | null;
+  uuid?: string | null;
+}
+
+const EGRESS_PRESET_KEYS: Readonly<Record<string, GateMessageKey>> = {
+  ollama: "gate.preset.ollama",
+  "generic-openai": "gate.preset.genericOpenai",
+  "channel-telegram": "gate.preset.telegram",
+  "channel-whatsapp": "gate.preset.whatsapp",
+  "channel-line": "gate.preset.line",
+  "channel-lark": "gate.preset.lark",
+  "channel-wechat": "gate.preset.wechat",
+};
+
+export function localizeEgressPresetLabel(categoryId: string, fallbackLabel: string): string {
+  return Object.hasOwn(EGRESS_PRESET_KEYS, categoryId) ? gt(EGRESS_PRESET_KEYS[categoryId]) : fallbackLabel;
+}
+
+export const EMPTY_NETWORK_ROUTING: NetworkRoutingConfig = {
+  specVersion: "1",
+  nodes: [],
+  rules: [],
+  defaultNodeId: PROXY_NODE_SYSTEM,
+  harnessLockdown: false,
+};
+
+export function formatProxyHostPort(host: string, port: number): string {
+  const displayHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return `${displayHost}:${port}`;
+}
+
+export function formatProxyNodeAddress(node: Pick<ProxyNode, "protocol" | "host" | "port">): string {
+  const hostPort = formatProxyHostPort(node.host, node.port);
+  return isEncryptedProxyProtocol(node.protocol) ? hostPort : `${node.protocol}://${hostPort}`;
+}
+
+export function formatProxyProtocolBadge(node: Pick<ProxyNode, "protocol" | "xray">): string | null {
+  if (!isEncryptedProxyProtocol(node.protocol)) return null;
+  const security = node.xray?.security;
+  if (node.protocol === "vless") {
+    if (security === "reality") return "VLESS · Reality";
+    if (security === "tls") return "VLESS · TLS";
+    return "VLESS";
+  }
+  if (node.protocol === "vmess") {
+    return security === "tls" ? "VMess · TLS" : "VMess";
+  }
+  if (node.protocol === "trojan") {
+    return security === "reality" ? "Trojan · Reality" : "Trojan";
+  }
+  return "SS";
+}
+
+export function formatProxyXraySummary(node: Pick<ProxyNode, "protocol" | "xray">): string {
+  if (!isEncryptedProxyProtocol(node.protocol)) return "";
+  const x = node.xray;
+  if (!x) return "";
+  const parts: string[] = [];
+  if (x.network) parts.push(x.network);
+  if (x.cipher) parts.push(x.cipher);
+  if (x.flow) parts.push(x.flow);
+  if (x.sni) parts.push(`SNI ${x.sni}`);
+  else if (x.hostHeader) parts.push(x.hostHeader);
+  if (x.serviceName) parts.push(`grpc:${x.serviceName}`);
+  else if (x.path) parts.push(x.path);
+  return parts.join(" · ");
+}
+
+export function formatProxyNodeSelectLabel(node: ProxyNode): string {
+  const badge = formatProxyProtocolBadge(node);
+  return badge
+    ? `${node.name} (${badge} · ${formatProxyHostPort(node.host, node.port)})`
+    : `${node.name} (${formatProxyNodeAddress(node)})`;
+}
+
+export function proxyNodeLabel(nodeId: string, nodes: readonly ProxyNode[]): string {
+  if (nodeId === PROXY_NODE_DIRECT) return gt("gate.net.direct");
+  if (nodeId === PROXY_NODE_SYSTEM) return gt("gate.net.system");
+  const found = nodes.find((n) => n.id === nodeId);
+  return found ? formatProxyNodeSelectLabel(found) : nodeId;
+}
+
+export interface ParsedFourPartProxy {
+  protocol: "http" | "socks5";
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  cleanUrl: string;
+}
+
+export function parseFourPartProxyLine(
+  raw: string,
+  defaultProtocol: "http" | "socks5" = "http",
+): ParsedFourPartProxy | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\x00-\x1f\x7f\s]/.test(trimmed) || trimmed.includes("://")) return null;
+  const match =
+    /^\[([^\]]+)\]:(\d{1,5}):([^:]*):(.+)$/.exec(trimmed) ??
+    /^([^:\s/\\@#?]+):(\d{1,5}):([^:]*):(.+)$/.exec(trimmed);
+  if (!match) return null;
+  const [, rawHost, rawPort, username, password] = match;
+  if (!username && !password) return null;
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  if (new TextEncoder().encode(username).length > 255 || new TextEncoder().encode(password).length > 255) {
+    return null;
+  }
+  const host = rawHost.replace(/^\[([^\]]+)\]$/, "$1").trim();
+  if (!host || /[\s@/?#\\]/.test(host)) return null;
+  return {
+    protocol: defaultProtocol,
+    host,
+    port,
+    username,
+    password,
+    cleanUrl: `${defaultProtocol}://${formatProxyHostPort(host, port)}`,
+  };
+}
+
+export function splitProxyUrlCredentials(
+  raw: string,
+  defaultFourPartProtocol: "http" | "socks5" = "http",
+): {
+  cleanUrl: string;
+  protocol?: StandardProxyProtocol;
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  fourPart?: boolean;
+} | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const fourPart = parseFourPartProxyLine(trimmed, defaultFourPartProtocol);
+  if (fourPart) {
+    return { ...fourPart, fourPart: true };
+  }
+  try {
+    const u = new URL(trimmed);
+    const proto = u.protocol.replace(/:$/, "").toLowerCase();
+    if (proto !== "http" && proto !== "https" && proto !== "socks5" && proto !== "socks5h") return null;
+    if (!u.hostname) return null;
+    const defaultPort = proto === "https" ? 443 : proto === "http" ? 80 : 1080;
+    const port = u.port ? Number(u.port) : defaultPort;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const host = u.hostname.replace(/^\[([^\]]+)\]$/, "$1");
+    const cleanUrl = `${proto}://${formatProxyHostPort(host, port)}`;
+    const username = u.username ? decodeURIComponent(u.username) : undefined;
+    const password = u.password ? decodeURIComponent(u.password) : undefined;
+    return { cleanUrl, protocol: proto, host, port, username, password };
+  } catch {
+    return null;
+  }
+}
+
+export function getErrorDetailCode(err: unknown): string | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const record = err as { details?: { code?: unknown }; cause?: { details?: { code?: unknown } } };
+  if (typeof record.details?.code === "string") return record.details.code;
+  if (typeof record.cause?.details?.code === "string") return record.cause.details.code;
+  return undefined;
+}
+
+export function matchHostAgainstDomain(host: string, pattern: string): boolean {
+  const h = host.trim().toLowerCase();
+  const p = pattern.trim().toLowerCase();
+  if (!h || !p) return false;
+  if (p.startsWith("*.")) {
+    const suffix = p.slice(2);
+    return h === suffix || h.endsWith(`.${suffix}`);
+  }
+  return h === p;
+}
+
+export function resolveMatchedEgressNode(host: string | undefined, routing: NetworkRoutingConfig): {
+  nodeId: string;
+  ruleLabel?: string;
+} {
+  const h = (host ?? "").trim().toLowerCase();
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]") {
+    return { nodeId: PROXY_NODE_DIRECT, ruleLabel: gt("gate.net.loopback") };
+  }
+  if (h) {
+    for (const rule of routing.rules) {
+      if (rule.enabled === false) continue;
+      if (rule.domains.some((d) => matchHostAgainstDomain(h, d))) {
+        return { nodeId: rule.nodeId || routing.defaultNodeId || PROXY_NODE_SYSTEM, ruleLabel: rule.label };
+      }
+    }
+  }
+  return { nodeId: routing.defaultNodeId || PROXY_NODE_SYSTEM };
+}

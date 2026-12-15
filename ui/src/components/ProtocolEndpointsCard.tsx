@@ -1,0 +1,638 @@
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
+import {
+  Button,
+  ConfigSectionCard,
+  Field,
+  Notice,
+  PaperCombobox,
+  SaveBoundaryPill,
+  StatusBadge,
+  useUiLocale,
+  type PaperComboboxOption,
+} from "@hikoo-core/ai-weaver-ui/react";
+import type { GatewayCachedModels } from "../../../src/contract.js";
+import {
+  CONTEXT_LENGTH_PRESETS,
+  GATEWAY_PROTOCOL_ORDER,
+  PROTOCOL_SHORT,
+  draftDestinationSignature,
+  getDraftEnabledProtocols,
+  matchAdapterRegion,
+  parseContextLengthInput,
+  resolveAdapterEndpointUrl,
+  resolveContextLengthCommit,
+  savedDestinationSignature,
+  setPrimaryProtocolDraft,
+  toggleProtocolEndpointDraft,
+  updateProtocolEndpointDraft,
+  updateProtocolModelRowDraft,
+  type GatewayDraft,
+  type GatewayListItem,
+  type ProviderAdapterInfo,
+} from "../gateway-draft.js";
+import { gt } from "../i18n.js";
+import type { DraftUpdater } from "./GatewayConnectionAuthForm.js";
+import { RemoteModelsPanel, type DraftGatewayPayload } from "./RemoteModelsPanel.js";
+
+const PROTOCOL_TAB_LABELS: Record<GatewayProtocol, string> = {
+  "openai-chat": "OpenAI Chat",
+  "openai-responses": "OpenAI Responses",
+  "anthropic-messages": "Anthropic",
+};
+
+const CONTEXT_LENGTH_OPTIONS: readonly PaperComboboxOption[] = CONTEXT_LENGTH_PRESETS.map((preset) => ({
+  value: String(preset.value),
+  label: preset.label,
+}));
+
+export function ModelContextLengthField({
+  id,
+  name,
+  ariaLabel,
+  value,
+  onChange,
+}: {
+  id: string;
+  name: string;
+  ariaLabel: string;
+  value?: number;
+  onChange: (next?: number) => void;
+}) {
+  const [draftText, setDraftText] = useState<string | null>(null);
+  const displayText = draftText ?? (value !== undefined ? String(value) : "");
+  const isInvalid = draftText !== null && parseContextLengthInput(draftText).kind === "invalid";
+
+  const commit = (rawText: string) => {
+    const { changed, nextValue } = resolveContextLengthCommit(rawText, value);
+    setDraftText(null);
+    if (changed) onChange(nextValue);
+  };
+
+  return (
+    <div
+      className="gate-model-ctx-wrap"
+      title={isInvalid ? gt("gate.models.ctxInvalidHint") : undefined}
+      onBlurCapture={(event) => {
+        if (draftText === null) return;
+        const target = event.target as { value?: unknown } | null;
+        const raw = typeof target?.value === "string" ? target.value : draftText;
+        commit(raw);
+      }}
+    >
+      <PaperCombobox
+        id={id}
+        name={name}
+        value={displayText}
+        options={CONTEXT_LENGTH_OPTIONS}
+        placeholder={gt("gate.models.ctxPh")}
+        ariaLabel={ariaLabel}
+        ariaInvalid={isInvalid}
+        mono
+        openOnFocus
+        showAllOnFocus
+        inputClassName="gate-model-num-input"
+        onChange={(nextText) => setDraftText(nextText)}
+        onCommit={(nextText) => commit(nextText)}
+      />
+    </div>
+  );
+}
+
+export interface ProtocolEndpointsCardProps {
+  creating: boolean;
+  dirty: boolean;
+  selected?: GatewayListItem;
+  draft: GatewayDraft;
+  adapters: readonly ProviderAdapterInfo[];
+  testingProtocol: GatewayProtocol | null;
+  testingAll: boolean;
+  apiKeyEditSeq: number;
+  proxyCredEditSeq: number;
+  footHint?: ReactNode;
+  footActions?: ReactNode;
+  onDraftChange: DraftUpdater;
+  onTestProtocol: (protocol: GatewayProtocol) => void;
+  collectRemoteDraft: () => DraftGatewayPayload;
+  onModelsFetched: (cached: GatewayCachedModels, protocol?: GatewayProtocol) => void;
+  onPickDefault: (modelId: string, protocol?: GatewayProtocol) => void;
+  onPickMapping: (modelId: string, protocol?: GatewayProtocol, contextLength?: number, maxOutputTokens?: number) => void;
+  onStatus: (text: string, isError?: boolean) => void;
+}
+
+export function ProtocolEndpointsCard({
+  creating,
+  dirty,
+  selected,
+  draft,
+  adapters,
+  testingProtocol,
+  testingAll,
+  apiKeyEditSeq,
+  proxyCredEditSeq,
+  footHint,
+  footActions,
+  onDraftChange,
+  onTestProtocol,
+  collectRemoteDraft,
+  onModelsFetched,
+  onPickDefault,
+  onPickMapping,
+  onStatus,
+}: ProtocolEndpointsCardProps) {
+  useUiLocale();
+  const idPrefix = useId();
+  const [activeProto, setActiveProto] = useState<GatewayProtocol>(draft.protocol);
+
+  useEffect(() => {
+    setActiveProto(draft.protocol);
+  }, [selected?.id, creating]);
+
+  const isSubscription = draft.authMode === "subscription";
+  const effectiveProto: GatewayProtocol = isSubscription ? draft.protocol : activeProto;
+  const endpoint = draft.endpoints[effectiveProto];
+  const enabledProtocols = useMemo(() => getDraftEnabledProtocols(draft), [draft]);
+  const isPrimary = effectiveProto === draft.protocol;
+  const isOnlyEnabled = endpoint.enabled && enabledProtocols.length <= 1;
+
+  const selectedAdapter = !isSubscription && draft.adapter
+    ? adapters.find((item) => item.id === draft.adapter)
+    : undefined;
+  const activeRegion = matchAdapterRegion(selectedAdapter, draft.upstreamUrl);
+  const officialPresetUrl = selectedAdapter
+    ? resolveAdapterEndpointUrl(selectedAdapter, effectiveProto, activeRegion?.id)
+    : undefined;
+  const showFillPresetUrl = Boolean(
+    officialPresetUrl &&
+      endpoint.upstreamUrl.trim().replace(/\/+$/, "") !== officialPresetUrl.replace(/\/+$/, ""),
+  );
+
+  const destSig = draftDestinationSignature(draft);
+  const destChanged = !creating && Boolean(selected) && destSig !== savedDestinationSignature(selected!);
+  const gatewayKey = `${creating ? "__creating__" : (selected?.id ?? "__none__")}:${effectiveProto}`;
+  const hasDraftProxyCreds = Boolean(draft.proxyUsername || draft.proxyPassword);
+  const remoteDraftSignature = JSON.stringify({
+    dest: destSig,
+    protocol: effectiveProto,
+    adapter: draft.adapter,
+    keySeq: draft.apiKey.trim() ? apiKeyEditSeq : 0,
+    proxyCredSeq: hasDraftProxyCreds ? proxyCredEditSeq : 0,
+  });
+  const canPersistCache =
+    !creating &&
+    Boolean(selected) &&
+    !destChanged &&
+    draft.adapter === (selected!.adapter ?? "") &&
+    !draft.apiKey.trim() &&
+    !hasDraftProxyCreds;
+
+  const initialCache =
+    selected?.cachedModelsByProtocol?.[effectiveProto] ??
+    (effectiveProto === selected?.protocol ? selected?.cachedModels : undefined);
+
+  const cardBadge = (
+    <span className="gate-proto-badges-row">
+      {!isSubscription && (
+        <StatusBadge tone="ok">
+          {gt("gate.proto.enabledCount", { count: enabledProtocols.length })}
+        </StatusBadge>
+      )}
+      <SaveBoundaryPill state={creating ? "pending" : dirty ? "dirty" : "active"} />
+    </span>
+  );
+
+  return (
+    <ConfigSectionCard
+      title={isSubscription ? gt("gate.models.card.title") : gt("gate.proto.cardTitle")}
+      subtitle={isSubscription ? gt("gate.models.card.sub") : gt("gate.proto.cardSub")}
+      badge={cardBadge}
+      dirty={dirty}
+      footHint={footHint}
+      footActions={footActions}
+    >
+      <div className="sp-form">
+        {!isSubscription && (
+          <div
+            className="gate-proto-tabs"
+            role="tablist"
+            aria-label={gt("gate.proto.tablistAria")}
+          >
+            {GATEWAY_PROTOCOL_ORDER.map((proto) => {
+              const ep = draft.endpoints[proto];
+              const active = proto === effectiveProto;
+              const primary = proto === draft.protocol;
+              return (
+                <button
+                  key={proto}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-proto-tab={proto}
+                  className={`gate-proto-tab${active ? " is-active" : ""}`}
+                  onClick={() => setActiveProto(proto)}
+                >
+                  <span className={`gate-proto-dot${ep.enabled ? " is-enabled" : ""}`} aria-hidden="true" />
+                  <span>{PROTOCOL_TAB_LABELS[proto]}</span>
+                  {primary && <span className="gate-proto-primary-pill">{gt("gate.proto.primaryTag")}</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="gate-proto-panel" data-proto-panel={effectiveProto}>
+          {!isSubscription && (
+            <div className="gate-proto-panel-head">
+              <div className="gate-proto-panel-toggle">
+                <label className="sp-check" title={isOnlyEnabled ? gt("gate.proto.minOneHint") : undefined}>
+                  <input
+                    type="checkbox"
+                    checked={endpoint.enabled}
+                    disabled={isOnlyEnabled}
+                    data-proto-enable={effectiveProto}
+                    onChange={(event) => {
+                      const nextEnabled = event.target.checked;
+                      onDraftChange(
+                        (prev) => toggleProtocolEndpointDraft(prev, effectiveProto, nextEnabled, selectedAdapter),
+                        { invalidateTest: true },
+                      );
+                    }}
+                  />
+                  <span>{gt("gate.proto.enableToggle", { proto: PROTOCOL_SHORT[effectiveProto] })}</span>
+                </label>
+                {isPrimary ? (
+                  <StatusBadge tone="ok">{gt("gate.proto.primaryBadge")}</StatusBadge>
+                ) : endpoint.enabled ? (
+                  <Button
+                    size="small"
+                    variant="quiet"
+                    data-action="set-primary-proto"
+                    onClick={() =>
+                      onDraftChange((prev) => setPrimaryProtocolDraft(prev, effectiveProto), {
+                        invalidateTest: true,
+                      })
+                    }
+                  >
+                    {gt("gate.proto.setPrimary")}
+                  </Button>
+                ) : null}
+              </div>
+
+              {endpoint.enabled && (
+                <div className="gate-proto-panel-actions">
+                  <Button
+                    size="small"
+                    data-action={`test-proto-${effectiveProto}`}
+                    busy={testingProtocol === effectiveProto}
+                    disabled={testingAll || !endpoint.upstreamUrl.trim()}
+                    onClick={() => onTestProtocol(effectiveProto)}
+                  >
+                    <svg className="icon" aria-hidden="true"><use href="#i-zap" /></svg>
+                    <span>{gt("gate.proto.testOne")}</span>
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isSubscription && !endpoint.enabled ? (
+            <p className="sp-field-hint">{gt("gate.proto.disabledHint")}</p>
+          ) : (
+            <>
+              {!isSubscription && (
+                <Field
+                  label={gt("gate.proto.urlLabel", { proto: PROTOCOL_SHORT[effectiveProto] })}
+                  htmlFor={`${idPrefix}-url-${effectiveProto}`}
+                  required
+                  hint={gt("gate.conn.url.apiHint")}
+                >
+                  <div className="gate-proto-url-row">
+                    <input
+                      id={`${idPrefix}-url-${effectiveProto}`}
+                      className="sp-input sp-input--mono"
+                      name={`upstreamUrl-${effectiveProto}`}
+                      value={endpoint.upstreamUrl}
+                      placeholder={officialPresetUrl || gt("gate.conn.url.placeholder")}
+                      onChange={(event) => {
+                        const url = event.target.value;
+                        onDraftChange(
+                          (prev) =>
+                            updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                              ...ep,
+                              upstreamUrl: url,
+                            })),
+                          { invalidateTest: true },
+                        );
+                      }}
+                    />
+                    {showFillPresetUrl && officialPresetUrl && (
+                      <Button
+                        size="small"
+                        variant="quiet"
+                        onClick={() =>
+                          onDraftChange(
+                            (prev) =>
+                              updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                                ...ep,
+                                upstreamUrl: officialPresetUrl,
+                              })),
+                            { invalidateTest: true },
+                          )
+                        }
+                      >
+                        {gt("gate.proto.fillPresetUrl")}
+                      </Button>
+                    )}
+                  </div>
+                </Field>
+              )}
+
+              <Field
+                label={
+                  isSubscription
+                    ? gt("gate.models.defaultLabel")
+                    : gt("gate.proto.defModelLabel", { proto: PROTOCOL_SHORT[effectiveProto] })
+                }
+                htmlFor={`${idPrefix}-defmodel-${effectiveProto}`}
+                className="gate-field-compact"
+              >
+                <input
+                  id={`${idPrefix}-defmodel-${effectiveProto}`}
+                  className="sp-input sp-input--mono"
+                  name={`defaultModel-${effectiveProto}`}
+                  value={endpoint.defaultModel}
+                  placeholder={gt("gate.models.defaultPh")}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    onDraftChange(
+                      (prev) =>
+                        updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                          ...ep,
+                          defaultModel: value,
+                        })),
+                      { invalidateTest: true },
+                    );
+                  }}
+                />
+              </Field>
+
+              <div className="sp-field">
+                <span className="sp-field-label">
+                  {isSubscription
+                    ? gt("gate.models.listLabel")
+                    : gt("gate.proto.modelsLabel", { proto: PROTOCOL_SHORT[effectiveProto] })}
+                </span>
+                <div className="gate-kv-list gate-kv-list--models">
+                  {endpoint.models.length === 0 ? (
+                    <p className="sp-field-hint">{gt("gate.models.emptyHint")}</p>
+                  ) : (
+                    <>
+                      <div className="gate-model-head" aria-hidden="true">
+                        <span>{gt("gate.models.colId")}</span>
+                        <span>{gt("gate.models.colReq")}</span>
+                        <span>{gt("gate.models.colCtx")}</span>
+                        <span>{gt("gate.models.colOut")}</span>
+                        <span className="gate-model-head-action" />
+                      </div>
+                      {endpoint.models.map((row, idx) => {
+                        const rowTarget = row.id.trim() || row.requestModel.trim() || `#${idx + 1}`;
+                        return (
+                        <div className="gate-kv-row gate-kv-row--model" key={`${effectiveProto}-${idx}`}>
+                          <div className="gate-model-cell gate-model-cell--id">
+                            <label className="gate-model-cell-label" htmlFor={`${idPrefix}-mid-${effectiveProto}-${idx}`}>
+                              {gt("gate.models.colId")}
+                            </label>
+                            <input
+                              id={`${idPrefix}-mid-${effectiveProto}-${idx}`}
+                              className="sp-input sp-input--mono"
+                              value={row.id}
+                              placeholder={gt("gate.models.idPh")}
+                              aria-label={gt("gate.models.colId")}
+                              onChange={(event) => {
+                                const id = event.target.value;
+                                onDraftChange(
+                                  (prev) => updateProtocolModelRowDraft(prev, effectiveProto, idx, { id }),
+                                  { invalidateTest: true },
+                                );
+                              }}
+                            />
+                          </div>
+                          <div className="gate-model-cell gate-model-cell--req">
+                            <label className="gate-model-cell-label" htmlFor={`${idPrefix}-mreq-${effectiveProto}-${idx}`}>
+                              {gt("gate.models.colReq")}
+                            </label>
+                            <input
+                              id={`${idPrefix}-mreq-${effectiveProto}-${idx}`}
+                              className="sp-input sp-input--mono"
+                              value={row.requestModel}
+                              placeholder={gt("gate.models.reqPh")}
+                              title={gt("gate.models.reqTitle")}
+                              aria-label={gt("gate.models.colReq")}
+                              onChange={(event) => {
+                                const requestModel = event.target.value;
+                                onDraftChange(
+                                  (prev) => updateProtocolModelRowDraft(prev, effectiveProto, idx, { requestModel }),
+                                  { invalidateTest: true },
+                                );
+                              }}
+                            />
+                          </div>
+                          <div className="gate-model-cell gate-model-cell--ctx">
+                            <label className="gate-model-cell-label" htmlFor={`${idPrefix}-mctx-${effectiveProto}-${idx}`}>
+                              {gt("gate.models.colCtx")}
+                            </label>
+                            <ModelContextLengthField
+                              id={`${idPrefix}-mctx-${effectiveProto}-${idx}`}
+                              name={`model-context-${effectiveProto}-${idx}`}
+                              ariaLabel={gt("gate.models.ctxAriaFor", { model: rowTarget })}
+                              value={row.contextLength}
+                              onChange={(contextLength) =>
+                                onDraftChange(
+                                  (prev) => updateProtocolModelRowDraft(prev, effectiveProto, idx, { contextLength }),
+                                  { invalidateTest: false },
+                                )
+                              }
+                            />
+                          </div>
+                          <div className="gate-model-cell gate-model-cell--out">
+                            <label className="gate-model-cell-label" htmlFor={`${idPrefix}-mout-${effectiveProto}-${idx}`}>
+                              {gt("gate.models.colOut")}
+                            </label>
+                            <input
+                              id={`${idPrefix}-mout-${effectiveProto}-${idx}`}
+                              className="sp-input sp-input--mono gate-model-num-input"
+                              type="number"
+                              min={1}
+                              step={1024}
+                              aria-label={gt("gate.models.maxOutAriaFor", { model: rowTarget })}
+                              value={row.maxOutputTokens ?? ""}
+                              placeholder={gt("gate.models.maxOutPh")}
+                              onChange={(event) => {
+                                const raw = event.target.value.trim();
+                                const parsed = raw ? Number(raw) : undefined;
+                                const maxOutputTokens =
+                                  parsed !== undefined && Number.isSafeInteger(parsed) && parsed > 0
+                                    ? parsed
+                                    : undefined;
+                                onDraftChange(
+                                  (prev) => updateProtocolModelRowDraft(prev, effectiveProto, idx, { maxOutputTokens }),
+                                  { invalidateTest: false },
+                                );
+                              }}
+                            />
+                          </div>
+                          <div className="gate-model-cell--remove">
+                            <Button
+                              size="small"
+                              title={gt("gate.common.remove")}
+                              aria-label={gt("gate.models.removeAria")}
+                              onClick={() =>
+                                onDraftChange(
+                                  (prev) =>
+                                    updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                                      ...ep,
+                                      models: ep.models.filter((_, i) => i !== idx),
+                                    })),
+                                  { invalidateTest: true },
+                                )
+                              }
+                            >
+                              <svg className="icon" aria-hidden="true"><use href="#i-trash" /></svg>
+                            </Button>
+                          </div>
+                        </div>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
+                {endpoint.models.length > 0 && (
+                  <span className="sp-field-hint gate-model-ctx-hint">{gt("gate.models.ctxHint")}</span>
+                )}
+                <div className="gate-kv-actions">
+                  <Button
+                    size="small"
+                    onClick={() =>
+                      onDraftChange((prev) =>
+                        updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                          ...ep,
+                          models: [...ep.models, { id: "", requestModel: "" }],
+                        })),
+                      )
+                    }
+                  >
+                    <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+                    <span>{gt("gate.models.addBtn")}</span>
+                  </Button>
+                </div>
+              </div>
+
+              {isSubscription ? (
+                <Notice tone="info" text={gt("gate.models.subNotice")} />
+              ) : (
+                <>
+                  <RemoteModelsPanel
+                    gatewayKey={gatewayKey}
+                    protocol={effectiveProto}
+                    draftSignature={remoteDraftSignature}
+                    canPersistCache={canPersistCache}
+                    initialCache={initialCache}
+                    collectDraft={collectRemoteDraft}
+                    onModelsFetched={(cached) => onModelsFetched(cached, effectiveProto)}
+                    onPickDefault={(modelId) => onPickDefault(modelId, effectiveProto)}
+                    onPickMapping={(modelId, contextLength, maxOutputTokens) => onPickMapping(modelId, effectiveProto, contextLength, maxOutputTokens)}
+                    onStatus={onStatus}
+                  />
+
+                  <details className="gate-proto-headers-details" open={endpoint.headers.length > 0}>
+                    <summary className="gate-proto-headers-summary">
+                      <span>{gt("gate.proto.headersToggle")}</span>
+                      {endpoint.headers.length > 0 && (
+                        <StatusBadge tone="idle">{endpoint.headers.length}</StatusBadge>
+                      )}
+                    </summary>
+                    <div className="gate-kv-list">
+                      {endpoint.headers.length === 0 ? (
+                        <p className="sp-field-hint">{gt("gate.proto.headersEmpty")}</p>
+                      ) : (
+                        endpoint.headers.map((row, idx) => (
+                          <div className="gate-kv-row" key={idx}>
+                            <input
+                              className="sp-input sp-input--mono"
+                              value={row.key}
+                              placeholder={gt("gate.headers.keyPh")}
+                              onChange={(event) => {
+                                const key = event.target.value;
+                                onDraftChange(
+                                  (prev) =>
+                                    updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                                      ...ep,
+                                      headers: ep.headers.map((r, i) => (i === idx ? { ...r, key } : r)),
+                                    })),
+                                  { invalidateTest: true },
+                                );
+                              }}
+                            />
+                            <input
+                              className="sp-input sp-input--mono"
+                              value={row.value}
+                              placeholder={gt("gate.headers.valPh")}
+                              onChange={(event) => {
+                                const value = event.target.value;
+                                onDraftChange(
+                                  (prev) =>
+                                    updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                                      ...ep,
+                                      headers: ep.headers.map((r, i) => (i === idx ? { ...r, value } : r)),
+                                    })),
+                                  { invalidateTest: true },
+                                );
+                              }}
+                            />
+                            <Button
+                              size="small"
+                              title={gt("gate.common.remove")}
+                              aria-label={gt("gate.headers.removeAria")}
+                              onClick={() =>
+                                onDraftChange(
+                                  (prev) =>
+                                    updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                                      ...ep,
+                                      headers: ep.headers.filter((_, i) => i !== idx),
+                                    })),
+                                  { invalidateTest: true },
+                                )
+                              }
+                            >
+                              <svg className="icon" aria-hidden="true"><use href="#i-trash" /></svg>
+                            </Button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <div className="gate-kv-actions">
+                      <Button
+                        size="small"
+                        onClick={() =>
+                          onDraftChange((prev) =>
+                            updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                              ...ep,
+                              headers: [...ep.headers, { key: "", value: "" }],
+                            })),
+                          )
+                        }
+                      >
+                        <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+                        <span>{gt("gate.headers.addBtn")}</span>
+                      </Button>
+                    </div>
+                  </details>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </ConfigSectionCard>
+  );
+}

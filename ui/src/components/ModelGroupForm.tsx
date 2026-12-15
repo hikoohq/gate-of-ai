@@ -1,0 +1,1115 @@
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type { GatewayRemoteModel } from "@hikoo-core/ai-law-contracts";
+import type { GatewayGroupStrategy, GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
+import {
+  AnimatedCollapse,
+  Button,
+  ConfigSectionCard,
+  Field,
+  Notice,
+  PaperCombobox,
+  QuotaPoolMatrix,
+  SaveBoundaryPill,
+  Select,
+  StatusBadge,
+  formatVortexError,
+  useUiBridge,
+  useUiLocale,
+  type SelectOptionItem,
+} from "@hikoo-core/ai-weaver-ui/react";
+import {
+  collectProviderCatalogModels,
+  findDisallowedRetryCodes,
+  formatGatewayProtocolsShort,
+  getProviderEnabledProtocols,
+  getStrategyOptions,
+  hasMixedRouteProtocolsForModel,
+  isProviderCredentialReady,
+  type GatewayDraft,
+  type GatewayListItem,
+  type ProviderAdapterInfo,
+  type RouteRow,
+  type VirtualModelDraft,
+} from "../gateway-draft.js";
+import { gt } from "../i18n.js";
+import {
+  buildRouteMatrixRows,
+  canQueryProviderQuota,
+} from "../quota-adapter.js";
+import {
+  formatGroupRateLimitedGuidance,
+  isOutageCooldownHealth,
+  isProviderHardExhausted,
+  isProviderRateLimited,
+  resolveGroupEarliestRecoveryMs,
+  resolveRateLimitRecoveryMs,
+} from "../quota-presentation.js";
+import { BatchImportModelsDialog } from "./BatchImportModelsDialog.js";
+import type { DraftUpdater } from "./GatewayConnectionAuthForm.js";
+
+export interface ModelGroupFormProps {
+  creating: boolean;
+  dirty?: boolean;
+  basicDirty?: boolean;
+  routesDirty?: boolean;
+  failoverDirty?: boolean;
+  selected?: GatewayListItem;
+  draft: GatewayDraft;
+  allGateways: GatewayListItem[];
+  adapters: readonly ProviderAdapterInfo[];
+  testing?: boolean;
+  quotaRefreshingIds: ReadonlySet<string>;
+  footHint?: ReactNode;
+  footActions?: ReactNode;
+  basicFootHint?: ReactNode;
+  basicFootActions?: ReactNode;
+  routesFootHint?: ReactNode;
+  routesFootActions?: ReactNode;
+  failoverFootHint?: ReactNode;
+  failoverFootActions?: ReactNode;
+  onDraftChange: DraftUpdater;
+  onRefreshProviderQuota: (providerId: string) => void | Promise<unknown>;
+  onRefreshPoolProviders: (providerIds: readonly string[]) => void | Promise<unknown>;
+  onHealthResetDone: () => void;
+  onHealthError: (message: string) => void;
+}
+
+function parseMatrixRowIndex(rowId: string): number {
+  const sep = rowId.lastIndexOf(":");
+  const parsed = Number.parseInt(sep >= 0 ? rowId.slice(sep + 1) : rowId, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : -1;
+}
+
+function buildRouteModelOptions(
+  target: GatewayListItem | undefined,
+  remoteModels: readonly GatewayRemoteModel[] | undefined,
+): SelectOptionItem[] {
+  if (!target) return [];
+  const byUpstream = new Map<string, string>();
+  for (const m of collectProviderCatalogModels(target)) {
+    const upstreamId = m.requestModel?.trim() || m.id;
+    if (!byUpstream.has(upstreamId)) {
+      const label = m.requestModel && m.requestModel !== m.id
+        ? `${upstreamId} (${m.id})`
+        : m.isDefault
+          ? gt("gate.group.route.defaultTag", { id: upstreamId })
+          : upstreamId;
+      byUpstream.set(upstreamId, label);
+    }
+  }
+  for (const rm of remoteModels ?? []) {
+    if (!byUpstream.has(rm.id)) {
+      byUpstream.set(rm.id, rm.name && rm.name !== rm.id ? `${rm.id} · ${rm.name}` : rm.id);
+    }
+  }
+  return Array.from(byUpstream.entries(), ([value, label]) => ({ value, label }));
+}
+
+function summarizeVmRoutes(vm: VirtualModelDraft, byId: ReadonlyMap<string, GatewayListItem>): string {
+  const active = vm.routes.filter((r) => r.enabled && r.gatewayId);
+  if (active.length === 0) return gt("gate.group.route.noneSummary");
+  const names = active.map((r) => byId.get(r.gatewayId)?.name ?? r.gatewayId);
+  return gt("gate.group.route.summary", { count: active.length, names: names.join(" → ") });
+}
+
+export function ModelGroupForm({
+  creating,
+  dirty = false,
+  basicDirty,
+  routesDirty,
+  failoverDirty,
+  selected,
+  draft,
+  allGateways,
+  adapters,
+  testing = false,
+  quotaRefreshingIds,
+  footHint,
+  footActions,
+  basicFootHint,
+  basicFootActions,
+  routesFootHint,
+  routesFootActions,
+  failoverFootHint,
+  failoverFootActions,
+  onDraftChange,
+  onRefreshProviderQuota,
+  onRefreshPoolProviders,
+  onHealthResetDone,
+  onHealthError,
+}: ModelGroupFormProps) {
+  const locale = useUiLocale();
+  const bridge = useUiBridge();
+  const idPrefix = useId();
+  const [resetting, setResetting] = useState(false);
+  const [expandedVms, setExpandedVms] = useState<Record<number, boolean>>(() => ({ 0: true }));
+  const [expandedRowIds, setExpandedRowIds] = useState<Record<string, boolean>>({});
+  const [cachedByProvider, setCachedByProvider] = useState<Record<string, GatewayRemoteModel[]>>({});
+  const [batchImportOpen, setBatchImportOpen] = useState(false);
+  const fetchedKeysRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    setExpandedRowIds({});
+  }, [selected?.id, creating]);
+
+  const strategyOptions = useMemo(() => getStrategyOptions(), [locale]);
+  const vmStrategyOptions = useMemo<SelectOptionItem[]>(
+    () => [
+      { value: "", label: gt("gate.group.vmStrat.inherit") },
+      { value: "priority", label: gt("gate.group.vmStrat.priority") },
+      { value: "round-robin", label: gt("gate.group.vmStrat.rr") },
+      { value: "smart-reset", label: gt("gate.group.vmStrat.smartReset") },
+    ],
+    [locale],
+  );
+
+  const byId = useMemo(() => new Map(allGateways.map((g) => [g.id, g])), [allGateways]);
+  const allProviders = useMemo(
+    () => allGateways.filter((g) => g.entryKind !== "group" && g.entryKind !== "external"),
+    [allGateways],
+  );
+
+  const referencedRoutes = [
+    ...draft.routes,
+    ...draft.virtualModels.flatMap((vm) => vm.routes),
+  ];
+  const routeProviderKey = referencedRoutes
+    .map((r) => {
+      const t = byId.get(r.gatewayId);
+      return t?.cachedModelsMeta ? `${t.id}@${t.cachedModelsMeta.fetchedAt}` : "";
+    })
+    .filter(Boolean)
+    .join("|");
+
+  useEffect(() => {
+    if (!bridge || !routeProviderKey) return;
+    let cancelled = false;
+    const targets = routeProviderKey.split("|").map((token) => {
+      const idx = token.indexOf("@");
+      return { id: token.slice(0, idx), key: token };
+    });
+    for (const { id, key } of targets) {
+      if (fetchedKeysRef.current.has(key)) continue;
+      fetchedKeysRef.current.add(key);
+      void bridge
+        .invoke<GatewayListItem>("gateways.get", { id })
+        .then((full) => {
+          if (cancelled || !full.cachedModels) return;
+          setCachedByProvider((prev) => ({ ...prev, [id]: full.cachedModels!.models }));
+        })
+        .catch(() => {
+          fetchedKeysRef.current.delete(key);
+        });
+    }
+    return () => { cancelled = true; };
+  }, [bridge, routeProviderKey]);
+
+  const enabledRoutes = referencedRoutes.filter((r) => r.enabled && r.gatewayId);
+  const abnormalRoutes = enabledRoutes.filter((r) => {
+    const t = byId.get(r.gatewayId);
+    return isProviderHardExhausted(t) || isProviderRateLimited(t) || isOutageCooldownHealth(t?.health);
+  });
+  const readyEnabledRoutes = enabledRoutes.filter((r) => {
+    const t = byId.get(r.gatewayId);
+    return Boolean(
+      t &&
+        t.entryKind !== "group" &&
+        t.entryKind !== "external" &&
+        isProviderCredentialReady(t) &&
+        !isProviderHardExhausted(t) &&
+        !isProviderRateLimited(t) &&
+        !isOutageCooldownHealth(t.health),
+    );
+  });
+  const exhaustedRoutes = abnormalRoutes.filter((r) => isProviderHardExhausted(byId.get(r.gatewayId)));
+  const rateLimitedRoutes = abnormalRoutes.filter((r) => isProviderRateLimited(byId.get(r.gatewayId)));
+  const outageRoutes = abnormalRoutes.filter((r) => isOutageCooldownHealth(byId.get(r.gatewayId)?.health));
+  const allEnabledRateLimited =
+    enabledRoutes.length > 0 &&
+    exhaustedRoutes.length === 0 &&
+    outageRoutes.length === 0 &&
+    rateLimitedRoutes.length === enabledRoutes.length;
+  const outageOnlyAbnormal =
+    abnormalRoutes.length > 0 &&
+    exhaustedRoutes.length === 0 &&
+    rateLimitedRoutes.length === 0 &&
+    outageRoutes.length === abnormalRoutes.length;
+  const allEnabledBlocked = enabledRoutes.length > 0 && readyEnabledRoutes.length === 0;
+  const earliestGroupRecoveryMs = resolveGroupEarliestRecoveryMs(
+    rateLimitedRoutes.map((r) => {
+      const t = byId.get(r.gatewayId);
+      return resolveRateLimitRecoveryMs(t?.quota, t?.health);
+    }),
+  );
+
+  // Guard J5 / R4: gateways.resetHealth operates on saved group members on disk.
+  // Disable group reset when draft route members diverge from saved members so we never wipe another provider.
+  const hasUnsavedRouteMemberDiff = useMemo(() => {
+    if (creating || !selected) return false;
+    const savedRoutes = [
+      ...(selected.routes ?? []),
+      ...(selected.virtualModels ?? []).flatMap((vm) => vm.routes ?? []),
+    ];
+    const savedSig = [
+      ...new Set(savedRoutes.filter((r) => r.enabled !== false && r.gatewayId).map((r) => r.gatewayId)),
+    ]
+      .sort()
+      .join(",");
+    const draftSig = [...new Set(enabledRoutes.map((r) => r.gatewayId))].sort().join(",");
+    return savedSig !== draftSig;
+  }, [creating, enabledRoutes, selected]);
+
+  const disallowedCodes = findDisallowedRetryCodes(draft.failoverRetryableStatuses);
+
+  const handleResetGroupHealth = async () => {
+    if (!bridge || !selected || resetting || hasUnsavedRouteMemberDiff) return;
+    setResetting(true);
+    try {
+      await bridge.invoke("gateways.resetHealth", { id: selected.id });
+      onHealthResetDone();
+    } catch (error) {
+      onHealthError(gt("gate.group.resetFail", { err: formatVortexError(error) }));
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const existingVmIds = useMemo(
+    () => new Set(draft.virtualModels.map((vm) => vm.id.trim()).filter(Boolean)),
+    [draft.virtualModels],
+  );
+
+  const reconcileGroupDefault = (
+    prevDefault: string,
+    nextVirtualModels: readonly VirtualModelDraft[],
+  ): string => {
+    const cur = prevDefault.trim();
+    if (!cur || nextVirtualModels.length === 0) return prevDefault;
+    const exposedIds = nextVirtualModels.filter((vm) => vm.exposed && vm.id.trim()).map((vm) => vm.id.trim());
+    if (exposedIds.includes(cur)) return prevDefault;
+    return exposedIds[0] ?? "";
+  };
+
+  const handleBatchImportModels = (imported: VirtualModelDraft[]) => {
+    if (imported.length === 0) return;
+    const baseIdx = draft.virtualModels.length;
+    setExpandedVms((prev) => ({ ...prev, [baseIdx]: true }));
+    onDraftChange(
+      (prev) => {
+        const nextVirtualModels = [...prev.virtualModels, ...imported];
+        return {
+          ...prev,
+          virtualModels: nextVirtualModels,
+          defaultModel: reconcileGroupDefault(prev.defaultModel, nextVirtualModels),
+          routes: [],
+        };
+      },
+      { invalidateTest: true },
+    );
+  };
+
+  const providerOptionsFor = (currentId: string): SelectOptionItem[] => {
+    const opts: SelectOptionItem[] = [];
+    if (currentId && !allProviders.some((p) => p.id === currentId)) {
+      const target = byId.get(currentId);
+      opts.push({
+        value: currentId,
+        label:
+          target?.entryKind === "external"
+            ? gt("gate.group.route.externalUnsupportedOpt", { name: target.name })
+            : gt("gate.group.route.removed", { name: target ? target.name : currentId }),
+      });
+    }
+    for (const p of allProviders) {
+      const enabledProtos = getProviderEnabledProtocols(p);
+      const protoTag = enabledProtos.length > 0 ? formatGatewayProtocolsShort(enabledProtos) : "";
+      const subTag = p.authMode === "subscription" ? gt("gate.group.route.subTag") : "";
+      const meta = [p.id, subTag, protoTag].filter(Boolean).join(" · ");
+      opts.push({ value: p.id, label: `${p.name} (${meta})` });
+    }
+    return opts.length ? opts : [{ value: "", label: gt("gate.group.route.noProvidersOpt") }];
+  };
+
+  const addVirtualModel = () => {
+    const nextIndex = draft.virtualModels.length;
+    const defaultProvider = allProviders[0];
+    const nextVm: VirtualModelDraft = {
+      id: nextIndex === 0 && draft.defaultModel.trim() ? draft.defaultModel.trim() : "",
+      displayName: "",
+      exposed: true,
+      strategy: "",
+      routes: defaultProvider ? [{ gatewayId: defaultProvider.id, model: "", enabled: true }] : [],
+    };
+    setExpandedVms((prev) => ({ ...prev, [nextIndex]: true }));
+    onDraftChange(
+      (prev) => ({
+        ...prev,
+        virtualModels: [...prev.virtualModels, nextVm],
+      }),
+      { invalidateTest: true },
+    );
+  };
+
+  const updateVm = (vmIdx: number, patch: Partial<VirtualModelDraft>) => {
+    onDraftChange(
+      (prev) => {
+        const nextVirtualModels = prev.virtualModels.map((vm, i) => (i === vmIdx ? { ...vm, ...patch } : vm));
+        return {
+          ...prev,
+          virtualModels: nextVirtualModels,
+          ...(patch.exposed === false
+            ? { defaultModel: reconcileGroupDefault(prev.defaultModel, nextVirtualModels) }
+            : {}),
+        };
+      },
+      { invalidateTest: true },
+    );
+  };
+
+  const moveVm = (vmIdx: number, delta: -1 | 1) => {
+    const nextIdx = vmIdx + delta;
+    if (nextIdx < 0 || nextIdx >= draft.virtualModels.length) return;
+    setExpandedRowIds({});
+    onDraftChange(
+      (prev) => {
+        const copy = [...prev.virtualModels];
+        const [item] = copy.splice(vmIdx, 1);
+        copy.splice(nextIdx, 0, item);
+        return { ...prev, virtualModels: copy };
+      },
+      { invalidateTest: true },
+    );
+  };
+
+  const removeVm = (vmIdx: number) => {
+    setExpandedRowIds({});
+    onDraftChange(
+      (prev) => {
+        const nextVirtualModels = prev.virtualModels.filter((_, i) => i !== vmIdx);
+        return {
+          ...prev,
+          virtualModels: nextVirtualModels,
+          defaultModel: reconcileGroupDefault(prev.defaultModel, nextVirtualModels),
+        };
+      },
+      { invalidateTest: true },
+    );
+  };
+
+  const remapExpandedForPrefix = (
+    prefix: string,
+    prevLength: number,
+    mapOldIndex: (oldIdx: number) => number | null,
+  ) => {
+    setExpandedRowIds((prev) => {
+      const next: Record<string, boolean> = {};
+      const token = `${prefix}:`;
+      for (const [key, val] of Object.entries(prev)) {
+        if (!key.startsWith(token)) next[key] = val;
+      }
+      for (let i = 0; i < prevLength; i++) {
+        const oldKey = `${token}${i}`;
+        if (oldKey in prev) {
+          const nextIdx = mapOldIndex(i);
+          if (nextIdx !== null) next[`${token}${nextIdx}`] = prev[oldKey];
+        }
+      }
+      return next;
+    });
+  };
+
+  const reorderRouteList = (
+    prefix: string,
+    routes: readonly RouteRow[],
+    orderedIndices: readonly number[],
+  ): RouteRow[] | null => {
+    if (orderedIndices.length !== routes.length) return null;
+    const seen = new Set<number>();
+    const next: RouteRow[] = [];
+    const oldToNew = new Map<number, number>();
+    for (let newIdx = 0; newIdx < orderedIndices.length; newIdx++) {
+      const oldIdx = orderedIndices[newIdx];
+      if (oldIdx < 0 || oldIdx >= routes.length || seen.has(oldIdx)) return null;
+      seen.add(oldIdx);
+      next.push(routes[oldIdx]);
+      oldToNew.set(oldIdx, newIdx);
+    }
+    remapExpandedForPrefix(prefix, routes.length, (oldIdx) => oldToNew.get(oldIdx) ?? null);
+    return next;
+  };
+
+  const addVmRoute = (vmIdx: number) => {
+    const vm = draft.virtualModels[vmIdx];
+    const used = new Set(vm.routes.map((r) => r.gatewayId));
+    const suggested = allProviders.find((p) => !used.has(p.id)) ?? allProviders[0];
+    const nextIdx = vm.routes.length;
+    setExpandedRowIds((prev) => ({ ...prev, [`vm:${vmIdx}:${nextIdx}`]: true }));
+    updateVm(vmIdx, { routes: [...vm.routes, { gatewayId: suggested?.id ?? "", model: "", enabled: true }] });
+  };
+
+  const updateVmRoute = (vmIdx: number, rIdx: number, patch: Partial<RouteRow>) => {
+    const vm = draft.virtualModels[vmIdx];
+    updateVm(vmIdx, { routes: vm.routes.map((r, i) => (i === rIdx ? { ...r, ...patch } : r)) });
+  };
+
+  const setPrimaryVmRoute = (vmIdx: number, rIdx: number) => {
+    const vm = draft.virtualModels[vmIdx];
+    if (rIdx < 0 || rIdx >= vm.routes.length) return;
+    const copy = [...vm.routes];
+    const [item] = copy.splice(rIdx, 1);
+    copy.unshift({ ...item, enabled: true });
+    remapExpandedForPrefix(`vm:${vmIdx}`, vm.routes.length, (oldIdx) =>
+      oldIdx === rIdx ? 0 : oldIdx < rIdx ? oldIdx + 1 : oldIdx,
+    );
+    updateVm(vmIdx, { routes: copy });
+  };
+
+  const reorderVmRoutes = (vmIdx: number, orderedIds: readonly string[]) => {
+    const vm = draft.virtualModels[vmIdx];
+    const next = reorderRouteList(`vm:${vmIdx}`, vm.routes, orderedIds.map(parseMatrixRowIndex));
+    if (next) updateVm(vmIdx, { routes: next });
+  };
+
+  const removeVmRoute = (vmIdx: number, rIdx: number) => {
+    const vm = draft.virtualModels[vmIdx];
+    remapExpandedForPrefix(`vm:${vmIdx}`, vm.routes.length, (oldIdx) =>
+      oldIdx === rIdx ? null : oldIdx > rIdx ? oldIdx - 1 : oldIdx,
+    );
+    updateVm(vmIdx, { routes: vm.routes.filter((_, i) => i !== rIdx) });
+  };
+
+  const convertLegacyToVirtual = () => {
+    const id = draft.defaultModel.trim() || `${draft.id.trim() || "default"}-model`;
+    setExpandedVms({ 0: true });
+    setExpandedRowIds({});
+    onDraftChange(
+      (prev) => ({
+        ...prev,
+        virtualModels: [
+          {
+            id,
+            displayName: "",
+            exposed: true,
+            strategy: "",
+            routes: prev.routes.length > 0 ? prev.routes : [],
+          },
+        ],
+        routes: [],
+      }),
+      { invalidateTest: true },
+    );
+  };
+
+  const updateLegacyRoute = (idx: number, patch: Partial<RouteRow>) => {
+    onDraftChange(
+      (prev) => ({ ...prev, routes: prev.routes.map((row, i) => (i === idx ? { ...row, ...patch } : row)) }),
+      { invalidateTest: true },
+    );
+  };
+
+  const setPrimaryLegacyRoute = (idx: number) => {
+    if (idx < 0 || idx >= draft.routes.length) return;
+    remapExpandedForPrefix("legacy", draft.routes.length, (oldIdx) =>
+      oldIdx === idx ? 0 : oldIdx < idx ? oldIdx + 1 : oldIdx,
+    );
+    onDraftChange(
+      (prev) => {
+        const copy = [...prev.routes];
+        const [item] = copy.splice(idx, 1);
+        copy.unshift({ ...item, enabled: true });
+        return { ...prev, routes: copy };
+      },
+      { invalidateTest: true },
+    );
+  };
+
+  const reorderLegacyRoutes = (orderedIds: readonly string[]) => {
+    const next = reorderRouteList("legacy", draft.routes, orderedIds.map(parseMatrixRowIndex));
+    if (!next) return;
+    onDraftChange((prev) => ({ ...prev, routes: next }), { invalidateTest: true });
+  };
+
+  const removeLegacyRoute = (idx: number) => {
+    remapExpandedForPrefix("legacy", draft.routes.length, (oldIdx) =>
+      oldIdx === idx ? null : oldIdx > idx ? oldIdx - 1 : oldIdx,
+    );
+    onDraftChange((prev) => ({ ...prev, routes: prev.routes.filter((_, i) => i !== idx) }), { invalidateTest: true });
+  };
+
+  const addLegacyRoute = () => {
+    const usedIds = new Set(draft.routes.map((r) => r.gatewayId));
+    const suggested = allProviders.find((p) => !usedIds.has(p.id)) ?? allProviders[0];
+    const nextIdx = draft.routes.length;
+    setExpandedRowIds((prev) => ({ ...prev, [`legacy:${nextIdx}`]: true }));
+    onDraftChange(
+      (prev) => ({ ...prev, routes: [...prev.routes, { gatewayId: suggested?.id ?? "", model: "", enabled: true }] }),
+      { invalidateTest: true },
+    );
+  };
+
+  const isBasicDirty = basicDirty ?? dirty;
+  const isRoutesDirty = routesDirty ?? dirty;
+  const isFailoverDirty = failoverDirty ?? dirty;
+
+  const renderRouteMatrix = (
+    prefix: string,
+    routes: readonly RouteRow[],
+    effectiveStrategy: GatewayGroupStrategy,
+    handlers: {
+      isVirtualModel: boolean;
+      modelId?: string;
+      refreshAllLabel?: string;
+      onUpdate: (idx: number, patch: Partial<RouteRow>) => void;
+      onSetPrimary: (idx: number) => void;
+      onReorder: (orderedIds: readonly string[]) => void;
+      onRemove: (idx: number) => void;
+      footer?: ReactNode;
+    },
+  ) => {
+    const rows = buildRouteMatrixRows({
+      rowIdPrefix: prefix,
+      routes,
+      strategy: effectiveStrategy,
+      byId,
+      adapters,
+      isVirtualModel: handlers.isVirtualModel,
+      modelId: handlers.modelId,
+      isDraftDirty: isRoutesDirty,
+      testing,
+      refreshingIds: quotaRefreshingIds,
+      expandedRowIds,
+      locale,
+    });
+    const queryableProviderIds = [
+      ...new Set(
+        routes
+          .filter((r) => {
+            if (!r.enabled || !r.gatewayId) return false;
+            const target = byId.get(r.gatewayId);
+            return Boolean(target && canQueryProviderQuota(target, adapters));
+          })
+          .map((r) => r.gatewayId),
+      ),
+    ];
+    const canRefreshAll = queryableProviderIds.length > 0;
+    const refreshingAll = queryableProviderIds.some((id) => quotaRefreshingIds.has(id));
+    const strategyText =
+      effectiveStrategy === "round-robin"
+        ? gt("gate.group.vmStrat.rr")
+        : effectiveStrategy === "smart-reset"
+          ? gt("gate.group.vmStrat.smartReset")
+          : gt("gate.group.vmStrat.priority");
+
+    return (
+      <QuotaPoolMatrix
+        kind="routes"
+        title={gt("gate.group.route.matrixTitle")}
+        strategyLabel={strategyText}
+        rows={rows}
+        emptyText={gt("gate.group.route.emptyMatrix")}
+        canRefreshAll={canRefreshAll}
+        refreshingAll={refreshingAll}
+        refreshAllLabel={handlers.refreshAllLabel ?? gt("gate.quota.refreshAllPool")}
+        onRefreshAll={
+          canRefreshAll ? () => onRefreshPoolProviders(queryableProviderIds) : undefined
+        }
+        onRefreshRow={(rowId) => {
+          const idx = parseMatrixRowIndex(rowId);
+          const gwId = routes[idx]?.gatewayId;
+          if (gwId) return onRefreshProviderQuota(gwId);
+        }}
+        onReorderRows={(orderedIds) => handlers.onReorder(orderedIds)}
+        onSetPrimary={
+          effectiveStrategy === "priority"
+            ? (rowId) => {
+                const idx = parseMatrixRowIndex(rowId);
+                if (idx >= 0) handlers.onSetPrimary(idx);
+              }
+            : undefined
+        }
+        onToggleEnabled={(rowId, enabled) => {
+          const idx = parseMatrixRowIndex(rowId);
+          if (idx >= 0) handlers.onUpdate(idx, { enabled });
+        }}
+        onRemoveRow={(rowId) => {
+          const idx = parseMatrixRowIndex(rowId);
+          if (idx >= 0) handlers.onRemove(idx);
+        }}
+        onToggleExpandRow={(rowId) => {
+          const idx = parseMatrixRowIndex(rowId);
+          const currentOpen = expandedRowIds[rowId] ?? !routes[idx]?.gatewayId;
+          setExpandedRowIds((prev) => ({ ...prev, [rowId]: !currentOpen }));
+        }}
+        renderRowEditor={(row, idx) => {
+          if (!row.expanded) return null;
+          const route = routes[idx];
+          if (!route) return null;
+          const target = route.gatewayId ? byId.get(route.gatewayId) : undefined;
+          const modelOptions = buildRouteModelOptions(
+            target,
+            target ? cachedByProvider[target.id] : undefined,
+          );
+          return (
+            <div className="gate-chain-fields" data-route-editor={row.id}>
+              <Select
+                ariaLabel={gt("gate.group.route.providerAria", { n: idx + 1 })}
+                options={providerOptionsFor(route.gatewayId)}
+                value={route.gatewayId}
+                onChange={(value) => handlers.onUpdate(idx, { gatewayId: value })}
+              />
+              <div className="gate-chain-model-input">
+                <PaperCombobox
+                  ariaLabel={gt("gate.group.route.modelAria", { n: idx + 1 })}
+                  value={route.model}
+                  options={modelOptions}
+                  mono
+                  placeholder={gt("gate.group.route.modelPh")}
+                  onChange={(val) => handlers.onUpdate(idx, { model: val })}
+                />
+              </div>
+            </div>
+          );
+        }}
+        footer={handlers.footer}
+      />
+    );
+  };
+
+  const hasLegacyOnly = draft.virtualModels.length === 0 && draft.routes.length > 0;
+  const basicBadge = (
+    <SaveBoundaryPill state={creating ? "pending" : isBasicDirty ? "dirty" : "active"} />
+  );
+  const routesBadge = (
+    <SaveBoundaryPill state={creating ? "pending" : isRoutesDirty ? "dirty" : "active"} />
+  );
+  const failoverBadge = (
+    <SaveBoundaryPill state={creating ? "pending" : isFailoverDirty ? "dirty" : "active"} />
+  );
+
+  return (
+    <>
+      {!creating && selected && abnormalRoutes.length > 0 && (() => {
+        const bannerTitle = outageOnlyAbnormal
+          ? gt("gate.group.outageOnlyTitle", { count: outageRoutes.length })
+          : allEnabledRateLimited
+            ? gt("gate.group.allRateLimitedTitle")
+            : allEnabledBlocked
+              ? gt("gate.group.allBlockedTitle", { count: abnormalRoutes.length })
+              : gt("gate.group.abnormalTitle", { count: abnormalRoutes.length });
+        const baseText = outageOnlyAbnormal
+          ? gt("gate.group.outageOnlyText")
+          : allEnabledRateLimited
+            ? formatGroupRateLimitedGuidance(earliestGroupRecoveryMs)
+            : allEnabledBlocked
+              ? (rateLimitedRoutes.length > 0
+                  ? `${formatGroupRateLimitedGuidance(earliestGroupRecoveryMs, {
+                      counts: {
+                        enabledCount: enabledRoutes.length,
+                        rateLimitedCount: rateLimitedRoutes.length,
+                        outageCooldownCount: outageRoutes.length,
+                        exhaustedCount: exhaustedRoutes.length,
+                        unreadyCount: Math.max(0, enabledRoutes.length - abnormalRoutes.length),
+                      },
+                    })} ${gt("gate.group.allBlockedText")}`
+                  : gt("gate.group.allBlockedText"))
+              : gt("gate.group.abnormalText");
+        const bannerText = hasUnsavedRouteMemberDiff
+          ? `${baseText} ${gt("gate.group.resetUnsavedHint")}`
+          : baseText;
+        return (
+          <div className="gate-health-banner" aria-live="polite">
+            <Notice
+              tone={exhaustedRoutes.length > 0 ? "error" : "warn"}
+              title={bannerTitle}
+              text={bannerText}
+              actions={
+                <Button
+                  size="small"
+                  data-action="reset-health"
+                  busy={resetting}
+                  disabled={hasUnsavedRouteMemberDiff}
+                  title={hasUnsavedRouteMemberDiff ? gt("gate.group.resetUnsavedHint") : undefined}
+                  onClick={() => void handleResetGroupHealth()}
+                >
+                  {resetting ? gt("gate.health.resetting") : gt("gate.group.resetAllBtn")}
+                </Button>
+              }
+            />
+          </div>
+        );
+      })()}
+
+      <ConfigSectionCard
+        title={gt("gate.group.card1.title")}
+        subtitle={gt("gate.group.card1.sub")}
+        badge={basicBadge}
+        tone={creating ? "highlight" : "default"}
+        dirty={isBasicDirty}
+        footHint={basicFootHint}
+        footActions={basicFootActions}
+      >
+        <div className="sp-form">
+          <div className="sp-form-row">
+            <Field label={gt("gate.group.id.label")} htmlFor={`${idPrefix}-id`} required={creating} hint={creating ? gt("gate.conn.id.hint") : undefined}>
+              <input
+                id={`${idPrefix}-id`}
+                className="sp-input sp-input--mono"
+                name="id"
+                value={draft.id}
+                readOnly={!creating}
+                placeholder={gt("gate.group.id.ph")}
+                onChange={(event) => onDraftChange((prev) => ({ ...prev, id: event.target.value }))}
+              />
+            </Field>
+            <Field label={gt("gate.conn.name.label")} htmlFor={`${idPrefix}-name`}>
+              <input
+                id={`${idPrefix}-name`}
+                className="sp-input"
+                name="name"
+                value={draft.name}
+                placeholder={gt("gate.group.name.ph")}
+                onChange={(event) => onDraftChange((prev) => ({ ...prev, name: event.target.value }))}
+              />
+            </Field>
+          </div>
+
+          <div className="sp-form-row">
+            <Field label={gt("gate.group.strat.label")} htmlFor={`${idPrefix}-strategy`}>
+              <Select
+                id={`${idPrefix}-strategy`}
+                ariaLabel={gt("gate.group.strat.label")}
+                options={strategyOptions}
+                value={draft.strategy}
+                onChange={(value) => onDraftChange((prev) => ({ ...prev, strategy: value as GatewayGroupStrategy }))}
+              />
+            </Field>
+            <Field label={gt("gate.group.timeout.label")} htmlFor={`${idPrefix}-timeout`} hint={gt("gate.group.timeout.hint")}>
+              <input
+                id={`${idPrefix}-timeout`}
+                className="sp-input sp-input--mono"
+                type="number"
+                min={5000}
+                max={600000}
+                step={1000}
+                name="timeoutMs"
+                value={draft.timeoutMs}
+                placeholder={gt("gate.group.timeout.ph")}
+                onChange={(event) => onDraftChange((prev) => ({ ...prev, timeoutMs: event.target.value }))}
+              />
+            </Field>
+          </div>
+
+          <div className="sp-form-row">
+            <Field label={gt("gate.group.defModel.label")} htmlFor={`${idPrefix}-defmodel`} hint={gt("gate.group.defModel.hint")}>
+              <input
+                id={`${idPrefix}-defmodel`}
+                className="sp-input sp-input--mono"
+                name="defaultModel"
+                value={draft.defaultModel}
+                placeholder={gt("gate.group.defModel.ph")}
+                onChange={(event) => onDraftChange((prev) => ({ ...prev, defaultModel: event.target.value }), { invalidateTest: true })}
+              />
+            </Field>
+            <Field label={gt("gate.conn.desc.label")} htmlFor={`${idPrefix}-desc`}>
+              <input
+                id={`${idPrefix}-desc`}
+                className="sp-input"
+                name="description"
+                value={draft.description}
+                placeholder={gt("gate.group.desc.ph")}
+                onChange={(event) => onDraftChange((prev) => ({ ...prev, description: event.target.value }))}
+              />
+            </Field>
+          </div>
+
+          <p className="sp-field-hint" style={{ margin: 0 }}>{gt("gate.group.anyProtoDesc")}</p>
+        </div>
+      </ConfigSectionCard>
+
+      <ConfigSectionCard
+        title={gt("gate.group.card2.title")}
+        subtitle={gt("gate.group.card2.sub")}
+        count={draft.virtualModels.length || draft.routes.length}
+        badge={routesBadge}
+        dirty={isRoutesDirty}
+        footHint={routesFootHint}
+        footActions={routesFootActions}
+      >
+        <div className="sp-form">
+          {allProviders.length === 0 && (
+            <Notice tone="warn" text={gt("gate.group.noProvidersWarn")} />
+          )}
+
+          {hasLegacyOnly ? (
+            <>
+              <Notice
+                tone="info"
+                title={gt("gate.group.legacyTitle")}
+                text={gt("gate.group.legacyText")}
+                actions={
+                  <Button size="small" variant="primary" onClick={convertLegacyToVirtual}>
+                    {gt("gate.group.upgradeVmBtn")}
+                  </Button>
+                }
+              />
+              {hasMixedRouteProtocolsForModel(draft.routes, byId, draft.defaultModel) && (
+                <Notice
+                  tone="info"
+                  title={gt("gate.group.mixedProtoTitle")}
+                  text={
+                    draft.strategy === "round-robin" || draft.strategy === "smart-reset"
+                      ? `${gt("gate.group.mixedProtoText")} ${gt("gate.group.mixedProtoLayeredText")}`
+                      : gt("gate.group.mixedProtoText")
+                  }
+                />
+              )}
+              {renderRouteMatrix("legacy", draft.routes, draft.strategy, {
+                isVirtualModel: false,
+                modelId: draft.defaultModel.trim() || undefined,
+                onUpdate: updateLegacyRoute,
+                onSetPrimary: setPrimaryLegacyRoute,
+                onReorder: reorderLegacyRoutes,
+                onRemove: removeLegacyRoute,
+                footer: (
+                  <div className="gate-matrix-footer-actions">
+                    <Button size="small" data-action="add-route" onClick={addLegacyRoute}>
+                      <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+                      <span>{gt("gate.group.addLegacyRoute")}</span>
+                    </Button>
+                    {allProviders.length > 0 && (
+                      <Button size="small" variant="quiet" data-action="batch-import-models" onClick={() => setBatchImportOpen(true)}>
+                        {gt("gate.group.batchImportBtn")}
+                      </Button>
+                    )}
+                  </div>
+                ),
+              })}
+            </>
+          ) : (
+            <>
+              <div className="gate-vm-list">
+                {draft.virtualModels.length === 0 ? (
+                  <p className="sp-field-hint">{gt("gate.group.emptyVmHint")}</p>
+                ) : (
+                  draft.virtualModels.map((vm, vmIdx) => {
+                    const isOpen = expandedVms[vmIdx] ?? vmIdx === 0;
+                    const vmMixedProtos = hasMixedRouteProtocolsForModel(vm.routes, byId, vm.id);
+                    const effectiveStrat = vm.strategy || draft.strategy;
+                    const stratLabel =
+                      vm.strategy === "round-robin"
+                        ? gt("gate.group.vmStratShort.rr")
+                        : vm.strategy === "smart-reset"
+                          ? gt("gate.group.vmStratShort.smartReset")
+                          : vm.strategy === "priority"
+                            ? gt("gate.group.vmStratShort.priority")
+                            : gt("gate.group.vmStratShort.inherit");
+
+                    return (
+                      <div className={`gate-vm-card${vm.exposed ? "" : " is-hidden-model"}`} key={vmIdx}>
+                        <div className="gate-vm-head">
+                          <label className="sp-check gate-vm-expose" title={gt("gate.group.exposeTitle")}>
+                            <input
+                              type="checkbox"
+                              checked={vm.exposed}
+                              onChange={(e) => updateVm(vmIdx, { exposed: e.target.checked })}
+                            />
+                            <span>{gt("gate.group.exposeLabel")}</span>
+                          </label>
+                          <button
+                            type="button"
+                            className="gate-vm-toggle"
+                            aria-expanded={isOpen}
+                            onClick={() => setExpandedVms((prev) => ({ ...prev, [vmIdx]: !isOpen }))}
+                          >
+                            <strong className="sp-mono">
+                              {vm.id.trim() || gt("gate.group.unnamedVm", { n: vmIdx + 1 })}
+                            </strong>
+                            <span className="gate-vm-strat">{stratLabel}</span>
+                            {vmMixedProtos && (
+                              <StatusBadge tone="idle" plain>
+                                {gt("gate.diag.bridgedTag")}
+                              </StatusBadge>
+                            )}
+                            <span className="gate-vm-summary">{summarizeVmRoutes(vm, byId)}</span>
+                          </button>
+                          <div className="gate-route-btns">
+                            <Button size="small" variant="quiet" onClick={() => setExpandedVms((prev) => ({ ...prev, [vmIdx]: !isOpen }))}>
+                              {isOpen ? gt("gate.common.collapse") : gt("gate.common.expand")}
+                            </Button>
+                            <Button size="small" disabled={vmIdx === 0} title={gt("gate.common.moveUp")} onClick={() => moveVm(vmIdx, -1)}>↑</Button>
+                            <Button size="small" disabled={vmIdx === draft.virtualModels.length - 1} title={gt("gate.common.moveDown")} onClick={() => moveVm(vmIdx, 1)}>↓</Button>
+                            <Button size="small" title={gt("gate.group.deleteVm")} aria-label={gt("gate.group.deleteVm")} onClick={() => removeVm(vmIdx)}>
+                              <svg className="icon" aria-hidden="true"><use href="#i-trash" /></svg>
+                            </Button>
+                          </div>
+                        </div>
+
+                        <AnimatedCollapse open={isOpen}>
+                          <div className="gate-vm-body">
+                            <div className="gate-vm-meta-grid">
+                              <Field label={gt("gate.group.vmIdLabel")} htmlFor={`${idPrefix}-vm-id-${vmIdx}`} required>
+                                <input
+                                  id={`${idPrefix}-vm-id-${vmIdx}`}
+                                  className="sp-input sp-input--mono"
+                                  value={vm.id}
+                                  placeholder={gt("gate.group.defModel.ph")}
+                                  onChange={(e) => updateVm(vmIdx, { id: e.target.value })}
+                                />
+                              </Field>
+                              <Field label={gt("gate.group.vmNameLabel")} htmlFor={`${idPrefix}-vm-name-${vmIdx}`}>
+                                <input
+                                  id={`${idPrefix}-vm-name-${vmIdx}`}
+                                  className="sp-input"
+                                  value={vm.displayName}
+                                  placeholder={gt("gate.group.vmNamePh")}
+                                  onChange={(e) => updateVm(vmIdx, { displayName: e.target.value })}
+                                />
+                              </Field>
+                              <Field label={gt("gate.group.vmStratLabel")} htmlFor={`${idPrefix}-vm-strat-${vmIdx}`}>
+                                <Select
+                                  id={`${idPrefix}-vm-strat-${vmIdx}`}
+                                  ariaLabel={gt("gate.group.vmStratLabel")}
+                                  options={vmStrategyOptions}
+                                  value={vm.strategy}
+                                  onChange={(val) => updateVm(vmIdx, { strategy: val as "" | GatewayGroupStrategy })}
+                                />
+                              </Field>
+                            </div>
+
+                            {vmMixedProtos && (
+                              <Notice
+                                tone="info"
+                                title={gt("gate.group.mixedProtoTitle")}
+                                text={
+                                  effectiveStrat === "round-robin" || effectiveStrat === "smart-reset"
+                                    ? `${gt("gate.group.mixedProtoText")} ${gt("gate.group.mixedProtoLayeredText")}`
+                                    : gt("gate.group.mixedProtoText")
+                                }
+                              />
+                            )}
+
+                            {renderRouteMatrix(`vm:${vmIdx}`, vm.routes, effectiveStrat, {
+                              isVirtualModel: true,
+                              modelId: vm.id.trim() || undefined,
+                              refreshAllLabel:
+                                draft.virtualModels.length > 1
+                                  ? gt("gate.quota.refreshModelPool")
+                                  : gt("gate.quota.refreshAllPool"),
+                              onUpdate: (rIdx, patch) => updateVmRoute(vmIdx, rIdx, patch),
+                              onSetPrimary: (rIdx) => setPrimaryVmRoute(vmIdx, rIdx),
+                              onReorder: (orderedIds) => reorderVmRoutes(vmIdx, orderedIds),
+                              onRemove: (rIdx) => removeVmRoute(vmIdx, rIdx),
+                              footer: (
+                                <div className="gate-matrix-footer-actions">
+                                  <Button size="small" data-action={`add-vm-route-${vmIdx}`} onClick={() => addVmRoute(vmIdx)}>
+                                    <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+                                    <span>{gt("gate.group.addVmRoute")}</span>
+                                  </Button>
+                                </div>
+                              ),
+                            })}
+                          </div>
+                        </AnimatedCollapse>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="gate-kv-actions">
+                <Button size="small" variant="primary" data-action="add-virtual-model" onClick={addVirtualModel}>
+                  <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+                  <span>{gt("gate.group.addVm")}</span>
+                </Button>
+                <Button
+                  size="small"
+                  data-action="batch-import-models"
+                  disabled={allProviders.length === 0}
+                  onClick={() => setBatchImportOpen(true)}
+                >
+                  {gt("gate.group.batchImportBtn")}
+                </Button>
+                {draft.virtualModels.length === 0 && allProviders.length > 0 && (
+                  <Button size="small" variant="quiet" data-action="add-route" onClick={addLegacyRoute}>
+                    <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+                    <span>{gt("gate.group.addLegacyRoute")}</span>
+                  </Button>
+                )}
+              </div>
+              <span className="sp-field-hint">{gt("gate.group.chainFootHint")}</span>
+            </>
+          )}
+        </div>
+      </ConfigSectionCard>
+
+      <ConfigSectionCard
+        title={gt("gate.group.card3.title")}
+        subtitle={gt("gate.group.card3.sub")}
+        badge={failoverBadge}
+        dirty={isFailoverDirty}
+        footHint={failoverFootHint ?? footHint}
+        footActions={failoverFootActions ?? footActions}
+      >
+        <div className="sp-form">
+          <div className="sp-form-row">
+            <Field label={gt("gate.group.cooldownLabel")} htmlFor={`${idPrefix}-cooldown`} hint={gt("gate.group.cooldownHint")}>
+              <input
+                id={`${idPrefix}-cooldown`}
+                className="sp-input sp-input--mono"
+                type="number"
+                min={5000}
+                max={600000}
+                step={1000}
+                value={draft.failoverCooldownMs}
+                placeholder={gt("gate.group.cooldownPh")}
+                onChange={(event) => onDraftChange((prev) => ({ ...prev, failoverCooldownMs: event.target.value }))}
+              />
+            </Field>
+            <Field label={gt("gate.group.maxAttLabel")} htmlFor={`${idPrefix}-maxattempts`} hint={gt("gate.group.maxAttHint")}>
+              <input
+                id={`${idPrefix}-maxattempts`}
+                className="sp-input sp-input--mono"
+                type="number"
+                min={1}
+                max={10}
+                step={1}
+                value={draft.failoverMaxAttempts}
+                placeholder={gt("gate.group.maxAttPh")}
+                onChange={(event) => onDraftChange((prev) => ({ ...prev, failoverMaxAttempts: event.target.value }))}
+              />
+            </Field>
+          </div>
+
+          <Field label={gt("gate.group.retryLabel")} htmlFor={`${idPrefix}-retrycodes`} hint={gt("gate.group.retryHint")}>
+            <input
+              id={`${idPrefix}-retrycodes`}
+              className="sp-input sp-input--mono"
+              value={draft.failoverRetryableStatuses}
+              placeholder="402, 408, 429, 500, 502, 503, 504, 529"
+              onChange={(event) => onDraftChange((prev) => ({ ...prev, failoverRetryableStatuses: event.target.value }))}
+            />
+          </Field>
+          {disallowedCodes.length > 0 && (
+            <Notice
+              tone="warn"
+              text={gt("gate.group.disallowedWarn", { codes: Array.from(new Set(disallowedCodes)).join(", ") })}
+            />
+          )}
+        </div>
+      </ConfigSectionCard>
+
+      <BatchImportModelsDialog
+        open={batchImportOpen}
+        providers={allProviders}
+        existingModelIds={existingVmIds}
+        cachedByProvider={cachedByProvider}
+        passthroughRouteCount={draft.virtualModels.length === 0 ? draft.routes.length : 0}
+        onCacheLoaded={(providerId, models) =>
+          setCachedByProvider((prev) => ({ ...prev, [providerId]: models }))
+        }
+        onClose={() => setBatchImportOpen(false)}
+        onImport={handleBatchImportModels}
+      />
+    </>
+  );
+}

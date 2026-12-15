@@ -1,0 +1,388 @@
+import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import type { GatewayProviderHealth } from "@hikoo-core/ai-law-contracts";
+import { i18n } from "@hikoo-core/ai-weaver-ui";
+import { useUiBridge, useUiEvent, type NoticeTone } from "@hikoo-core/ai-weaver-ui/react";
+import type { GatewayQuotaQueryResult, GatewayQuotaSnapshot } from "../../src/contract.js";
+import { errorText, type GatewayListItem, type GatewaysListResponse } from "./gateway-summary.js";
+import { gt } from "./i18n.js";
+import { localizeBackendQuotaMessage } from "./quota-adapter.js";
+import { formatQuotaShortLabel, resolveQuotaDisplayState } from "./quota-presentation.js";
+
+const MAX_QUOTA_QUERY_BATCH = 200;
+
+export interface UseGatewayQuotaOptions {
+  selected: GatewayListItem | undefined;
+  gateways: readonly GatewayListItem[];
+  creatingRef: MutableRefObject<boolean>;
+  dirtyRef: MutableRefObject<boolean>;
+  setListState: Dispatch<SetStateAction<GatewaysListResponse>>;
+  setSelected: Dispatch<SetStateAction<GatewayListItem | undefined>>;
+  setStatus: (text: string, isError?: boolean) => void;
+  setActionNotice: (notice: { tone: NoticeTone; text: string } | null) => void;
+}
+
+type RefreshOutcome = "fresh" | "stale" | "error" | "unsupported" | "missing";
+
+function classifyRefreshSnapshot(snap?: GatewayQuotaSnapshot): RefreshOutcome {
+  if (!snap) return "missing";
+  if (snap.state === "unsupported") return "unsupported";
+  if (snap.stale || snap.errorKind === "transient") return "stale";
+  if (snap.errorKind || snap.state === "unknown") return "error";
+  return "fresh";
+}
+
+function reconcileHealthWithSnapshot(
+  currentHealth: GatewayProviderHealth | undefined,
+  snap: GatewayQuotaSnapshot,
+): GatewayProviderHealth | undefined {
+  // Match backend src/quota.ts:963-969 — fresh non-stale ok/low adapter query clears prior exhausted health.
+  if (
+    snap.source === "adapter-query" &&
+    !snap.stale &&
+    !snap.errorKind &&
+    (snap.state === "ok" || snap.state === "low") &&
+    currentHealth?.status === "exhausted"
+  ) {
+    return { status: "healthy", consecutiveFailures: 0 };
+  }
+  return currentHealth;
+}
+
+export function useGatewayQuota({
+  selected,
+  gateways,
+  creatingRef,
+  dirtyRef,
+  setListState,
+  setSelected,
+  setStatus,
+  setActionNotice,
+}: UseGatewayQuotaOptions) {
+  const bridge = useUiBridge();
+  const [refreshingIds, setRefreshingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const sessionGenRef = useRef(0);
+  const flightTokensRef = useRef<Map<string, number>>(new Map());
+  const nextTokenRef = useRef(0);
+  const mutationSeqRef = useRef(0);
+  const observedVersionRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
+  const gatewaysRef = useRef(gateways);
+  gatewaysRef.current = gateways;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const syncRefreshingSet = useCallback(() => {
+    setRefreshingIds(new Set(flightTokensRef.current.keys()));
+  }, []);
+
+  const markObservedIds = useCallback((ids: Iterable<string>) => {
+    const seq = ++mutationSeqRef.current;
+    for (const id of ids) {
+      observedVersionRef.current.set(id, seq);
+    }
+  }, []);
+
+  const beginRefreshIds = useCallback(
+    (ids: readonly string[]): { tokens: Map<string, number>; startVersions: Map<string, number> } => {
+      const tokens = new Map<string, number>();
+      const startVersions = new Map<string, number>();
+      for (const id of ids) {
+        const token = ++nextTokenRef.current;
+        flightTokensRef.current.set(id, token);
+        tokens.set(id, token);
+        startVersions.set(id, observedVersionRef.current.get(id) ?? 0);
+      }
+      syncRefreshingSet();
+      return { tokens, startVersions };
+    },
+    [syncRefreshingSet],
+  );
+
+  const endRefreshIds = useCallback(
+    (tokens: ReadonlyMap<string, number>) => {
+      let changed = false;
+      for (const [id, token] of tokens) {
+        if (flightTokensRef.current.get(id) === token) {
+          flightTokensRef.current.delete(id);
+          changed = true;
+        }
+      }
+      if (changed && mountedRef.current) syncRefreshingSet();
+    },
+    [syncRefreshingSet],
+  );
+
+  const applySnapshots = useCallback(
+    (
+      snapshots: readonly GatewayQuotaSnapshot[],
+      options?: {
+        startVersions?: ReadonlyMap<string, number>;
+        healthById?: ReadonlyMap<string, GatewayProviderHealth>;
+      },
+    ): GatewayQuotaSnapshot[] => {
+      if (snapshots.length === 0) return [];
+      const accepted: GatewayQuotaSnapshot[] = [];
+      for (const item of snapshots) {
+        if (options?.startVersions) {
+          const startedAt = options.startVersions.get(item.gatewayId);
+          const latest = observedVersionRef.current.get(item.gatewayId) ?? 0;
+          if (startedAt !== undefined && latest > startedAt) {
+            continue;
+          }
+        }
+        accepted.push(item);
+      }
+      if (accepted.length === 0) return [];
+
+      markObservedIds(accepted.map((item) => item.gatewayId));
+      const byId = new Map(accepted.map((item) => [item.gatewayId, item]));
+      const healthOverrides = options?.healthById;
+
+      setListState((prev) => ({
+        ...prev,
+        gateways: prev.gateways.map((gw) => {
+          const next = byId.get(gw.id);
+          if (!next) return gw;
+          const nextHealth = healthOverrides?.get(gw.id) ?? reconcileHealthWithSnapshot(gw.health, next);
+          return nextHealth && nextHealth !== gw.health ? { ...gw, quota: next, health: nextHealth } : { ...gw, quota: next };
+        }),
+      }));
+      setSelected((prev) => {
+        if (creatingRef.current || !prev) return prev;
+        const next = byId.get(prev.id);
+        if (!next) return prev;
+        const nextHealth = healthOverrides?.get(prev.id) ?? reconcileHealthWithSnapshot(prev.health, next);
+        return nextHealth && nextHealth !== prev.health ? { ...prev, quota: next, health: nextHealth } : { ...prev, quota: next };
+      });
+      return accepted;
+    },
+    [creatingRef, markObservedIds, setListState, setSelected],
+  );
+
+  useUiEvent<{ gatewayId?: unknown; snapshot?: GatewayQuotaSnapshot }>(
+    "hikoo.gate-of-ai.quota.changed",
+    (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const { gatewayId, snapshot } = payload;
+      if (typeof gatewayId !== "string" || !snapshot || typeof snapshot !== "object") return;
+      applySnapshots([{ ...snapshot, gatewayId }]);
+    },
+  );
+
+  const resetQuotaUi = useCallback(() => {
+    sessionGenRef.current += 1;
+    mutationSeqRef.current += 1;
+    if (flightTokensRef.current.size > 0) {
+      flightTokensRef.current.clear();
+      setRefreshingIds(new Set());
+    }
+  }, []);
+
+  const handleRefreshProviderQuota = useCallback(
+    async (providerId: string) => {
+      if (!bridge || !providerId) return;
+      const target = gatewaysRef.current.find((gw) => gw.id === providerId);
+      if (!target || target.entryKind === "group" || target.entryKind === "external") return;
+      const sessionGen = sessionGenRef.current;
+      const { tokens, startVersions } = beginRefreshIds([providerId]);
+      try {
+        const res = await bridge.invoke<GatewayQuotaQueryResult>("gateways.quota.get", {
+          ids: [providerId],
+          refresh: true,
+        });
+        if (!mountedRef.current || sessionGen !== sessionGenRef.current) return;
+        const snap = res.snapshots.find((s) => s.gatewayId === providerId);
+        // Only apply snapshots whose per-provider version has not been superseded mid-flight.
+        const applied = applySnapshots(res.snapshots, { startVersions });
+        if (snap && !applied.some((item) => item.gatewayId === providerId)) return;
+
+        if (!snap) {
+          const msg = gt("gate.quota.hook.missing");
+          setStatus(msg, true);
+          setActionNotice({ tone: "warn", text: msg });
+          throw notifiedError(msg);
+        }
+
+        const latestGateway = gatewaysRef.current.find((gw) => gw.id === providerId) ?? target;
+        const effectiveHealth = reconcileHealthWithSnapshot(latestGateway.health, snap);
+        const locale = i18n.get();
+        const localizedMsg = localizeBackendQuotaMessage(snap.message, locale);
+        const name = latestGateway.name || latestGateway.id;
+        const outcome = classifyRefreshSnapshot(snap);
+        const short = formatQuotaShortLabel(snap, effectiveHealth);
+        const displayState = resolveQuotaDisplayState(snap, effectiveHealth);
+
+        if (outcome === "stale") {
+          const msg = localizedMsg || gt("gate.quota.singleStale", { name, short });
+          setStatus(msg, true);
+          setActionNotice({ tone: "warn", text: msg });
+          throw notifiedError(msg);
+        }
+        if (outcome === "error") {
+          const msg = localizedMsg || gt("gate.quota.hook.unknown");
+          setStatus(msg, true);
+          setActionNotice({ tone: "warn", text: msg });
+          throw notifiedError(msg);
+        }
+        if (outcome === "unsupported") {
+          const msg = gt("gate.quota.hook.unsupported");
+          setStatus(msg);
+          setActionNotice({ tone: "info", text: msg });
+          return;
+        }
+        if (displayState === "exhausted") {
+          const msg = localizedMsg || gt("gate.quota.hook.exhausted");
+          setStatus(msg, true);
+          setActionNotice({ tone: "error", text: msg });
+        } else if (displayState === "rate_limited" || displayState === "low") {
+          const msg = gt("gate.quota.singleRefreshed", { name, short });
+          setStatus(msg);
+          setActionNotice({ tone: "warn", text: msg });
+        } else {
+          const msg = gt("gate.quota.singleRefreshed", { name, short });
+          setStatus(msg);
+          setActionNotice({ tone: "ok", text: msg });
+        }
+      } catch (error) {
+        if (!mountedRef.current || sessionGen !== sessionGenRef.current) return;
+        if (!resAlreadyNotified(error)) {
+          const msg = gt("gate.quota.hook.fail", { err: errorText(error) });
+          setStatus(msg, true);
+          setActionNotice({ tone: "error", text: msg });
+        }
+        throw error;
+      } finally {
+        endRefreshIds(tokens);
+      }
+    },
+    [applySnapshots, beginRefreshIds, bridge, endRefreshIds, setActionNotice, setStatus],
+  );
+
+  const handleRefreshQuota = useCallback(async () => {
+    if (!bridge || creatingRef.current || !selected) return;
+    if (dirtyRef.current) {
+      const msg = gt("gate.quota.hook.dirty");
+      setStatus(msg, true);
+      setActionNotice({ tone: "warn", text: msg });
+      return;
+    }
+    await handleRefreshProviderQuota(selected.id);
+  }, [bridge, creatingRef, dirtyRef, handleRefreshProviderQuota, selected, setActionNotice, setStatus]);
+
+  const handleRefreshPoolProviders = useCallback(
+    async (providerIds: readonly string[]) => {
+      if (!bridge) return;
+      const validIds = [
+        ...new Set(
+          providerIds.filter((id) => {
+            const gw = gatewaysRef.current.find((item) => item.id === id);
+            return Boolean(gw && gw.entryKind !== "group" && gw.entryKind !== "external");
+          }),
+        ),
+      ];
+      if (validIds.length === 0) {
+        const msg = gt("gate.quota.noQueryableRoutes");
+        setStatus(msg);
+        setActionNotice({ tone: "info", text: msg });
+        return;
+      }
+      const sessionGen = sessionGenRef.current;
+      const { tokens, startVersions } = beginRefreshIds(validIds);
+      try {
+        const returnedSnapshots: GatewayQuotaSnapshot[] = [];
+        for (let offset = 0; offset < validIds.length; offset += MAX_QUOTA_QUERY_BATCH) {
+          const batch = validIds.slice(offset, offset + MAX_QUOTA_QUERY_BATCH);
+          const res = await bridge.invoke<GatewayQuotaQueryResult>("gateways.quota.get", {
+            ids: batch,
+            refresh: true,
+          });
+          if (!mountedRef.current || sessionGen !== sessionGenRef.current) return;
+          if (res?.snapshots?.length) returnedSnapshots.push(...res.snapshots);
+        }
+        applySnapshots(returnedSnapshots, { startVersions });
+
+        const byId = new Map(returnedSnapshots.map((s) => [s.gatewayId, s]));
+        let freshCount = 0;
+        let staleCount = 0;
+        let failedCount = 0;
+        let missingCount = 0;
+        let unsupportedCount = 0;
+
+        for (const id of validIds) {
+          const outcome = classifyRefreshSnapshot(byId.get(id));
+          if (outcome === "fresh") freshCount += 1;
+          else if (outcome === "stale") staleCount += 1;
+          else if (outcome === "error") failedCount += 1;
+          else if (outcome === "unsupported") unsupportedCount += 1;
+          else missingCount += 1;
+        }
+
+        const stalePart = staleCount > 0 ? gt("gate.quota.poolStalePart", { n: staleCount }) : "";
+        const failedPart = failedCount > 0 ? gt("gate.quota.poolFailedPart", { n: failedCount }) : "";
+        const missingPart = missingCount > 0 ? gt("gate.quota.poolMissingPart", { n: missingCount }) : "";
+
+        if (freshCount === 0 && unsupportedCount === 0) {
+          const detail = [stalePart, failedPart, missingPart].join("").replace(/^[，,\s]+/, "") || gt("gate.quota.hook.missing");
+          const msg = gt("gate.quota.poolNoneRefreshed", { detail });
+          setStatus(msg, true);
+          setActionNotice({ tone: "warn", text: msg });
+          throw notifiedError(msg);
+        }
+
+        if (staleCount > 0 || failedCount > 0 || missingCount > 0) {
+          const msg = gt("gate.quota.poolPartialSummary", {
+            ok: freshCount,
+            stale: stalePart,
+            failed: failedPart,
+            missing: missingPart,
+          });
+          setStatus(msg, true);
+          setActionNotice({ tone: "warn", text: msg });
+        } else {
+          const msg = gt("gate.quota.poolRefreshed", { count: freshCount, partial: "" });
+          setStatus(msg);
+          setActionNotice({ tone: "ok", text: msg });
+        }
+      } catch (error) {
+        if (!mountedRef.current || sessionGen !== sessionGenRef.current) return;
+        if (!resAlreadyNotified(error)) {
+          const msg = gt("gate.quota.hook.fail", { err: errorText(error) });
+          setStatus(msg, true);
+          setActionNotice({ tone: "error", text: msg });
+        }
+        throw error;
+      } finally {
+        endRefreshIds(tokens);
+      }
+    },
+    [applySnapshots, beginRefreshIds, bridge, endRefreshIds, setActionNotice, setStatus],
+  );
+
+  return {
+    quotaRefreshing: Boolean(selected && refreshingIds.has(selected.id)),
+    quotaRefreshingIds: refreshingIds,
+    applySnapshots,
+    markObservedIds,
+    handleRefreshQuota,
+    handleRefreshProviderQuota,
+    handleRefreshPoolProviders,
+    resetQuotaUi,
+  };
+}
+
+const NOTIFIED_TAG = Symbol("quota-notified-error");
+
+function notifiedError(message: string): Error {
+  const err = new Error(message);
+  (err as unknown as Record<symbol, boolean>)[NOTIFIED_TAG] = true;
+  return err;
+}
+
+function resAlreadyNotified(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && (error as Record<symbol, boolean>)[NOTIFIED_TAG]);
+}

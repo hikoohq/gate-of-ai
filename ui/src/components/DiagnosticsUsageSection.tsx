@@ -1,0 +1,440 @@
+import { useMemo } from "react";
+import {
+  Button,
+  ConfigSectionCard,
+  CountUpMetric,
+  DataTable,
+  EmptyState,
+  Notice,
+  SaveBoundaryPill,
+  StatusBadge,
+  useUiLocale,
+  type DataTableColumn,
+} from "@hikoo-core/ai-weaver-ui/react";
+import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
+import type {
+  GatewayDiagnosticEntry,
+  GatewayProtocolTestResult,
+  GatewayRouteTestResult,
+  GatewayTestResult,
+} from "../../../src/contract.js";
+import { PROTOCOL_SHORT } from "../gateway-draft.js";
+import { gt } from "../i18n.js";
+
+export type GatewayTestResultView = GatewayTestResult & {
+  testedIngressProtocol?: GatewayProtocol;
+};
+
+const RAW_CODE_RE = /\b(?:GATEWAY_|UPSTREAM_|PROXY_|ERR_)[A-Z0-9_]+\b|upstreamUrl|Upstream returned HTTP|Unable to complete the upstream/i;
+
+export function formatProbeFailureSummary(input: {
+  errorCode?: string;
+  httpStatus?: number;
+  error?: string;
+}): { badge: string; message: string } {
+  const { errorCode, httpStatus, error } = input;
+  const zh = gt("gate.diag.fail") === "失败";
+  const raw = error?.trim() ?? "";
+  const hasCleanZh = zh && /[\u4e00-\u9fff]/.test(raw) && !RAW_CODE_RE.test(raw);
+
+  if (httpStatus === 401 || httpStatus === 403) {
+    return {
+      badge: zh ? "密钥被拒" : `Auth (${httpStatus})`,
+      message: hasCleanZh
+        ? raw
+        : zh
+          ? "测试未通过，供应商拒绝了当前密钥。请检查 API Key 是否填错、过期或缺少该模型权限，修改后再测。"
+          : "Test failed: the provider rejected the current API key. Check whether it is wrong, expired, or lacks model permissions.",
+    };
+  }
+  if (httpStatus === 404) {
+    return {
+      badge: zh ? "地址或模型有误" : "Not Found (404)",
+      message: hasCleanZh
+        ? raw
+        : zh
+          ? "测试未通过，找不到对应的接口或模型。请核对「接口地址」与「测试模型」名称是否与供应商文档一致。"
+          : "Test failed: endpoint or model not found. Verify the endpoint URL and test model name.",
+    };
+  }
+  if (httpStatus === 429 || errorCode === "GATEWAY_RATE_LIMITED" || errorCode === "GATEWAY_QUOTA_EXHAUSTED") {
+    return {
+      badge: zh ? "限流或额度不足" : "Limited / Quota",
+      message: hasCleanZh
+        ? raw
+        : zh
+          ? "测试未通过，供应商当前正在限流或余额不足。请稍后再试，或到供应商后台确认账户余额。"
+          : "Test failed: provider is rate-limiting or out of balance. Wait and retry, or check your provider console.",
+    };
+  }
+  if (httpStatus !== undefined && httpStatus >= 500 && httpStatus <= 599) {
+    return {
+      badge: zh ? `服务端异常 (${httpStatus})` : `Server (${httpStatus})`,
+      message: hasCleanZh
+        ? raw
+        : zh
+          ? `测试未通过，供应商服务端暂时异常（HTTP ${httpStatus}）。请稍后再试。`
+          : `Test failed: provider server error (HTTP ${httpStatus}). Please try again shortly.`,
+    };
+  }
+  if (errorCode === "GATEWAY_UPSTREAM_TIMEOUT") {
+    return {
+      badge: zh ? "连接超时" : "Timed Out",
+      message: hasCleanZh
+        ? raw
+        : zh
+          ? "测试超时，供应商长时间没有响应。请检查网络或「网络出口」代理设置后再试。"
+          : "Connection test timed out. Check your network or egress proxy settings and try again.",
+    };
+  }
+  if (errorCode === "GATEWAY_INVALID_RESPONSE") {
+    return {
+      badge: zh ? "非 API 响应" : "Invalid API",
+      message: hasCleanZh
+        ? raw
+        : zh
+          ? "接口地址返回的不是模型 API 内容（可能是普通网页）。请检查「接口地址」是否填写正确，通常需要包含 /v1 等接口路径。"
+          : "The endpoint did not return a valid model API response. Check the endpoint URL (usually includes /v1).",
+    };
+  }
+  if (errorCode === "PROXY_AUTH_FAILED") {
+    return {
+      badge: zh ? "代理认证失败" : "Proxy Auth",
+      message: hasCleanZh
+        ? raw
+        : zh
+          ? "无法连接到供应商服务器，代理认证失败。请前往「万径通 → 网络代理」核对代理凭据后再试。"
+          : "Proxy authentication failed. Check proxy credentials in Gate of AI → Network Proxy.",
+    };
+  }
+  if (errorCode === "GATEWAY_UPSTREAM_UNAVAILABLE") {
+    return {
+      badge: zh ? "无法连接" : "Unreachable",
+      message: hasCleanZh
+        ? raw
+        : zh
+          ? "无法连接到供应商服务器。请检查接口地址拼写、网络连接或「网络出口」代理设置后再试。"
+          : "Unable to connect to the provider server. Check the URL, network, or egress proxy settings.",
+    };
+  }
+  return {
+    badge: httpStatus ? `HTTP ${httpStatus}` : gt("gate.diag.fail"),
+    message: hasCleanZh
+      ? raw
+      : !zh && raw && !RAW_CODE_RE.test(raw)
+        ? raw
+        : gt("gate.diag.singleFailFallback"),
+  };
+}
+
+function diagProxyModeLabel(mode?: string): string | undefined {
+  if (mode === "direct") return gt("gate.proxyMode.direct");
+  if (mode === "default") return gt("gate.proxyMode.global");
+  if (mode === "node") return gt("gate.proxyMode.node");
+  if (mode === "custom") return gt("gate.proxyMode.dedicated");
+  return undefined;
+}
+
+export function getDiagColumns(): readonly DataTableColumn<GatewayDiagnosticEntry>[] {
+  return [
+    { key: "ts", header: gt("gate.diag.col.time"), cellClassName: "mono", render: (e) => new Date(e.ts).toLocaleTimeString() },
+    {
+      key: "gw",
+      header: gt("gate.diag.col.gw"),
+      cellClassName: "mono",
+      render: (e) => (e.targetGatewayId && e.targetGatewayId !== e.gatewayId ? `${e.gatewayId} → ${e.targetGatewayId}` : e.gatewayId),
+    },
+    {
+      key: "model",
+      header: gt("gate.diag.col.model"),
+      cellClassName: "mono",
+      render: (e) =>
+        e.logicalModel && e.upstreamModel && e.logicalModel !== e.upstreamModel
+          ? `${e.logicalModel} → ${e.upstreamModel}`
+          : (e.logicalModel ?? e.upstreamModel ?? "—"),
+    },
+    {
+      key: "status",
+      header: gt("gate.diag.col.status"),
+      cellClassName: "mono",
+      render: (e) => {
+        const base = e.errorCode ? `${e.httpStatus ?? ""} ${e.errorCode}`.trim() : String(e.httpStatus ?? "—");
+        const extras: string[] = [];
+        if (e.bridged && e.upstreamProtocol) {
+          extras.push(
+            `${PROTOCOL_SHORT[e.protocol] ?? e.protocol} → ${PROTOCOL_SHORT[e.upstreamProtocol] ?? e.upstreamProtocol} (${gt("gate.diag.bridgedTag")})`,
+          );
+        }
+        if (e.failoverUsed && e.attemptCount) extras.push(gt("gate.diag.failoverTimes", { n: e.attemptCount }));
+        else if (e.attemptCount && e.attemptCount > 1) extras.push(gt("gate.diag.attemptsTimes", { n: e.attemptCount }));
+        const pm = diagProxyModeLabel(e.proxyMode);
+        if (pm) extras.push(pm);
+        const text = extras.length ? `${base} · ${extras.join(" · ")}` : base;
+        if (!e.outputLimitWarning) return text;
+        return (
+          <span className="gate-diag-status-cell">
+            <span>{text}</span>
+            <StatusBadge tone="waiting" plain>{gt("gate.diag.outputLimitWarn")}</StatusBadge>
+          </span>
+        );
+      },
+    },
+    { key: "latency", header: gt("gate.diag.col.latency"), cellClassName: "mono", render: (e) => `${e.latencyMs}ms` },
+    { key: "origin", header: gt("gate.diag.col.origin"), cellClassName: "mono wrap", render: (e) => e.upstreamOrigin },
+  ];
+}
+
+export function TestResultBanner({ testResult }: { testResult: GatewayTestResultView }) {
+  const locale = useUiLocale();
+
+  const protocolColumns = useMemo<readonly DataTableColumn<GatewayProtocolTestResult>[]>(
+    () => [
+      {
+        key: "proto",
+        header: gt("gate.diag.pcol.proto"),
+        cellClassName: "mono",
+        render: (r) => PROTOCOL_SHORT[r.protocol] ?? r.protocol,
+      },
+      {
+        key: "result",
+        header: gt("gate.diag.rcol.status"),
+        render: (r) =>
+          r.ok ? (
+            <StatusBadge tone="ok">
+              {r.httpStatus ? gt("gate.diag.passHttp", { code: r.httpStatus }) : gt("gate.diag.pass")}
+            </StatusBadge>
+          ) : (
+            <StatusBadge tone="error">
+              {formatProbeFailureSummary(r).badge}
+            </StatusBadge>
+          ),
+      },
+      {
+        key: "latency",
+        header: gt("gate.diag.rcol.latency"),
+        cellClassName: "mono",
+        render: (r) => <CountUpMetric value={r.latencyMs} format={(n) => `${Math.round(n)}ms`} />,
+      },
+      { key: "model", header: gt("gate.diag.rcol.model"), cellClassName: "mono", render: (r) => r.modelUsed ?? "—" },
+      {
+        key: "detail",
+        header: gt("gate.diag.rcol.detail"),
+        cellClassName: "wrap",
+        render: (r) => (r.ok ? (r.testedUrl || "—") : formatProbeFailureSummary(r).message),
+      },
+    ],
+    [locale],
+  );
+
+  const routeColumns = useMemo<readonly DataTableColumn<GatewayRouteTestResult>[]>(
+    () => [
+      { key: "gw", header: gt("gate.diag.rcol.gw"), cellClassName: "mono", render: (r) => r.gatewayId },
+      { key: "model", header: gt("gate.diag.rcol.model"), cellClassName: "mono", render: (r) => r.modelUsed ?? r.model ?? "—" },
+      {
+        key: "proto",
+        header: gt("gate.diag.rcol.proto"),
+        render: (r) => {
+          if (!r.enabled || !r.upstreamProtocol) return "—";
+          return (
+            <span className="gate-diag-status-cell">
+              <span className="sp-mono">{PROTOCOL_SHORT[r.upstreamProtocol] ?? r.upstreamProtocol}</span>
+              <StatusBadge tone={r.protocolBridged ? "idle" : "ok"} plain>
+                {r.protocolBridged ? gt("gate.diag.bridgedTag") : gt("gate.diag.nativeTag")}
+              </StatusBadge>
+            </span>
+          );
+        },
+      },
+      {
+        key: "result",
+        header: gt("gate.diag.rcol.status"),
+        render: (r) =>
+          !r.enabled ? (
+            <StatusBadge tone="idle">{gt("gate.common.disabled")}</StatusBadge>
+          ) : r.ok ? (
+            <StatusBadge tone="ok">
+              {r.httpStatus ? gt("gate.diag.passHttp", { code: r.httpStatus }) : gt("gate.diag.pass")}
+            </StatusBadge>
+          ) : (
+            <StatusBadge tone="error">
+              {formatProbeFailureSummary(r).badge}
+            </StatusBadge>
+          ),
+      },
+      {
+        key: "latency",
+        header: gt("gate.diag.rcol.latency"),
+        cellClassName: "mono",
+        render: (r) =>
+          r.enabled ? <CountUpMetric value={r.latencyMs} format={(n) => `${Math.round(n)}ms`} /> : "—",
+      },
+      {
+        key: "detail",
+        header: gt("gate.diag.rcol.detail"),
+        cellClassName: "wrap",
+        render: (r) => {
+          const text = !r.enabled
+            ? gt("gate.diag.skippedDisabled")
+            : r.ok
+              ? (r.testedUrl ?? "—")
+              : formatProbeFailureSummary(r).message;
+          if (!r.outputLimitWarning) return text;
+          return (
+            <span className="gate-diag-status-cell">
+              <span>{text}</span>
+              <StatusBadge tone="waiting" plain>{gt("gate.diag.outputLimitWarn")}</StatusBadge>
+            </span>
+          );
+        },
+      },
+    ],
+    [locale],
+  );
+
+  const testSummaryParts = !testResult.groupResults
+    ? [
+        testResult.testedUrl ? gt("gate.diag.testTarget", { url: testResult.testedUrl }) : "",
+        testResult.modelUsed
+          ? gt("gate.diag.testModel", { model: testResult.modelUsed })
+          : testResult.testedUrl.endsWith("/models")
+            ? gt("gate.diag.testModelsList")
+            : "",
+        testResult.httpStatus !== undefined ? `HTTP ${testResult.httpStatus}` : "",
+      ].filter(Boolean)
+    : [];
+
+  const protoResults = testResult.protocolResults;
+  const showProtoTable = Boolean(protoResults && protoResults.length > 1);
+  const protoPassCount = protoResults ? protoResults.filter((r) => r.ok).length : 0;
+  const closeParen = locale.toLowerCase().startsWith("zh") ? "）" : ")";
+  const ingressLabel = testResult.testedIngressProtocol
+    ? gt("gate.diag.ingressTag", {
+        proto: PROTOCOL_SHORT[testResult.testedIngressProtocol] ?? testResult.testedIngressProtocol,
+      })
+    : null;
+
+  return (
+    <div className="gate-test-result" aria-live="polite">
+      {testResult.groupResults ? (
+        <div className="gate-group-test-wrap">
+          <Notice
+            tone={testResult.ok ? "ok" : "error"}
+            title={
+              <>
+                {testResult.ok ? gt("gate.diag.groupPassPrefix") : gt("gate.diag.groupFailPrefix")}
+                <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
+                {closeParen}
+                {ingressLabel ? ` · ${ingressLabel}` : ""}
+              </>
+            }
+            text={testResult.error ?? gt("gate.diag.groupTestDone")}
+          />
+          <DataTable
+            columns={routeColumns}
+            rows={testResult.groupResults}
+            rowKey={(r, idx) => `${r.gatewayId}-${r.model ?? ""}-${idx}`}
+          />
+        </div>
+      ) : showProtoTable && protoResults ? (
+        <div className="gate-group-test-wrap">
+          <Notice
+            tone={testResult.ok ? "ok" : "error"}
+            title={
+              <>
+                {testResult.ok
+                  ? gt("gate.diag.protoPassTitle", { ok: protoPassCount, total: protoResults.length })
+                  : gt("gate.diag.protoFailTitle", { ok: protoPassCount, total: protoResults.length })}
+                <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
+                {closeParen}
+              </>
+            }
+            text={testResult.error ?? gt("gate.diag.protoTestDone")}
+          />
+          <DataTable
+            columns={protocolColumns}
+            rows={protoResults}
+            rowKey={(r) => r.protocol}
+          />
+        </div>
+      ) : testResult.ok ? (
+        <Notice
+          tone="ok"
+          title={gt("gate.diag.singlePassTitle")}
+          text={
+            <>
+              {testSummaryParts.length > 0
+                ? `${testSummaryParts.join(" · ")} · ${gt("gate.diag.latencyPrefix")}`
+                : gt("gate.diag.latencyPrefix")}
+              <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
+            </>
+          }
+        />
+      ) : (
+        <Notice
+          tone="error"
+          title={gt("gate.diag.singleFailTitle")}
+          text={
+            <>
+              {formatProbeFailureSummary(testResult).message}
+              {" ("}
+              {testSummaryParts.length > 0
+                ? `${testSummaryParts.join(" · ")} · ${gt("gate.diag.latencyPrefix")}`
+                : gt("gate.diag.latencyPrefix")}
+              <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
+              {")"}
+            </>
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+export interface DiagnosticsUsageSectionProps {
+  className?: string;
+  selectedId?: string;
+  diagnostics: GatewayDiagnosticEntry[];
+  onOpenUsageTab?: (gatewayId?: string) => void;
+}
+
+export function DiagnosticsUsageSection({
+  className,
+  selectedId,
+  diagnostics,
+  onOpenUsageTab,
+}: DiagnosticsUsageSectionProps) {
+  const locale = useUiLocale();
+  const columns = useMemo(() => getDiagColumns(), [locale]);
+
+  const visibleDiagnostics = (
+    selectedId
+      ? diagnostics.filter((d) => d.gatewayId === selectedId || d.targetGatewayId === selectedId)
+      : []
+  )
+    .slice(-10)
+    .reverse();
+
+  return (
+    <ConfigSectionCard
+      className={className}
+      title={gt("gate.diag.sectionTitle")}
+      subtitle={gt("gate.diag.sectionSub")}
+      count={visibleDiagnostics.length}
+      badge={<SaveBoundaryPill state="locked" label={gt("gate.detail.pill.readonly")} />}
+      actions={
+        onOpenUsageTab ? (
+          <Button size="small" onClick={() => onOpenUsageTab(selectedId)}>
+            {gt("gate.diag.goUsage")}
+          </Button>
+        ) : undefined
+      }
+    >
+      <DataTable
+        columns={columns}
+        rows={visibleDiagnostics}
+        rowKey={(entry, idx) => `${entry.ts}-${entry.gatewayId}-${idx}`}
+        empty={<EmptyState inline text={gt("gate.diag.empty")} />}
+      />
+    </ConfigSectionCard>
+  );
+}

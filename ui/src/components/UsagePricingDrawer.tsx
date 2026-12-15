@@ -1,0 +1,476 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  Button,
+  DataTable,
+  EmptyState,
+  Field,
+  fmtRate,
+  LightDialog,
+  Notice,
+  PaperCombobox,
+  Select,
+  useUiBridge,
+  useUiLocale,
+  type DataTableColumn,
+  type SelectOptionItem,
+} from "@hikoo-core/ai-weaver-ui/react";
+import type {
+  GatewayCustomPriceRule,
+  GatewayDefaultPricePreset,
+  GatewayPricingResponse,
+} from "../../../src/contract.js";
+import { errorText, type GatewayListItem } from "../gateway-draft.js";
+import { gt } from "../i18n.js";
+
+export interface UsagePricingDrawerProps {
+  open: boolean;
+  gateways: readonly GatewayListItem[];
+  onClose: () => void;
+  onSaved: () => void;
+}
+
+interface DraftRule {
+  localKey: string;
+  id?: string;
+  gatewayId: string;
+  model: string;
+  inputPerM: string;
+  outputPerM: string;
+  cacheReadPerM: string;
+  cacheWritePerM: string;
+  note: string;
+}
+
+function toDraft(rule: GatewayCustomPriceRule, idx: number): DraftRule {
+  return {
+    localKey: rule.id || `rule-${idx}`,
+    id: rule.id,
+    gatewayId: rule.gatewayId ?? "",
+    model: rule.model ?? "",
+    inputPerM: String(rule.inputPerM),
+    outputPerM: String(rule.outputPerM),
+    cacheReadPerM: String(rule.cacheReadPerM),
+    cacheWritePerM: String(rule.cacheWritePerM),
+    note: rule.note ?? "",
+  };
+}
+
+function parseNonNegNumber(raw: string, label: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new Error(gt("gate.pricing.errNonNeg", { label }));
+  }
+  return num;
+}
+
+export function UsagePricingDrawer({
+  open,
+  gateways,
+  onClose,
+  onSaved,
+}: UsagePricingDrawerProps) {
+  const locale = useUiLocale();
+  const bridge = useUiBridge();
+  const idPrefix = useId();
+  const [defaults, setDefaults] = useState<GatewayDefaultPricePreset[]>([]);
+  const [rules, setRules] = useState<DraftRule[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const seqRef = useRef(0);
+  const initRulesSigRef = useRef("[]");
+  const pendingFocusKeyRef = useRef<string | null>(null);
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  useEffect(() => {
+    if (!open || !bridge) return;
+    let cancelled = false;
+    setLoaded(false);
+    setLoading(true);
+    setError(null);
+    setFeedback(null);
+    void bridge
+      .invoke<GatewayPricingResponse>("gateway.pricing.get")
+      .then((res) => {
+        if (cancelled) return;
+        const nextRules = (res.rules ?? []).map(toDraft);
+        initRulesSigRef.current = JSON.stringify(nextRules);
+        setDefaults(res.defaults ?? []);
+        setRules(nextRules);
+        setLoaded(true);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLoaded(false);
+          setError(errorText(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, open]);
+
+  useEffect(() => {
+    const key = pendingFocusKeyRef.current;
+    if (!key) return;
+    const card = cardRefs.current.get(key);
+    if (!card) return;
+    pendingFocusKeyRef.current = null;
+    card.scrollIntoView({ block: "nearest" });
+    card.querySelector<HTMLInputElement>("input")?.focus();
+  }, [rules]);
+
+  const providerOptions = useMemo<SelectOptionItem[]>(() => {
+    const providers = gateways.filter((g) => g.entryKind !== "group" && g.authMode !== "subscription");
+    const subById = new Map(
+      gateways.filter((g) => g.entryKind !== "group" && g.authMode === "subscription").map((g) => [g.id, g]),
+    );
+    const known = new Set(providers.map((p) => p.id));
+    const missing = [...new Set(rules.map((r) => r.gatewayId.trim()).filter((id) => id && !known.has(id)))].sort();
+    return [
+      { value: "", label: gt("gate.pricing.allApiProviders") },
+      ...providers.map((p) => ({
+        value: p.id,
+        label: `${p.name} (${p.id})`,
+      })),
+      ...missing.map((id) => {
+        const sub = subById.get(id);
+        return {
+          value: id,
+          label: sub
+            ? gt("gate.pricing.subExcluded", { name: sub.name })
+            : gt("gate.pricing.deletedProvider", { id }),
+        };
+      }),
+    ];
+  }, [gateways, locale, rules]);
+
+  const modelSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of defaults) set.add(d.pattern);
+    for (const gw of gateways) {
+      if (gw.defaultModel) set.add(gw.defaultModel);
+      for (const m of gw.models ?? []) {
+        set.add(m.id);
+        if (m.requestModel) set.add(m.requestModel);
+      }
+      for (const vm of gw.virtualModels ?? []) set.add(vm.id);
+    }
+    return Array.from(set).sort();
+  }, [defaults, gateways]);
+
+  const appendRule = useCallback((preset?: Partial<DraftRule>, fromPresetLabel?: string) => {
+    const nextSeq = ++seqRef.current;
+    const localKey = `new-${nextSeq}`;
+    pendingFocusKeyRef.current = localKey;
+    setRules((prev) => [
+      ...prev,
+      {
+        localKey,
+        gatewayId: preset?.gatewayId ?? "",
+        model: preset?.model ?? "",
+        inputPerM: preset?.inputPerM ?? "0",
+        outputPerM: preset?.outputPerM ?? "0",
+        cacheReadPerM: preset?.cacheReadPerM ?? "0",
+        cacheWritePerM: preset?.cacheWritePerM ?? "0",
+        note: preset?.note ?? "",
+      },
+    ]);
+    if (fromPresetLabel) {
+      setFeedback(gt("gate.pricing.copiedPreset", { label: fromPresetLabel }));
+    }
+  }, []);
+
+  const updateRule = (localKey: string, patch: Partial<DraftRule>) => {
+    setRules((prev) => prev.map((r) => (r.localKey === localKey ? { ...r, ...patch } : r)));
+  };
+
+  const removeRule = (localKey: string) => {
+    setRules((prev) => prev.filter((r) => r.localKey !== localKey));
+  };
+
+  const handleSave = async () => {
+    if (!bridge || saving || !loaded) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const seenScopes = new Set<string>();
+      const payloadRules = rules.map((r, idx) => {
+        const gatewayId = r.gatewayId.trim() || undefined;
+        const model = r.model.trim() || undefined;
+        if (!gatewayId && !model) {
+          throw new Error(gt("gate.pricing.errNeedScope", { n: idx + 1 }));
+        }
+        const scope = `${gatewayId ?? ""}\0${(model ?? "").toLowerCase()}`;
+        if (seenScopes.has(scope)) {
+          throw new Error(
+            gt("gate.pricing.errDupScope", {
+              n: idx + 1,
+              gw: gatewayId ?? gt("gate.pricing.scopeAll"),
+              model: model ?? gt("gate.pricing.scopeAllModels"),
+            }),
+          );
+        }
+        seenScopes.add(scope);
+        const note = r.note.trim() || undefined;
+        return {
+          ...(r.id ? { id: r.id } : {}),
+          ...(gatewayId ? { gatewayId } : {}),
+          ...(model ? { model } : {}),
+          inputPerM: parseNonNegNumber(r.inputPerM, gt("gate.pricing.rateIn", { n: idx + 1 })),
+          outputPerM: parseNonNegNumber(r.outputPerM, gt("gate.pricing.rateOut", { n: idx + 1 })),
+          cacheReadPerM: parseNonNegNumber(r.cacheReadPerM, gt("gate.pricing.rateCr", { n: idx + 1 })),
+          cacheWritePerM: parseNonNegNumber(r.cacheWritePerM, gt("gate.pricing.rateCw", { n: idx + 1 })),
+          ...(note ? { note } : {}),
+        };
+      });
+      await bridge.invoke("gateway.pricing.save", { rules: payloadRules });
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const defaultColumns: readonly DataTableColumn<GatewayDefaultPricePreset>[] = useMemo(
+    () => [
+      { key: "model", header: gt("gate.pricing.colFamily"), cellClassName: "mono", render: (p) => p.label },
+      { key: "in", header: gt("gate.pricing.colIn"), cellClassName: "mono", render: (p) => fmtRate(p.inputPerM) },
+      { key: "out", header: gt("gate.pricing.colOut"), cellClassName: "mono", render: (p) => fmtRate(p.outputPerM) },
+      {
+        key: "cache",
+        header: gt("gate.pricing.colCache"),
+        cellClassName: "mono",
+        render: (p) => `${fmtRate(p.cacheReadPerM)} / ${fmtRate(p.cacheWritePerM)}`,
+      },
+      {
+        key: "act",
+        header: "",
+        render: (p) => (
+          <Button
+            size="small"
+            variant="quiet"
+            disabled={!loaded}
+            onClick={() =>
+              appendRule(
+                {
+                  model: p.pattern,
+                  inputPerM: String(p.inputPerM),
+                  outputPerM: String(p.outputPerM),
+                  cacheReadPerM: String(p.cacheReadPerM),
+                  cacheWritePerM: String(p.cacheWritePerM),
+                },
+                p.label,
+              )
+            }
+          >
+            {gt("gate.pricing.copyRate")}
+          </Button>
+        ),
+      },
+    ],
+    [appendRule, loaded, locale],
+  );
+
+  const formId = `${idPrefix}-pricing-form`;
+  const hasDraft = loaded && JSON.stringify(rules) !== initRulesSigRef.current;
+
+  return (
+    <LightDialog
+      open={open}
+      onClose={onClose}
+      closeOnBackdrop={!hasDraft}
+      size="md"
+      busy={saving}
+      eyebrow={gt("gate.pricing.eyebrow")}
+      title={gt("gate.pricing.title")}
+      footer={
+        <>
+          <Button size="small" disabled={saving} onClick={onClose}>
+            {gt("gate.common.cancel")}
+          </Button>
+          <Button
+            size="small"
+            variant="primary"
+            type="submit"
+            form={formId}
+            data-action="save-pricing"
+            busy={saving}
+            disabled={loading || !loaded}
+          >
+            {gt("gate.pricing.saveBtn")}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        className="sp-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void handleSave();
+        }}
+      >
+        <Notice tone="info" text={gt("gate.pricing.info")} />
+
+        {error && <Notice tone="error" text={error} />}
+        {feedback && <Notice tone="ok" text={feedback} />}
+
+        <div className="gate-pricing-head">
+          <span className="sp-field-label">{gt("gate.pricing.rulesHead", { count: rules.length })}</span>
+          <Button size="small" data-action="add-price-rule" disabled={loading || saving || !loaded} onClick={() => appendRule()}>
+            <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+            <span>{gt("gate.pricing.addRule")}</span>
+          </Button>
+        </div>
+
+        {loading ? (
+          <p className="sp-field-hint">{gt("gate.pricing.loading")}</p>
+        ) : !loaded ? (
+          <Notice tone="warn" text={gt("gate.pricing.loadFailed")} />
+        ) : rules.length === 0 ? (
+          <EmptyState inline text={gt("gate.pricing.empty")} />
+        ) : (
+          <div className="gate-pricing-list">
+            {rules.map((rule, idx) => (
+              <div
+                className="gate-pricing-card"
+                key={rule.localKey}
+                ref={(el) => {
+                  if (el) cardRefs.current.set(rule.localKey, el);
+                  else cardRefs.current.delete(rule.localKey);
+                }}
+              >
+                <div className="gate-pricing-scope-row">
+                  <Field label={gt("gate.pricing.fieldProvider")} htmlFor={`${idPrefix}-gw-${idx}`}>
+                    <Select
+                      id={`${idPrefix}-gw-${idx}`}
+                      ariaLabel={gt("gate.pricing.ariaProvider", { n: idx + 1 })}
+                      value={rule.gatewayId}
+                      options={providerOptions}
+                      onChange={(gatewayId) => updateRule(rule.localKey, { gatewayId })}
+                    />
+                  </Field>
+                  <Field
+                    label={gt("gate.pricing.fieldModel")}
+                    hint={gt("gate.pricing.fieldModelHint")}
+                    htmlFor={`${idPrefix}-model-${idx}`}
+                  >
+                    <PaperCombobox
+                      id={`${idPrefix}-model-${idx}`}
+                      ariaLabel={gt("gate.pricing.ariaModel", { n: idx + 1 })}
+                      value={rule.model}
+                      options={modelSuggestions}
+                      mono
+                      placeholder={gt("gate.pricing.modelPh")}
+                      onChange={(model) => updateRule(rule.localKey, { model })}
+                    />
+                  </Field>
+                </div>
+
+                <div className="gate-pricing-rates-row">
+                  <Field label={gt("gate.pricing.inPerM")} htmlFor={`${idPrefix}-in-${idx}`}>
+                    <input
+                      id={`${idPrefix}-in-${idx}`}
+                      className="sp-input sp-input--mono"
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={rule.inputPerM}
+                      onChange={(e) => updateRule(rule.localKey, { inputPerM: e.target.value })}
+                    />
+                  </Field>
+                  <Field label={gt("gate.pricing.outPerM")} htmlFor={`${idPrefix}-out-${idx}`}>
+                    <input
+                      id={`${idPrefix}-out-${idx}`}
+                      className="sp-input sp-input--mono"
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={rule.outputPerM}
+                      onChange={(e) => updateRule(rule.localKey, { outputPerM: e.target.value })}
+                    />
+                  </Field>
+                  <Field label={gt("gate.pricing.crPerM")} htmlFor={`${idPrefix}-cr-${idx}`}>
+                    <input
+                      id={`${idPrefix}-cr-${idx}`}
+                      className="sp-input sp-input--mono"
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={rule.cacheReadPerM}
+                      onChange={(e) => updateRule(rule.localKey, { cacheReadPerM: e.target.value })}
+                    />
+                  </Field>
+                  <Field label={gt("gate.pricing.cwPerM")} htmlFor={`${idPrefix}-cw-${idx}`}>
+                    <input
+                      id={`${idPrefix}-cw-${idx}`}
+                      className="sp-input sp-input--mono"
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={rule.cacheWritePerM}
+                      onChange={(e) => updateRule(rule.localKey, { cacheWritePerM: e.target.value })}
+                    />
+                  </Field>
+                </div>
+
+                <div className="gate-pricing-card-foot">
+                  <input
+                    className="sp-input"
+                    aria-label={gt("gate.pricing.noteAria", { n: idx + 1 })}
+                    value={rule.note}
+                    maxLength={120}
+                    placeholder={gt("gate.pricing.notePh")}
+                    onChange={(e) => updateRule(rule.localKey, { note: e.target.value })}
+                  />
+                  <Button
+                    size="small"
+                    variant="quiet"
+                    onClick={() =>
+                      updateRule(rule.localKey, {
+                        inputPerM: "0",
+                        outputPerM: "0",
+                        cacheReadPerM: "0",
+                        cacheWritePerM: "0",
+                      })
+                    }
+                  >
+                    {gt("gate.pricing.setZero")}
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="quiet"
+                    aria-label={gt("gate.pricing.deleteRule")}
+                    title={gt("gate.pricing.deleteRule")}
+                    onClick={() => removeRule(rule.localKey)}
+                  >
+                    <svg className="icon" aria-hidden="true"><use href="#i-trash" /></svg>
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <details className="sp-tech gate-pricing-defaults">
+          <summary>{gt("gate.pricing.defaultsSummary", { count: defaults.length })}</summary>
+          <DataTable
+            columns={defaultColumns}
+            rows={defaults}
+            rowKey={(p) => p.pattern}
+          />
+        </details>
+      </form>
+    </LightDialog>
+  );
+}

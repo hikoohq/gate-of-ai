@@ -1,0 +1,93 @@
+import * as assert from "node:assert/strict";
+import { Readable } from "node:stream";
+import { test } from "node:test";
+import type { ProviderGateway } from "@hikoo-core/ai-scroll-spec";
+import { normalizeRemoteModels } from "./adapter-presets.js";
+import { createSseBridgeTransform, translateRequestBody } from "./protocol-bridge.js";
+import { selectModel, upstreamRequestBody } from "./upstream.js";
+
+const [chat, responses, anthropic] = ["openai-chat", "openai-responses", "anthropic-messages"] as const;
+const wire = (value: unknown) => JSON.parse(JSON.stringify(value));
+
+test("Chat formatting preserves the parallel tool batch, and Anthropic keeps tool images nested", () => {
+  const ids = ["first", "second"];
+  const body = { input: [
+    { role: "developer", content: [{ type: "input_text", text: "Be concise." }] },
+    { role: "assistant", content: [{ type: "output_text", text: "Checking." }] },
+    ...ids.map(call_id => ({ type: "function_call", call_id, name: "lookup", arguments: "{}" })),
+    ...ids.map(call_id => ({ type: "function_call_output", call_id, output: [
+      { type: "input_text", text: "" }, { type: "input_image", image_url: `https://example.test/${call_id}.png` }, { type: "input_file", file_id: "pdf" },
+    ] })),
+  ] };
+  const { messages } = wire(translateRequestBody(responses, chat, body));
+  assert.deepEqual(messages.map((m: { role: string }) => m.role), ["system", "assistant", "tool", "tool", "user"]);
+  assert.deepEqual([messages[0].content, messages[1].content], ["Be concise.", "Checking."]);
+  assert.match(messages[2].content, /Attached document omitted.*\n.*Tool result images are attached/);
+  assert.deepEqual(messages[4].content.map((m: { image_url: { url: string } }) => m.image_url.url), ids.map(id => `https://example.test/${id}.png`));
+  const request = wire(translateRequestBody(responses, anthropic, body));
+  const results = request.messages[1].content;
+  assert.deepEqual(results.map((part: { tool_use_id: string }) => part.tool_use_id), ids);
+  assert.deepEqual(results[0].content, [{ type: "image", source: { type: "url", url: "https://example.test/first.png" } },
+    { type: "text", text: "[Attached document omitted during cross-protocol bridging]" }]);
+  for (const block of [request.system[0], results[1]]) assert.deepEqual(block.cache_control, { type: "ephemeral" });
+});
+
+test("bridge requests enforce output limits, function schemas and subscription compatibility", () => {
+  for (const [from, to, source, target] of [[responses, chat, "max_output_tokens", "max_completion_tokens"],
+    [chat, anthropic, "max_tokens", "max_tokens"]] as const) {
+    for (const [explicit, declared, expected] of [[100, 200, 100], [undefined, 200, 200], [undefined, undefined, 8192]]) {
+      assert.equal(translateRequestBody(from, to, { [source]: explicit }, undefined, declared)[target], expected);
+    }
+  }
+  for (const [from, body] of [[anthropic, { tools: [{ type: "web_search_20250305" }] }],
+    [responses, { tools: [{ type: "web_search" }] }], [responses, { text: { format: { type: "json_schema" } } }],
+    [chat, { response_format: { type: "json_object" } }]] as const) {
+    assert.throws(() => translateRequestBody(from, from === chat ? anthropic : chat, body), { code: "INVALID_ARGUMENT" });
+  }
+  const tool = { type: "custom", name: "lookup", description: "Look up", input_schema: { type: "object" }, defer_loading: true };
+  const gateway: ProviderGateway = { kind: "gateway", id: "plan", name: "Plan", tags: [], document: {},
+    authMode: "subscription", protocol: responses, upstreamUrl: "https://example.test" };
+  for (const [from, body] of [[anthropic, { system: "Be concise.", tools: [tool], max_tokens: 200 }], [chat, { max_tokens: 200 }]] as const) {
+    const request = translateRequestBody(from, responses, { ...body, messages: [{ role: "user", content: "Hello" }],
+      temperature: 0.5, top_p: 0.8 });
+    assert.equal(request.store, false);
+    if (from === anthropic) assert.deepEqual(wire(request.tools), [{ type: "function", name: "lookup", description: "Look up", parameters: { type: "object" } }]);
+    const sent = JSON.parse(upstreamRequestBody(gateway, "", request));
+    assert.deepEqual([sent.stream, sent.store, sent.temperature, sent.top_p, sent.max_output_tokens], [true, false, undefined, undefined, undefined]);
+    assert.deepEqual(sent.input, [{ type: "message", role: "user", content: [{ type: "input_text", text: "Hello" }] }]);
+    if (from === anthropic) assert.deepEqual([sent.instructions, sent.tool_choice], ["Be concise.", "auto"]);
+    else assert.ok(typeof sent.instructions === "string" && sent.instructions.length);
+  }
+  const models = normalizeRemoteModels([{ id: "model", top_provider: { max_completion_tokens: 200 } }, { id: "bad", max_output_tokens: -1 }]);
+  assert.deepEqual(models.map(model => model.maxOutputTokens), [200, undefined]);
+  assert.equal(selectModel({ ...gateway, models }, "model").declaredMaxOutputTokens, 200);
+  const deepseek = { ...gateway, authMode: "api-key", protocol: chat, adapter: "deepseek" } as const;
+  assert.deepEqual(JSON.parse(upstreamRequestBody(deepseek, "", { max_completion_tokens: 200 })), { max_tokens: 200 });
+});
+
+async function streamFrames(to: typeof responses | typeof anthropic, frames: (string | object)[]) {
+  const source = Readable.from(frames.map(value => `data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`));
+  let output = "";
+  for await (const chunk of source.pipe(createSseBridgeTransform(chat, to))) output += chunk;
+  return [...output.matchAll(/^data: (.+)$/gm)].map(match => JSON.parse(match[1]));
+}
+
+test("SSE skips malformed frames and orders Anthropic blocks without losing interleaved tool arguments", async () => {
+  const chunk = (delta: object) => ({ choices: [{ delta }] });
+  const tool = (index: number, args: string) => ({ index, function: { name: "lookup", arguments: args } });
+  const frames = await streamFrames(anthropic, [chunk({ content: "" }), "not JSON",
+    chunk({ tool_calls: [tool(0, "[1,"), tool(1, "[2,")] }), chunk({ tool_calls: [tool(0, "3]"), tool(1, "4]")] }), "[DONE]"]);
+  const blocks = frames.filter(frame => /content_block_(start|stop)/.test(frame.type));
+  assert.deepEqual(blocks.map(frame => [frame.type, frame.index]), [
+    ["content_block_start", 0], ["content_block_stop", 0], ["content_block_start", 1], ["content_block_stop", 1],
+  ]);
+  const ids = blocks.filter(block => block.content_block).map(block => block.content_block.id);
+  assert.ok(ids.every(id => typeof id === "string" && id.length) && new Set(ids).size === 2);
+  const args = [0, 1].map(index => frames.filter(frame => frame.index === index && frame.delta)
+    .map(frame => frame.delta.partial_json).join(""));
+  assert.deepEqual(args, ["[1,3]", "[2,4]"]);
+  const [failure] = await streamFrames(responses, [{ error: { type: "upstream_error", message: "Connection lost" } }]);
+  assert.deepEqual([failure.type, failure.response.status, failure.response.error], [
+    "response.failed", "failed", { code: "upstream_error", message: "Connection lost" },
+  ]);
+});
