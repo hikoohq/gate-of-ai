@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -152,21 +153,43 @@ export class GatewayProxy {
     return server;
   }
 
-  setPort(port: number) {
+  async setPort(port: number) {
+    await this.saveWithPort(port, async () => undefined);
+    return this.status();
+  }
+
+  saveWithPort<T>(port: number, save: () => Promise<T>): Promise<T> {
     return this.ports.run(async () => {
       if (!this.server?.listening) throw unavailable("The local gateway is not listening.");
-      if (this.port === port && this.configuredPort === port) return this.status();
+      if (this.port === port && this.configuredPort === port) return save();
       const previous = this.server;
+      const previousSettings = await readJsonFile<unknown>(this.portFile);
       const next = this.port === port ? previous : await this.listen(port).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "EADDRINUSE") throw error;
         throw failedPrecondition("端口已被占用。", { code: "PORT_IN_USE" });
       });
-      try { await writeJsonAtomic(this.portFile, { listenPort: port }); }
-      catch (error) { if (next !== previous) next.close(); throw error; }
-      this.server = next;
-      this.port = this.configuredPort = port;
-      this.drain(previous);
-      return this.status();
+      try {
+        await writeJsonAtomic(this.portFile, { listenPort: port });
+        let result: T;
+        try {
+          result = await save();
+        } catch (error) {
+          try {
+            if (previousSettings === undefined) await rm(this.portFile, { force: true });
+            else await writeJsonAtomic(this.portFile, previousSettings);
+          } catch {
+            throw failedPrecondition("保存路由失败，且无法恢复原监听端口设置。");
+          }
+          throw error;
+        }
+        this.server = next;
+        this.port = this.configuredPort = port;
+        this.drain(previous);
+        return result;
+      } catch (error) {
+        if (next !== previous) next.close();
+        throw error;
+      }
     });
   }
 

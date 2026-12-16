@@ -163,23 +163,12 @@ export class SettingsStore {
       : { id, kind: "proxy", configured: false, username: null, password: null };
   }
 
-  async saveProviderProxy<T>(
-    id: string,
-    input: ProviderProxyAuthInput,
-    save: () => Promise<T>,
-  ): Promise<{ status: T; proxyAuthConfigured: boolean }> {
-    const key = proxySecretKey(id);
-    const previous = await this.readOptionalSecret(key);
+  async prepareProviderProxy(id: string, input: ProviderProxyAuthInput) {
+    const previous = await this.readOptionalSecret(proxySecretKey(id));
     const prior = parseVaultAuth(previous);
     const auth = mergeProxyAuth(input, prior);
-    const changed = !sameAuth(prior, auth);
-    if (changed) await this.setSecret(key, auth ? JSON.stringify(auth) : undefined);
-    try {
-      return { status: await save(), proxyAuthConfigured: Boolean(auth) };
-    } catch (error) {
-      if (changed) await this.setSecret(key, previous).catch(() => undefined);
-      throw error;
-    }
+    const changed = !sameAuth(prior, auth) || (input.clearProxyAuth && previous !== undefined);
+    return { proxyAuth: changed ? auth ?? null : undefined, proxyAuthConfigured: Boolean(auth) };
   }
 
   async forgetProviderProxyAuth(id: string): Promise<void> {

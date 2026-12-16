@@ -110,6 +110,12 @@ export async function setup(t: TestContext, adapter?: ExternalAdapter, extra?: E
             if (p.clearApiKey) secrets.delete(apiKeyPath(id));
             else if (p.apiKey) secrets.set(apiKeyPath(id), String(p.apiKey));
             if (typeof p.digest === "string") confirmed.set(id, p.digest);
+            for (const [prefix, value] of [["management-key:", p.managementKey], ["proxy:", p.proxyAuth]] as const) {
+              const ref = `plugins/${PLUGIN_ID}/${prefix}${id}`;
+              if (value === null) secrets.delete(ref);
+              else if (value !== undefined) secrets.set(ref, typeof value === "string" ? value : JSON.stringify(value));
+            }
+            if (p.userTags !== undefined) tags.items[`gateway:${id}`] = normalizeUserTags(p.userTags);
             return status(id) as T;
           case "gateway.readAuthorized":
             authorizedKeyReads.push(id);
@@ -156,6 +162,30 @@ export async function setup(t: TestContext, adapter?: ExternalAdapter, extra?: E
   const get = (id: string) => call<GatewayListItem>("gateways.get", { id });
   return { home, call, save, issue, get, restart, secrets, events, tags, rejectedCommits, rejectedSecrets, statusLookups, authorizedKeyReads };
 }
+
+test("a failed provider commit preserves the document, legacy tags and previous credentials", async t => {
+  const app = await setup(t);
+  const id = "provider-batch", file = join(app.home, "gateways", `${id}.json`);
+  const document = provider("https://openrouter.ai/api/v1", {
+    name: "Original", adapter: "openrouter", authMode: "api-key", proxy: { mode: "custom", url: "http://proxy.example:8080" },
+  });
+  await app.save(id, document, { apiKey, managementKey: "old-management", proxyUsername: "old-proxy", userTags: ["old"] });
+  const oldTags = ["legacy label ".repeat(4)];
+  app.tags.items[`gateway:${id}`] = oldTags;
+  const before = await readFile(file, "utf8"), secrets = new Map(app.secrets);
+  const save = () => app.save(id, { ...document, name: "Edited" },
+    { apiKey: "new-key", clearManagementKey: true, proxyUsername: "new-proxy", userTags: [" saved ", "saved"] });
+  app.rejectedCommits.add(id);
+  await assert.rejects(save(), { code: "FAILED_PRECONDITION" });
+  assert.equal(await readFile(file, "utf8"), before);
+  assert.deepEqual(app.secrets, secrets);
+  assert.deepEqual(app.tags.items[`gateway:${id}`], oldTags);
+  app.rejectedCommits.delete(id);
+  const saved = await save();
+  assert.deepEqual([saved.name, saved.userTags, saved.apiKeyConfigured, saved.managementKeyConfigured, saved.proxyAuthConfigured],
+    ["Edited", ["saved"], true, false, true]);
+  assert.deepEqual((await app.get(id)).userTags, ["saved"]);
+});
 
 test("external gateways are read-only and never use the official credential namespace", async t => {
   const app = await setup(t);

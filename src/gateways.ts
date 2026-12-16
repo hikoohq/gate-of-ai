@@ -9,7 +9,7 @@ import {
 import {
   assertWritableSpecVersion, checkId, directories, effectiveGatewayAuth, gatewayDestinationDigest, getProviderNativeProtocols, isExternalGateway, isGatewayGroup,
   isProviderGateway, normalizeUserTags,
-  projectProviderEndpoint, readCatalog, readMarketAdoptedIds, readResource, resolveProviderProtocolEndpoints, resolveResourceUserTags, userTagKey, validateGateway,
+  projectProviderEndpoint, readCatalog, readMarketAdoptedIds, readResource, resolveProviderProtocolEndpoints, resolveResourceUserTags, validateGateway,
   type Gateway, type GatewayProtocol, type ModelGroupGateway, type ProviderGateway,
 } from "@hikoo-core/ai-scroll-spec";
 import { KeyedSerialQueue, writeJsonAtomic } from "@hikoo-core/ai-tide-core";
@@ -617,17 +617,16 @@ export class Gateways {
         : apiKey !== undefined && isProviderGateway(gateway) ? gatewayDestinationDigest({ ...gateway, authMode: "api-key" }) : undefined;
       const clearManagementRequested = params.clearManagementKey === true;
       const clearOrphanedManagement = !previousGateway || !isOpenRouterManagementGateway(gateway);
-      const previousManagement = managementKey !== undefined || clearManagementRequested || clearOrphanedManagement
-        ? await this.readManagementKey(id) : undefined;
-      const clearManagement = clearManagementRequested || (clearOrphanedManagement && managementKey === undefined && previousManagement !== undefined);
-      const changeManagement = managementKey !== undefined || clearManagement;
+      const [managementStatus] = await this.core<Array<{ configured: boolean }>>("secrets.status", { keys: [this.managementAddress(id)] });
+      const previousManagementConfigured = managementStatus?.configured === true;
+      const clearManagement = clearManagementRequested || (clearOrphanedManagement && managementKey === undefined && previousManagementConfigured);
       if (apiKeyActive && !apiKey && !clearApiKey) {
         const [status] = await this.core<VaultStatus[]>("gateway.status", { gatewayIds: [id] });
         const previousApiGateway = previousGateway && usesApiKey(previousGateway) ? previousGateway : undefined;
         if (status?.apiKeyConfigured && (!previousGateway || (previousApiGateway && destinationChanged) || status.confirmedDigest !== digest)
           && !(params.confirmReuseApiKey === true && !params.create && previousGateway !== undefined)) {
           throw keyDestinationChanged(destinationChangedDetails(destinationChanged ? previousApiGateway : undefined,
-            gateway, clearManagement && previousManagement !== undefined));
+            gateway, clearManagement && previousManagementConfigured));
         }
       }
       const { [MARKET_MARKER]: source, ...document } = openDocument(gateway);
@@ -664,50 +663,43 @@ export class Gateways {
           { code: "GATEWAY_EXPORT_KEYS_IN_USE" },
         );
       }
-      const tagStore = await this.tagStore();
-      const tagRef = { kind: "gateway", id };
-      const tagKey = userTagKey("gateway", id);
-      const previousTags = Object.hasOwn(tagStore.items, tagKey) || Object.hasOwn(tagStore.categories ?? {}, tagKey)
-        ? resolveResourceUserTags(tagStore, "gateway", id) : undefined;
-      let writeTagsFirst = requestedTags !== undefined;
-      if (writeTagsFirst && previousTags) {
-        try { normalizeUserTags(previousTags); }
-        catch { writeTagsFirst = false; } // Keep imported tags intact if the commit fails.
-      }
+      const tags = requestedTags ?? this.userTags(gateway, await this.tagStore());
+      const { proxyAuth, proxyAuthConfigured } = await this.settings.prepareProviderProxy(id, { ...params, pastedAuth });
+      const managementPatch = managementKey ?? (clearManagement ? null : undefined);
+      const needsCommit = keyDigest !== undefined || clearApiKey || proxyAuth !== undefined || managementPatch !== undefined || requestedTags !== undefined;
+      let status: VaultStatus | undefined;
+      if (!needsCommit) [status] = await this.core<VaultStatus[]>("gateway.status", { gatewayIds: [id] });
       gateway.tags = [];
       await mkdir(this.dir, { recursive: true, mode: 0o700 });
-      const { status, proxyAuthConfigured } = await this.settings.saveProviderProxy(id, { ...params, pastedAuth }, async () => {
-        if (writeTagsFirst) await this.core("tags.set", { ...tagRef, tags: requestedTags });
+      await writeJsonAtomic(path.name, gateway.document);
+      if (needsCommit) {
         try {
-          if (changeManagement) await this.setManagementKey(id, managementKey);
-          await writeJsonAtomic(path.name, gateway.document);
-          if (keyDigest === undefined && !clearApiKey) {
-            const [savedStatus] = await this.core<VaultStatus[]>("gateway.status", { gatewayIds: [id] });
-            return savedStatus;
-          }
-          return await this.core<VaultStatus>("gateway.commit", {
+          status = await this.core<VaultStatus>("gateway.commit", {
             gatewayId: id,
             ...(keyDigest !== undefined ? { digest: keyDigest } : {}),
             ...(apiKey !== undefined ? { apiKey } : {}),
+            ...(managementPatch !== undefined ? { managementKey: managementPatch } : {}),
+            ...(proxyAuth !== undefined ? { proxyAuth } : {}),
+            ...(requestedTags !== undefined ? { userTags: requestedTags } : {}),
             clearApiKey,
           });
         } catch (error) {
-          if (changeManagement) await this.setManagementKey(id, previousManagement).catch(() => undefined);
-          await (previous ? writeBytesAtomic(path.name, previous) : rm(path.name, { force: true })).catch(() => undefined);
-          if (writeTagsFirst) {
-            await (previousTags !== undefined ? this.core("tags.set", { ...tagRef, tags: previousTags })
-              : this.core("tags.remove", tagRef)).catch(() => undefined);
+          try {
+            if (previous) await writeBytesAtomic(path.name, previous);
+            else await rm(path.name, { force: true });
+          } catch {
+            throw failedPrecondition("Credential save failed and the previous gateway document could not be restored.", { gatewayId: id });
           }
           throw error;
         }
-      });
-      if (requestedTags !== undefined && !writeTagsFirst) await this.core("tags.set", { ...tagRef, tags: requestedTags });
+      }
       this.advanceQuotaGeneration(id);
       this.health.reset(id);
       if (destinationChanged) await this.cache.write(id, undefined).catch(() => undefined);
       const cache = destinationChanged ? undefined : await this.cache.readAll();
-      return { ...this.listItem(gateway, requestedTags ?? previousTags ?? [], await this.checkSubscriptionStatus(gateway, status), proxyAuthConfigured,
-        cache ? this.cache.pick(cache, id) : undefined, true), ...await this.managementStatus(gateway) };
+      const managementKeyConfigured = managementPatch === undefined ? previousManagementConfigured : managementPatch !== null;
+      return { ...this.listItem(gateway, tags, await this.checkSubscriptionStatus(gateway, status), proxyAuthConfigured,
+        cache ? this.cache.pick(cache, id) : undefined, true), ...(isOpenRouterManagementGateway(gateway) && { managementKeyConfigured }) };
     });
   }
 

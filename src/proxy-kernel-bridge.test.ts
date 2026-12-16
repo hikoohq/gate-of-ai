@@ -1,9 +1,16 @@
 import * as assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { join } from "node:path";
 import { test } from "node:test";
+import { failedPrecondition, type NetworkRoutingConfig } from "@hikoo-core/ai-law-contracts";
+import { validateNetworkRoutingSave } from "@hikoo-core/ai-scroll-spec";
 import { setup, ui } from "./gateway.test.js";
 import type {
   ProxyImportCommitResult,
   ProxyImportPreviewResult,
+  GatewayRuntimeStatus,
   ProxyKernelStatus,
   StandardProxyProtocol,
 } from "./contract.js";
@@ -26,6 +33,49 @@ const SAMPLE_KERNEL: ProxyKernelStatus = {
   pid: null,
   lastError: null,
 };
+
+test("routing save switches the listener only after the Core save succeeds", async t => {
+  const reservation = createServer();
+  await once(reservation.listen(0, "127.0.0.1"), "listening");
+  const address = reservation.address();
+  assert.ok(address && typeof address === "object");
+  const listenPort = address.port;
+  const config = { specVersion: "1", nodes: [{ id: "node", name: "Proxy", protocol: "http", host: "proxy.example", port: 8080 }],
+    rules: [], defaultNodeId: "direct" };
+  const nodeAuth = { node: { password: "fixture password" } }, nodeUserTags = { node: [" saved ", "saved"] };
+  let rejectSave = true;
+  const calls: Record<string, unknown>[] = [];
+  const app = await setup(t, undefined, {
+    subscriptionAuthorized: () => false,
+    handle: (_capability, method, params) => {
+      assert.equal(method, "network.routing.save");
+      calls.push(params);
+      if (rejectSave) throw failedPrecondition("Fixture Core publication failed.");
+      const parsed = validateNetworkRoutingSave(params);
+      return { ...parsed.config, nodes: parsed.config.nodes.map(node => ({ ...node, hasAuth: parsed.nodeAuth.has(node.id) })),
+        ...(parsed.nodeUserTags && { nodeUserTags: Object.fromEntries(parsed.nodeUserTags) }) };
+    },
+  });
+  const status = () => app.call<GatewayRuntimeStatus>("gateway.status");
+  const before = await status(), file = join(app.home, "proxy-settings.json");
+  const save = () => app.call<NetworkRoutingConfig & { listenPort: number; nodeUserTags: Record<string, string[]> }>(
+    "gateway.network.routing.save", { ...config, nodeAuth, nodeUserTags, listenPort }, ui);
+  try {
+    await assert.rejects(save(), { details: { code: "PORT_IN_USE" } });
+    assert.deepEqual(calls, []);
+  } finally {
+    await new Promise<void>(resolve => reservation.close(() => resolve()));
+  }
+  await assert.rejects(save(), /Core publication failed/);
+  assert.equal((await status()).actualPort, before.actualPort);
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+  rejectSave = false;
+  const saved = await save();
+  assert.deepEqual(calls, [{ ...config, nodeAuth, nodeUserTags }, { ...config, nodeAuth, nodeUserTags }]);
+  assert.deepEqual([saved.listenPort, saved.nodeUserTags, saved.nodes[0].hasAuth], [listenPort, { node: ["saved"] }, true]);
+  assert.equal((await status()).actualPort, listenPort);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).listenPort, listenPort);
+});
 
 test("gateway.network.kernel.* and importParse/importCommit/setAuth bridge RPCs enforce access and forward payloads", async (t) => {
   const calls: Array<{ method: string; input: Record<string, unknown> }> = [];

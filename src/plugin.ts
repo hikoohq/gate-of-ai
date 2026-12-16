@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { failedPrecondition, forbidden, invalidArgument, isValidHikooId, registerErrorRefs, type HarnessConfigureGatewayResult } from "@hikoo-core/ai-law-contracts";
 import { collectProviderModels, isExternalGateway, isGatewayGroup, isProviderGateway, resolveHikooHome,
-  type GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
+  validateNetworkRoutingSave, type GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import { nonEmptyStringSchema, parseWithSchema, readJsonFile, redactSecrets, hikooIdSchema, writeJsonAtomic, z } from "@hikoo-core/ai-tide-core";
 import { definePlugin, rpcMethod } from "@hikoo-core/ai-tide-core/plugin";
 import { BUILTIN_EGRESS_PRESETS } from "./adapter-presets.js";
@@ -205,8 +205,8 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
   const quota = new QuotaTracker(gateways, adapters, health, settings, kit.events, context.cacheDir, { onPersistenceError: quotaCacheWarning });
   await quota.load();
   const withQuota = async (gateway: Awaited<ReturnType<Gateways["save"]>>) => {
-    const catalog = await quota.invalidate([gateway.id]);
-    return { ...gateway, quota: quota.getSnapshot(gateway, catalog) };
+    const catalog = await quota.invalidate([gateway.id]).catch(quotaCacheWarning);
+    return { ...gateway, quota: quota.getSnapshot(gateway, catalog ?? undefined) };
   };
   const localAdapterRefs = async () => {
     const refs = new Map<string, LocalAdapterGatewayRef[]>();
@@ -498,7 +498,13 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
       "gateway.network.routing.save": rpcMethod({
         access: "ownUi", serialize: true,
         input: z.record(z.string(), z.unknown()),
-        handler: (params) => callGatewayCore(context.host, "network.routing.save", params),
+        handler: async ({ listenPort, ...params }) => {
+          const save = () => callGatewayCore<Record<string, unknown>>(context.host, "network.routing.save", params);
+          if (listenPort === undefined) return save();
+          const port = parseWithSchema(listenPortSchema, listenPort, "listenPort");
+          validateNetworkRoutingSave(params);
+          return { ...await proxy.saveWithPort(port, save), listenPort: port };
+        },
       }),
       "gateway.network.nodes.setAuth": rpcMethod({
         access: "ownUi", serialize: true,
