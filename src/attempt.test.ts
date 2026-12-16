@@ -1,9 +1,10 @@
 import * as assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { AdapterRegistry } from "./adapters.js";
 import { computeSameRouteBackoffMs } from "./attempt.js";
-import type { GatewayRuntimeStatus } from "./contract.js";
-import { http, json, post, provider, setup } from "./gateway.test.js";
+import type { GatewayRuntimeStatus, GatewayUsageLedgerResult } from "./contract.js";
+import { apiKey, expectError, group, http, json, post, provider, setup } from "./gateway.test.js";
 import { createGateOfAiPlugin } from "./plugin.js";
 
 test("same-route backoff scales each step and keeps jitter within bounds", () => {
@@ -55,4 +56,58 @@ test("client disconnect cancels same-route backoff before another request", { ti
   assert.equal(await inFlight(), 0);
   assert.equal(hits, 1);
   assert.equal((await app.get("upstream")).health.consecutiveFailures, 0);
+});
+
+test("Anthropic 429 overload switches providers without a same-route retry", { timeout: 5000 }, async t => {
+  const hits: string[] = [];
+  const origin = await http(t, (req, res) => {
+    const route = req.url!.split("/")[1];
+    hits.push(route);
+    if (route !== "backup") return json(res, { error: { type: "overloaded_error", message: "Busy" } }, 429);
+    json(res, { type: "message", content: [{ type: "text", text: "backup" }] });
+  });
+  const app = await setup(t);
+  const protocol = "anthropic-messages";
+  const save = (id: string) => app.save(id, provider(origin + "/" + id, { protocol, authMode: "api-key", adapter: "anthropic" }), { apiKey });
+  await save("backup");
+  for (const id of ["default", "custom", "misclassified"]) {
+    if (id === "misclassified") t.mock.method(AdapterRegistry.prototype, "classifyError", async () => ({
+      kind: "upstream_error", retryable: true, message: "Busy",
+    }));
+    await save(id);
+    const failover = id === "default" ? {} : { failover: { retryableStatuses: [429, 503] } };
+    const { endpoint } = await app.issue(await app.save(id + "-group", group([id, "backup"], { protocol, ...failover })));
+    const response = await fetch(endpoint.baseUrl + "/messages", {
+      method: "POST", headers: { "x-api-key": endpoint.apiKey },
+      body: JSON.stringify({ max_tokens: 10, messages: [{ role: "user", content: "fixture" }] }),
+    });
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /backup/);
+    assert.deepEqual(hits.splice(0), [id, "backup"]);
+    const { health } = await app.get(id);
+    assert.deepEqual([health.status, health.lastErrorCode], ["cooldown", "GATEWAY_RATE_LIMITED"]);
+  }
+});
+
+test("a timeout awaiting headers after sending the body is terminal on the route", { timeout: 12_000 }, async t => {
+  const hits = new Map<string, number>();
+  const origin = await http(t, (req, res) => {
+    const route = req.url!.split("/")[1];
+    req.resume();
+    req.on("end", () => {
+      const count = (hits.get(route) ?? 0) + 1;
+      hits.set(route, count);
+      if (route === "mixed" && count === 1) json(res, { error: { message: "Try again" } }, 503);
+    });
+  });
+  const app = await setup(t);
+  const endpoints = await Promise.all(["plain", "mixed"].map(id =>
+    app.save(id, provider(origin + "/" + id, { timeoutMs: 5000 })).then(item => app.issue(item))));
+  await Promise.all(endpoints.map(async ({ endpoint }) => expectError(await post(endpoint, { model: "fixture" }), 504, "GATEWAY_UPSTREAM_TIMEOUT")));
+  assert.deepEqual(Object.fromEntries(hits), { plain: 1, mixed: 2 });
+  const { entries } = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger");
+  const mixed = entries.find(entry => entry.gatewayId === "mixed");
+  assert.ok(mixed);
+  assert.equal(mixed.httpStatus, undefined);
+  assert.equal(mixed.errorCode, "GATEWAY_UPSTREAM_TIMEOUT");
 });

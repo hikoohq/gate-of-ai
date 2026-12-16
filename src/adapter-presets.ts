@@ -526,7 +526,7 @@ const ADAPTER_SPECS: readonly BuiltinAdapterSpec[] = [
       if (lower.includes("enforced_spend_limit_reached")) {
         return { kind: "quota_exhausted", retryable: true, message: base.message || "Anthropic 账户消费上限已达。" };
       }
-      if (status === 529 || lower.includes("overloaded_error")) {
+      if (status === 529 || (status !== 429 && lower.includes("overloaded_error"))) {
         return { ...base, kind: "upstream_error", retryable: true };
       }
       return base;

@@ -14,13 +14,13 @@ import {
 } from "./transport.js";
 import {
   classifyUpstreamError, dispatchWithSubscriptionRefresh, relayModelResponse, streamFailure,
-  UPSTREAM_QUOTA_EXHAUSTED, UPSTREAM_REDIRECT, UPSTREAM_TIMEOUT, UPSTREAM_UNAVAILABLE,
+  UPSTREAM_QUOTA_EXHAUSTED, UPSTREAM_RATE_LIMITED, UPSTREAM_REDIRECT, UPSTREAM_TIMEOUT, UPSTREAM_UNAVAILABLE,
   UpstreamStreamInterruptedError, upstreamHeaders, upstreamRequestBody, upstreamUrl,
   type RefreshAccessToken,
 } from "./upstream.js";
 import type { UsageAttribution, UsageRecordInput } from "./usage.js";
 
-export const SAME_ROUTE_RETRY_DELAYS_MS = [300, 1_000, 2_500] as const;
+const SAME_ROUTE_RETRY_DELAYS_MS = [300, 1_000, 2_500] as const;
 export const SAME_ROUTE_MAX_RETRIES = SAME_ROUTE_RETRY_DELAYS_MS.length;
 export const SAME_ROUTE_RETRY_DELAY_MS = SAME_ROUTE_RETRY_DELAYS_MS[0];
 // Caller-configured failover cannot retry these client errors. Subscription 401 uses the OAuth recovery path.
@@ -252,6 +252,8 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
     : undefined;
 
   for (let sameRetry = 0; ; sameRetry++) {
+    delete usageOutcome.httpStatus;
+    delete usageOutcome.errorCode;
     try {
       const upstream = await dispatchWithSubscriptionRefresh(
         (token) => {
@@ -289,7 +291,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
 
       if (!upstream.ok) {
         const errRead = await readErrorPrefix(upstream);
-        const { classified, code } = await classifyUpstreamError(
+        let { classified, code } = await classifyUpstreamError(
           adapters,
           provider,
           upstream.status,
@@ -297,6 +299,10 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
           errRead.text,
           secrets,
         );
+        if (upstream.status === 429 && classified.kind !== "quota_exhausted" && classified.kind !== "rate_limited") {
+          classified = { ...classified, kind: "rate_limited", retryable: true };
+          code = UPSTREAM_RATE_LIMITED;
+        }
         usageOutcome.errorCode = code;
         const transientHttp = classified.kind === "upstream_error" && classified.retryable;
         const retryableHttp = retryableStatuses
@@ -447,7 +453,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
       const errCode = dispatchErr?.code ?? (timedOut ? UPSTREAM_TIMEOUT : UPSTREAM_UNAVAILABLE);
       usageOutcome.errorCode = errCode;
       const preFirstByteDrop = streamDrop !== undefined && waitForBody && !timedOut;
-      if (!isProxyAuth && (dispatchErr !== undefined || preFirstByteDrop) && canRetrySameRoute(sameRetry)) {
+      if (!isProxyAuth && (isConnect || (dispatchErr !== undefined && !timedOut) || preFirstByteDrop) && canRetrySameRoute(sameRetry)) {
         const stop = await waitSameRouteRetry(sameRetry);
         if (stop) return stop;
         continue;
