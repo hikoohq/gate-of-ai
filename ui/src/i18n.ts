@@ -25,6 +25,7 @@ export const GATE_MESSAGES = {
   "gate.common.remove": { "zh-CN": "移除", en: "Remove" },
   "gate.common.edit": { "zh-CN": "编辑", en: "Edit" },
   "gate.common.refresh": { "zh-CN": "刷新", en: "Refresh" },
+  "gate.common.retry": { "zh-CN": "重试", en: "Retry" },
   "gate.common.moreActions": { "zh-CN": "更多操作", en: "More actions" },
   "gate.common.copy": { "zh-CN": "复制", en: "Copy" },
   "gate.common.copied": { "zh-CN": "已复制", en: "Copied" },
@@ -122,8 +123,8 @@ export const GATE_MESSAGES = {
   "gate.discard.titleCreate": { "zh-CN": "放弃新建草稿？", en: "Discard New Draft?" },
   "gate.discard.titleEdit": { "zh-CN": "放弃未保存修改？", en: "Discard Unsaved Changes?" },
   "gate.discard.textProxy": {
-    "zh-CN": "继续操作会放弃出口路由规则尚未保存的修改。也可以取消并先点击「保存路由规则并热生效」。",
-    en: "Continuing will discard unsaved egress routing changes. You can also cancel and save the routing rules first.",
+    "zh-CN": "继续操作会放弃代理端口、节点与出口路由尚未保存的修改。也可以取消并先点击底部「保存」。",
+    en: "Continuing will discard unsaved proxy port, node, and egress routing changes. You can also cancel and click Save below first.",
   },
   "gate.discard.textCreate": {
     "zh-CN": "当前新建表单尚有未保存内容，离开将放弃草稿，确定继续吗？",
@@ -409,9 +410,9 @@ export const GATE_MESSAGES = {
   },
   "gate.detail.tags.title": { "zh-CN": "我的标签与市场来源", en: "My Tags & Market Provenance" },
   "gate.detail.tags.subCreate": { "zh-CN": "仅本机生效，保存新网关时一并写入本机标签侧车。", en: "Local only; saved together when creating this gateway." },
-  "gate.detail.tags.subEdit": { "zh-CN": "仅存本机侧车文件，绝不随市场发布外泄，改动即时生效。", en: "Stored in local sidecar only, never published; changes take effect immediately." },
+  "gate.detail.tags.subEdit": { "zh-CN": "仅存本机侧车文件，绝不随市场发布外泄；修改后随底部「保存」一并落盘。", en: "Stored in local sidecar only, never published; saved together when you click Save below." },
   "gate.detail.tags.hintCreate": { "zh-CN": "仅本机生效，保存新网关时一并写入本机标签侧车。", en: "Local only; written to local sidecar on creation." },
-  "gate.detail.tags.hintEdit": { "zh-CN": "我的标签改动即时生效（仅存本机侧车），不影响上方主表单保存状态。", en: "Tag changes save immediately to local sidecar without affecting main form dirty state." },
+  "gate.detail.tags.hintEdit": { "zh-CN": "仅存本机侧车文件，绝不随市场发布外泄；标签改动随底部「保存」一并落盘。", en: "Stored in local sidecar only, never published; tag changes are saved together when you click Save below." },
   "gate.detail.foot.dirtyHint": { "zh-CN": "有未保存改动，点击保存后立即热生效且无需重启。", en: "Unsaved changes. Click Save to apply live with zero restart." },
   "gate.detail.foot.savedHint": { "zh-CN": "当前配置已与磁盘同步。", en: "All changes are synced to disk." },
   "gate.detail.foot.createHint": { "zh-CN": "填完必填项后点击「保存并新建」写入配置与 Vault。", en: "Complete required fields and click \"Save & Create\" to persist config and Vault secrets." },
@@ -932,8 +933,24 @@ export const GATE_MESSAGES = {
   "gate.proxyTab.kpi.fallback": { "zh-CN": "默认兜底出口", en: "Default Fallback Egress" },
   "gate.proxyTab.card1.title": { "zh-CN": "出口节点池（Proxy Pool）", en: "Egress Node Pool" },
   "gate.proxyTab.card1.sub": {
-    "zh-CN": "统一管理 HTTP/SOCKS5（含四段式）与原生 Xray 加密协议节点（VLESS Reality / VMess / Trojan / SS），所有凭据隔离于本地 Vault，单节点改动即时热生效。",
-    en: "Manage HTTP/SOCKS5 (including host:port:user:pass) and native Xray encrypted nodes (VLESS Reality / VMess / Trojan / SS). Secrets stay in local Vault with live hot-reload.",
+    "zh-CN": "统一管理 HTTP/SOCKS5（含四段式）与原生 Xray 加密协议节点（VLESS Reality / VMess / Trojan / SS），所有凭据隔离于本地 Vault；节点增删改均为草稿，点击底部「保存」一并热生效。",
+    en: "Manage HTTP/SOCKS5 (including host:port:user:pass) and native Xray encrypted nodes (VLESS Reality / VMess / Trojan / SS). Secrets stay in local Vault; node edits stay as drafts until you click Save below.",
+  },
+  "gate.proxyTab.err.routingLoadTitle": {
+    "zh-CN": "未能读取当前网络路由配置",
+    en: "Failed to load network routing configuration",
+  },
+  "gate.proxyTab.err.routingLoadFailed": {
+    "zh-CN": "为防止覆盖现有节点与路由规则，已暂时禁用保存，请点击重试重新加载。",
+    en: "Saving is disabled to avoid overwriting existing nodes and routing rules. Click Retry to reload.",
+  },
+  "gate.proto.urlRequiredErr": {
+    "zh-CN": "请填写 {proto} 接口地址（例如 https://api.example.com/v1）。",
+    en: "Please enter the {proto} endpoint URL (e.g. https://api.example.com/v1).",
+  },
+  "gate.proto.urlInvalidErr": {
+    "zh-CN": "{proto} 接口地址格式无效，请输入以 http:// 或 https:// 开头的完整地址（例如 https://api.example.com/v1）。",
+    en: "{proto} endpoint URL is invalid. Enter a full URL starting with http:// or https:// (e.g. https://api.example.com/v1).",
   },
   "gate.proxyTab.card1.pill": { "zh-CN": "节点操作即时生效", en: "Node changes live" },
   "gate.proxyTab.addNode": { "zh-CN": "新增单节点", en: "Add Node" },

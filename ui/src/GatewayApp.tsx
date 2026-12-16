@@ -59,6 +59,8 @@ function GatewayAppInner() {
   });
   const [viewVisible, setViewVisible] = useState(true);
   const [proxyDirty, setProxyDirty] = useState(false);
+  const [pendingProxyDiscard, setPendingProxyDiscard] = useState<(() => void) | null>(null);
+  const [proxyResetSeq, setProxyResetSeq] = useState(0);
   const [usageJump, setUsageJump] = useState<{
     gatewayId?: string;
     workspaceId?: string;
@@ -83,16 +85,21 @@ function GatewayAppInner() {
   const withAnyDiscardGuard = useCallback(
     (next: () => void) => {
       if (tab === "proxy" && proxyDirtyRef.current) {
-        ctrl.requestDiscard(() => {
-          setProxyDirty(false);
-          next();
-        });
+        setPendingProxyDiscard(() => next);
         return;
       }
       ctrl.withDiscardGuard(next);
     },
     [ctrl, tab],
   );
+
+  const handleConfirmProxyDiscard = useCallback(() => {
+    const action = pendingProxyDiscard;
+    setPendingProxyDiscard(null);
+    setProxyDirty(false);
+    setProxyResetSeq((n) => n + 1);
+    action?.();
+  }, [pendingProxyDiscard]);
 
   const applyTabChange = useCallback(
     (next: GateTabId) => {
@@ -313,8 +320,12 @@ function GatewayAppInner() {
           active={tab === "proxy"}
           revealActive={viewVisible && tab === "proxy"}
           secretResetTick={ctrl.secretResetTick}
+          resetSeq={proxyResetSeq}
           proxyStatus={proxy}
           routing={ctrl.networkRouting}
+          routingLoaded={ctrl.networkRoutingLoaded}
+          routingError={ctrl.networkRoutingError}
+          onRetryRouting={() => void ctrl.refreshNetworkRouting()}
           egressPresets={ctrl.egressPresets}
           gateways={ctrl.listState.gateways}
           nodeTags={ctrl.listState.nodeTags ?? {}}
@@ -620,18 +631,23 @@ function GatewayAppInner() {
       <ConfirmDialog
         open={Boolean(ctrl.pendingDiscard)}
         title={ctrl.creating ? gt("gate.discard.titleCreate") : gt("gate.discard.titleEdit")}
-        text={
-          tab === "proxy" && proxyDirty
-            ? gt("gate.discard.textProxy")
-            : ctrl.creating
-              ? gt("gate.discard.textCreate")
-              : gt("gate.discard.textEdit")
-        }
+        text={ctrl.creating ? gt("gate.discard.textCreate") : gt("gate.discard.textEdit")}
         confirmLabel={ctrl.creating ? gt("gate.discard.confirmCreate") : gt("gate.discard.confirmEdit")}
         cancelLabel={gt("gate.discard.cancel")}
         danger
         onCancel={() => ctrl.setPendingDiscard(null)}
         onConfirm={ctrl.confirmDiscard}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingProxyDiscard)}
+        title={gt("gate.discard.titleEdit")}
+        text={gt("gate.discard.textProxy")}
+        confirmLabel={gt("gate.discard.confirmEdit")}
+        cancelLabel={gt("gate.discard.cancel")}
+        danger
+        onCancel={() => setPendingProxyDiscard(null)}
+        onConfirm={handleConfirmProxyDiscard}
       />
 
       <KeyReuseConfirmDialog

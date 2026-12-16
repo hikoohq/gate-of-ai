@@ -44,6 +44,7 @@ import {
   readGatewayMarketCategories,
   resolveGroupModelNativeProtocols,
   summarizeGroupRoutes,
+  validateProviderEndpointsForSave,
   type GatewayDraft,
   type GatewayListItem,
   type GatewaySection,
@@ -153,6 +154,11 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const idFieldId = `${subtabPrefix}-resource-id`;
   const [subTab, setSubTab] = useState<ProviderSubTab>("conn");
   const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [endpointUrlError, setEndpointUrlError] = useState<{
+    protocol: GatewayProtocol;
+    message: string;
+    seq: number;
+  } | null>(null);
 
   const existingGatewayIds = useMemo(
     () => new Set(allGateways.map((g) => g.id)),
@@ -162,7 +168,31 @@ export function GatewayDetail(props: GatewayDetailProps) {
   useEffect(() => {
     setSubTab("conn");
     setSubmitAttempted(false);
+    setEndpointUrlError(null);
   }, [selected?.id, creating, editorKey]);
+
+  useEffect(() => {
+    if (!endpointUrlError) return;
+    if (!validateProviderEndpointsForSave(draft)) {
+      setEndpointUrlError(null);
+    }
+  }, [draft, endpointUrlError]);
+
+  const validateEndpointsOrFocus = (): boolean => {
+    const urlErr = validateProviderEndpointsForSave(draft);
+    if (!urlErr) {
+      setEndpointUrlError(null);
+      return true;
+    }
+    setEndpointUrlError((prev) => ({
+      protocol: urlErr.protocol,
+      message: urlErr.message,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    if (!creating) setSubTab("conn");
+    toast.push({ tone: "error", text: urlErr.message });
+    return false;
+  };
 
   const handleCreateSave = () => {
     if (groupExternalBlocked || saving) return;
@@ -173,7 +203,19 @@ export function GatewayDetail(props: GatewayDetailProps) {
       focusFormField(idFieldId);
       return;
     }
+    if (!validateEndpointsOrFocus()) return;
     onSave();
+  };
+
+  const handleEditSave = () => {
+    if (groupExternalBlocked || saving) return;
+    if (!validateEndpointsOrFocus()) return;
+    onSave();
+  };
+
+  const handleReset = () => {
+    setEndpointUrlError(null);
+    onReset?.();
   };
 
   useEffect(() => {
@@ -772,6 +814,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
               testingAll={testing}
               apiKeyEditSeq={apiKeyEditSeq}
               proxyCredEditSeq={proxyCredEditSeq}
+              urlError={endpointUrlError}
+              onClearUrlError={() => setEndpointUrlError(null)}
               onDraftChange={onDraftChange}
               onTestProtocol={(proto) => onTest(proto)}
               collectRemoteDraft={collectRemoteDraft}
@@ -792,7 +836,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
               onOpenGlobalProxy={onOpenGlobalProxy}
             />
             <GatewayHeadersModelsForm
-              creating={creating}
               dirty={dirty}
               draft={draft}
               onDraftChange={onDraftChange}
@@ -864,6 +907,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 testingAll={testing}
                 apiKeyEditSeq={apiKeyEditSeq}
                 proxyCredEditSeq={proxyCredEditSeq}
+                urlError={endpointUrlError}
+                onClearUrlError={() => setEndpointUrlError(null)}
                 onDraftChange={onDraftChange}
                 onTestProtocol={(proto) => onTest(proto)}
                 collectRemoteDraft={collectRemoteDraft}
@@ -893,9 +938,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 onOpenGlobalProxy={onOpenGlobalProxy}
               />
               <GatewayHeadersModelsForm
-                creating={false}
                 dirty={sectionDirty.headers}
-                headersDirty={sectionDirty.headers}
                 draft={draft}
                 onDraftChange={onDraftChange}
               />
@@ -929,13 +972,13 @@ export function GatewayDetail(props: GatewayDetailProps) {
         saving={saving}
         canSave={!groupExternalBlocked}
         dirtySections={dirtySections}
-        errorText={groupExternalBlocked ? groupExternalBlockedMessage : undefined}
+        errorText={groupExternalBlocked ? groupExternalBlockedMessage : endpointUrlError?.message}
         changeToken={draftChangeToken}
         saveLabel={creating ? gt("gate.common.saveAndCreate") : undefined}
         cancelLabel={creating ? gt("gate.common.cancel") : undefined}
         onCancel={creating ? onCancelCreate : undefined}
-        onReset={!creating ? onReset : undefined}
-        onSave={creating ? handleCreateSave : onSave}
+        onReset={!creating ? handleReset : undefined}
+        onSave={creating ? handleCreateSave : handleEditSave}
       />
 
       <TestResultDialog testResult={testResult} onClose={onDismissTestResult} />

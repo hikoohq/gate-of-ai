@@ -114,6 +114,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const [localAdapterIssues, setLocalAdapterIssues] = useState<LocalAdapterIssue[]>([]);
   const [egressPresets, setEgressPresets] = useState<EgressPreset[]>(() => buildFallbackEgressPresets());
   const [networkRouting, setNetworkRouting] = useState<NetworkRoutingConfig>(EMPTY_NETWORK_ROUTING);
+  const [networkRoutingLoaded, setNetworkRoutingLoaded] = useState(false);
+  const [networkRoutingError, setNetworkRoutingError] = useState<string | null>(null);
   const [subscriptionTargets, setSubscriptionTargets] = useState<SubscriptionTargetInfo[]>([]);
   const [selected, setSelected] = useState<GatewayListItem | undefined>();
   const [creating, setCreating] = useState(false);
@@ -457,6 +459,20 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     }
   }, [bridge]);
 
+  const refreshNetworkRouting = useCallback(async () => {
+    if (!bridge) return;
+    try {
+      const routingRes = await bridge.invoke<NetworkRoutingConfig>("gateway.network.routing.get");
+      if (!mountedRef.current) return;
+      setNetworkRouting(routingRes);
+      setNetworkRoutingLoaded(true);
+      setNetworkRoutingError(null);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setNetworkRoutingError(errorText(err));
+    }
+  }, [bridge]);
+
   const refresh = useCallback(async (keepSelection = true, expectedGatewayIds?: readonly string[]) => {
     if (!bridge) {
       if (expectedGatewayIds) throw new Error(gt("gate.host.unavailableText"));
@@ -476,7 +492,9 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
           egressPresets?: EgressPreset[];
           localIssues?: LocalAdapterIssue[];
         }>("gateways.adapters").catch(() => null),
-        bridge.invoke<NetworkRoutingConfig>("gateway.network.routing.get").catch(() => null),
+        bridge
+          .invoke<NetworkRoutingConfig>("gateway.network.routing.get")
+          .then((value) => ({ ok: true as const, value }), (err: unknown) => ({ ok: false as const, err })),
         bridge.invoke<GatewayMergePreviewResponse>("gateways.merge.preview", {}).catch(() => null),
       ]);
       markObservedIds(listRes.gateways.map((g) => g.id));
@@ -492,8 +510,12 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         }
         setLocalAdapterIssues(Array.isArray(adaptersRes.localIssues) ? adaptersRes.localIssues : []);
       }
-      if (routingRes) {
-        setNetworkRouting(routingRes);
+      if (routingRes.ok) {
+        setNetworkRouting(routingRes.value);
+        setNetworkRoutingLoaded(true);
+        setNetworkRoutingError(null);
+      } else {
+        setNetworkRoutingError(errorText(routingRes.err));
       }
       setLastSync(new Date());
       setUsageRefreshSeq((n) => n + 1);
@@ -543,6 +565,10 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     const kind = payload && typeof payload === "object" ? payload.kind : undefined;
     if (kind === undefined || kind === "gateway" || kind === "network-routing") {
       setSecretResetTick((n) => n + 1);
+    }
+    if (kind === "network-routing" && (dirtyRef.current || deleteTargetRef.current)) {
+      void refreshNetworkRouting();
+      return;
     }
     if (!dirtyRef.current && !deleteTargetRef.current) void refresh(true);
   });
@@ -1307,6 +1333,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const handleNetworkRoutingSaved = useCallback(
     (next: NetworkRoutingConfig, nextNodeTags?: Record<string, string[]>) => {
       setNetworkRouting(next);
+      setNetworkRoutingLoaded(true);
+      setNetworkRoutingError(null);
       if (nextNodeTags !== undefined) {
         setListState((prev) => ({ ...prev, nodeTags: nextNodeTags }));
       }
@@ -1364,7 +1392,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
 
   return {
     listState, adapters, localAdapterCount, localAdapterIssues, setLocalAdapterIssues,
-    egressPresets, networkRouting, subscriptionTargets, selected, creating, createExiting, draft, dirty,
+    egressPresets, networkRouting, networkRoutingLoaded, networkRoutingError, refreshNetworkRouting, subscriptionTargets, selected, creating, createExiting, draft, dirty,
     sectionDirty, draftChangeToken,
     desktopMode, setDesktopMode, mobileView, setMobileView,
     usageRefreshSeq, setUsageRefreshSeq, secretResetTick, bumpSecretResetTick,

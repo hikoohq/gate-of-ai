@@ -24,6 +24,8 @@ import { gt } from "../i18n.js";
 import {
   PROXY_NODE_DIRECT,
   PROXY_NODE_SYSTEM,
+  buildEditedStandardProxyNode,
+  buildNetworkRoutingSaveConfig,
   formatProxyHostPort,
   formatProxyNodeAddress,
   formatProxyNodeSelectLabel,
@@ -32,10 +34,13 @@ import {
   getErrorDetailCode,
   isEncryptedProxyProtocol,
   localizeEgressPresetLabel,
+  normalizeSavedNetworkRouting,
   proxyNodeLabel,
+  resolveNextPendingNodeAuth,
   splitProxyUrlCredentials,
   type EgressPreset,
   type NetworkRoutingConfig,
+  type PendingNodeAuthEntry,
   type ProxyImportCommitResult,
   type ProxyKernelStatus,
   type ProxyNode,
@@ -54,8 +59,15 @@ export interface ProxyTabViewProps {
   active: boolean;
   revealActive: boolean;
   secretResetTick: number;
+  /** Incrementing this discards all local proxy drafts (nodes, rules, auth, tags, port). */
+  resetSeq?: number;
   proxyStatus: GatewayRuntimeStatus;
   routing: NetworkRoutingConfig;
+  /** Whether initial `gateway.network.routing.get` has succeeded; blocks saving until loaded. */
+  routingLoaded?: boolean;
+  /** Latest error message if `gateway.network.routing.get` failed. */
+  routingError?: string | null;
+  onRetryRouting?: () => void;
   egressPresets: readonly EgressPreset[];
   gateways: GatewayListItem[];
   nodeTags: Record<string, string[]>;
@@ -64,8 +76,6 @@ export interface ProxyTabViewProps {
   onJumpProvider: (gw: GatewayListItem) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
-
-type PendingNodeAuthEntry = { username?: string; password?: string; uuid?: string } | null;
 
 interface NodeEditorDraft {
   editingId: string | null;
@@ -174,8 +184,12 @@ export function ProxyTabView({
   active,
   revealActive,
   secretResetTick,
+  resetSeq = 0,
   proxyStatus,
   routing,
+  routingLoaded = true,
+  routingError = null,
+  onRetryRouting,
   egressPresets,
   gateways,
   nodeTags,
@@ -198,6 +212,7 @@ export function ProxyTabView({
   const draftNodeTagsRef = useRef<Record<string, string[]>>(draftNodeTags);
   draftNodeTagsRef.current = draftNodeTags;
   const [saving, setSaving] = useState(false);
+  const mutationsLocked = saving || !routingLoaded;
   const [probes, setProbes] = useState<
     Record<string, { busy: boolean; result?: ProxyNodeProbeResult; missingKernel?: boolean }>
   >({});
@@ -419,6 +434,7 @@ export function ProxyTabView({
   );
 
   const handleResetAll = useCallback(() => {
+    if (saving) return;
     draftRef.current = routing;
     setDraft(routing);
     pendingNodeAuthRef.current = {};
@@ -429,10 +445,32 @@ export function ProxyTabView({
     setPortInput(String(configuredPort));
     setPortFieldError(null);
     setChangeToken((n) => n + 1);
-  }, [configuredPort, nodeTags, routing]);
+  }, [configuredPort, nodeTags, routing, saving]);
+
+  const prevResetSeqRef = useRef(resetSeq);
+  useEffect(() => {
+    if (resetSeq === prevResetSeqRef.current) return;
+    prevResetSeqRef.current = resetSeq;
+    draftRef.current = routing;
+    setDraft(routing);
+    pendingNodeAuthRef.current = {};
+    setPendingNodeAuth({});
+    draftNodeTagsRef.current = nodeTags;
+    setDraftNodeTags(nodeTags);
+    portInputRef.current = String(configuredPort);
+    setPortInput(String(configuredPort));
+    setPortFieldError(null);
+    setNodeEditor(null);
+    setNodeUrlError(null);
+    setNodeDiscardOpen(false);
+    nodeEditorBaselineRef.current = null;
+    setCustomRuleOpen(false);
+    setCustomRuleDomainsError(null);
+    setChangeToken((n) => n + 1);
+  }, [configuredPort, nodeTags, resetSeq, routing]);
 
   const handleSaveAll = useCallback(async () => {
-    if (saving || !dirty) return;
+    if (saving || !dirty || !routingLoaded) return;
     let parsedPort: number | undefined;
     if (portDirty) {
       const raw = portInputRef.current.trim();
@@ -451,17 +489,7 @@ export function ProxyTabView({
     const submittedAuth = pendingNodeAuthRef.current;
     const submittedTags = draftNodeTagsRef.current;
     const candidateNodeIds = new Set(submittedDraft.nodes.map((n) => n.id));
-    const validNodeIds = new Set<string>([PROXY_NODE_DIRECT, PROXY_NODE_SYSTEM, ...candidateNodeIds]);
-
-    const config: NetworkRoutingConfig = {
-      specVersion: "1",
-      nodes: submittedDraft.nodes,
-      rules: submittedDraft.rules.map((r) => (validNodeIds.has(r.nodeId) ? r : { ...r, nodeId: PROXY_NODE_SYSTEM })),
-      defaultNodeId: validNodeIds.has(submittedDraft.defaultNodeId)
-        ? submittedDraft.defaultNodeId
-        : PROXY_NODE_SYSTEM,
-      harnessLockdown: Boolean(submittedDraft.harnessLockdown),
-    };
+    const config = buildNetworkRoutingSaveConfig(submittedDraft, routing);
 
     const filteredNodeAuth: Record<string, PendingNodeAuthEntry> = {};
     for (const [id, entry] of Object.entries(submittedAuth)) {
@@ -507,13 +535,7 @@ export function ProxyTabView({
         ...(Object.keys(changedNodeUserTags).length > 0 ? { nodeUserTags: changedNodeUserTags } : {}),
         ...(parsedPort !== undefined ? { listenPort: parsedPort } : {}),
       });
-      const savedConfig: NetworkRoutingConfig = {
-        specVersion: savedRaw.specVersion ?? "1",
-        nodes: savedRaw.nodes,
-        rules: savedRaw.rules,
-        defaultNodeId: savedRaw.defaultNodeId,
-        harnessLockdown: Boolean(savedRaw.harnessLockdown),
-      };
+      const savedConfig = normalizeSavedNetworkRouting(savedRaw);
       const savedIds = new Set(savedConfig.nodes.map((n) => n.id));
       const nextTagsMap: Record<string, string[]> = {};
       for (const [id, tags] of Object.entries(nodeTags)) {
@@ -561,7 +583,7 @@ export function ProxyTabView({
     } finally {
       setSaving(false);
     }
-  }, [bridge, dirty, nodeTags, onProxyStatusChange, onRoutingSaved, portDirty, saving, toast]);
+  }, [bridge, dirty, nodeTags, onProxyStatusChange, onRoutingSaved, portDirty, routing, routingLoaded, saving, toast]);
 
   const probeOneNode = useCallback(async (
     nodeId: string,
@@ -660,6 +682,7 @@ export function ProxyTabView({
   }, [bridge]);
 
   const openAddNode = (opener?: HTMLElement | null) => {
+    if (mutationsLocked) return;
     nodeEditorOpenerRef.current =
       opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     restoreOpenerFocusRef.current = false;
@@ -671,6 +694,7 @@ export function ProxyTabView({
   };
 
   const openEditNode = (node: ProxyNode, opener?: HTMLElement | null) => {
+    if (mutationsLocked) return;
     nodeEditorOpenerRef.current =
       opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     restoreOpenerFocusRef.current = false;
@@ -744,8 +768,40 @@ export function ProxyTabView({
     closeNodeEditorNow();
   };
 
+  const applyNodeDraft = (input: {
+    nodeId: string;
+    nextNode: ProxyNode;
+    clearProxyAuth: boolean;
+    newAuth?: { username?: string; password?: string; uuid?: string } | null;
+    userTags: readonly string[];
+  }) => {
+    const isEditingExisting = draftRef.current.nodes.some((n) => n.id === input.nodeId);
+    const nextNodes = isEditingExisting
+      ? draftRef.current.nodes.map((n) => (n.id === input.nodeId ? input.nextNode : n))
+      : [...draftRef.current.nodes, input.nextNode];
+    const nextDraft: NetworkRoutingConfig = { ...draftRef.current, nodes: nextNodes };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+    setPendingNodeAuth((prev) => {
+      const next = resolveNextPendingNodeAuth(prev, {
+        nodeId: input.nodeId,
+        clearProxyAuth: input.clearProxyAuth,
+        newAuth: input.newAuth,
+      });
+      pendingNodeAuthRef.current = next;
+      return next;
+    });
+    setDraftNodeTags((prev) => {
+      const next = { ...prev, [input.nodeId]: normalizeTagList(input.userTags) };
+      draftNodeTagsRef.current = next;
+      return next;
+    });
+    setChangeToken((n) => n + 1);
+    closeNodeEditorNow(true);
+  };
+
   const handleConfirmNodeEditor = async () => {
-    if (!nodeEditor || saving) return;
+    if (!nodeEditor || mutationsLocked) return;
 
     if (nodeEditor.editingId && isEncryptedProxyProtocol(nodeEditor.protocol)) {
       const nodeId = nodeEditor.editingId;
@@ -763,34 +819,13 @@ export function ProxyTabView({
         name,
         hasAuth: nodeEditor.clearProxyAuth ? false : Boolean(newSecret) || serverHasAuth,
       };
-      const nextDraft: NetworkRoutingConfig = {
-        ...draftRef.current,
-        nodes: draftRef.current.nodes.map((n) => (n.id === nodeId ? nextNode : n)),
-      };
-      draftRef.current = nextDraft;
-      setDraft(nextDraft);
-      setPendingNodeAuth((prev) => {
-        const next = { ...prev };
-        if (nodeEditor.clearProxyAuth) {
-          next[nodeId] = null;
-        } else if (newSecret) {
-          next[nodeId] = usesUuid ? { uuid: newSecret } : { password: newSecret };
-        } else if (next[nodeId] === null) {
-          delete next[nodeId];
-        }
-        pendingNodeAuthRef.current = next;
-        return next;
+      applyNodeDraft({
+        nodeId,
+        nextNode,
+        clearProxyAuth: nodeEditor.clearProxyAuth,
+        newAuth: newSecret ? (usesUuid ? { uuid: newSecret } : { password: newSecret }) : null,
+        userTags: nodeEditor.userTags,
       });
-      setDraftNodeTags((prev) => {
-        const next = { ...prev };
-        const clean = normalizeTagList(nodeEditor.userTags);
-        if (clean.length > 0) next[nodeId] = clean;
-        else delete next[nodeId];
-        draftNodeTagsRef.current = next;
-        return next;
-      });
-      setChangeToken((n) => n + 1);
-      closeNodeEditorNow(true);
       return;
     }
 
@@ -844,49 +879,30 @@ export function ProxyTabView({
       }
     }
 
+    const existingDraftNode = nodeEditor.editingId
+      ? draftRef.current.nodes.find((n) => n.id === nodeId)
+      : undefined;
     const serverHasAuth = Boolean(routing.nodes.find((n) => n.id === nodeId)?.hasAuth);
-    const nextNode: ProxyNode = {
+    const nextNode = buildEditedStandardProxyNode({
+      existing: existingDraftNode,
       id: nodeId,
       name,
       protocol,
       host,
       port,
       hasAuth: nodeEditor.clearProxyAuth ? false : hasNewAuth || serverHasAuth,
-      enabled: true,
-    };
-    const isEditingExisting = Boolean(nodeEditor.editingId && draftRef.current.nodes.some((n) => n.id === nodeId));
-    const nextNodes = isEditingExisting
-      ? draftRef.current.nodes.map((n) => (n.id === nodeId ? nextNode : n))
-      : [...draftRef.current.nodes, nextNode];
-    const nextDraft: NetworkRoutingConfig = { ...draftRef.current, nodes: nextNodes };
-    draftRef.current = nextDraft;
-    setDraft(nextDraft);
-
-    setPendingNodeAuth((prev) => {
-      const next = { ...prev };
-      if (nodeEditor.clearProxyAuth) {
-        next[nodeId] = null;
-      } else if (hasNewAuth) {
-        next[nodeId] = { username: finalUsername, password: finalPassword };
-      } else if (next[nodeId] === null) {
-        delete next[nodeId];
-      }
-      pendingNodeAuthRef.current = next;
-      return next;
     });
-    setDraftNodeTags((prev) => {
-      const next = { ...prev };
-      const clean = normalizeTagList(nodeEditor.userTags);
-      if (clean.length > 0) next[nodeId] = clean;
-      else delete next[nodeId];
-      draftNodeTagsRef.current = next;
-      return next;
+    applyNodeDraft({
+      nodeId,
+      nextNode,
+      clearProxyAuth: nodeEditor.clearProxyAuth,
+      newAuth: hasNewAuth ? { username: finalUsername, password: finalPassword } : null,
+      userTags: nodeEditor.userTags,
     });
-    setChangeToken((n) => n + 1);
-    closeNodeEditorNow(true);
   };
 
   const handleDeleteNode = (node: ProxyNode) => {
+    if (mutationsLocked) return;
     const pinnedProviders = gateways.filter(
       (g) => g.entryKind !== "group" && g.entryKind !== "external" && g.proxy?.mode === "node" && g.proxy.nodeId === node.id,
     );
@@ -947,6 +963,7 @@ export function ProxyTabView({
   }, [onRoutingSaved, refreshKernelStatus, toast]);
 
   const updateDraftRouting = (updater: (prev: NetworkRoutingConfig) => NetworkRoutingConfig) => {
+    if (mutationsLocked) return;
     const next = updater(draftRef.current);
     draftRef.current = next;
     setDraft(next);
@@ -1058,6 +1075,20 @@ export function ProxyTabView({
   return (
     <div className="paper-scroll-body gate-page-scroll gate-page-scroll--savebar">
       <div className="gate-page-inner">
+        {!routingLoaded && routingError && (
+          <Notice
+            tone="error"
+            title={gt("gate.proxyTab.err.routingLoadTitle")}
+            text={routingError}
+            actions={
+              onRetryRouting ? (
+                <Button size="small" data-action="retry-routing-load" onClick={onRetryRouting}>
+                  {gt("gate.common.retry")}
+                </Button>
+              ) : undefined
+            }
+          />
+        )}
         <ConfigSectionCard
           title={gt("gate.port.title")}
           subtitle={gt("gate.port.sub")}
@@ -1091,7 +1122,7 @@ export function ProxyTabView({
                   max={65535}
                   className="sp-input sp-mono gate-port-input"
                   value={portInput}
-                  disabled={saving}
+                  disabled={mutationsLocked}
                   aria-invalid={portFieldError ? "true" : undefined}
                   onChange={(e) => {
                     portInputRef.current = e.target.value;
@@ -1145,11 +1176,11 @@ export function ProxyTabView({
           />
 
           <div className="gate-section-toolbar">
-            <Button size="small" variant="primary" data-action="add-proxy-node" onClick={(e) => openAddNode(e.currentTarget)}>
+            <Button size="small" variant="primary" data-action="add-proxy-node" disabled={mutationsLocked} onClick={(e) => openAddNode(e.currentTarget)}>
               <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
               <span>{gt("gate.proxyTab.addNode")}</span>
             </Button>
-            <Button size="small" data-action="import-proxy-nodes" onClick={() => setImportOpen(true)}>
+            <Button size="small" data-action="import-proxy-nodes" disabled={mutationsLocked} onClick={() => setImportOpen(true)}>
               {gt("gate.proxyTab.importBtn")}
             </Button>
             <Button
@@ -1246,10 +1277,10 @@ export function ProxyTabView({
                     >
                       {gt("gate.proxyTab.probeBtn")}
                     </Button>
-                    <Button size="small" variant="quiet" onClick={(e) => openEditNode(node, e.currentTarget)}>
+                    <Button size="small" variant="quiet" disabled={mutationsLocked} onClick={(e) => openEditNode(node, e.currentTarget)}>
                       {gt("gate.common.edit")}
                     </Button>
-                    <Button size="small" variant="danger" onClick={() => handleDeleteNode(node)}>
+                    <Button size="small" variant="danger" disabled={mutationsLocked} onClick={() => handleDeleteNode(node)}>
                       {gt("gate.common.delete")}
                     </Button>
                   </div>
@@ -1279,14 +1310,15 @@ export function ProxyTabView({
                       }),
                     }))}
                     value={presetToAdd || availablePresets[0].categoryId}
+                    disabled={mutationsLocked}
                     onChange={setPresetToAdd}
                   />
-                  <Button size="small" onClick={handleAddPresetRule}>
+                  <Button size="small" disabled={mutationsLocked} onClick={handleAddPresetRule}>
                     {gt("gate.proxyTab.addPresetBtn")}
                   </Button>
                 </div>
               )}
-              <Button size="small" variant="quiet" onClick={() => setCustomRuleOpen((v) => !v)}>
+              <Button size="small" variant="quiet" disabled={mutationsLocked} onClick={() => setCustomRuleOpen((v) => !v)}>
                 {gt("gate.proxyTab.addCustomBtn")}
               </Button>
             </div>
@@ -1336,7 +1368,7 @@ export function ProxyTabView({
                     />
                   </Field>
                   <div className="sp-form-actions" style={{ justifyContent: "flex-start" }}>
-                    <Button size="small" variant="primary" onClick={handleAddCustomRule}>
+                    <Button size="small" variant="primary" disabled={mutationsLocked} onClick={handleAddCustomRule}>
                       {gt("gate.proxyTab.addRuleBtn")}
                     </Button>
                     <Button
@@ -1365,14 +1397,16 @@ export function ProxyTabView({
                       key={rule.id}
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={() => {
-                        if (dragRuleIdx !== null) reorderRuleTo(dragRuleIdx, idx);
+                        if (!mutationsLocked && dragRuleIdx !== null) reorderRuleTo(dragRuleIdx, idx);
                         setDragRuleIdx(null);
                       }}
                     >
                       <div
                         className="gate-rule-head"
-                        draggable
-                        onDragStart={() => setDragRuleIdx(idx)}
+                        draggable={!mutationsLocked}
+                        onDragStart={() => {
+                          if (!mutationsLocked) setDragRuleIdx(idx);
+                        }}
                         onDragEnd={() => setDragRuleIdx(null)}
                       >
                         <span className="gate-route-order" title={gt("gate.proxyTab.dragTip")}>{`#${idx + 1}`}</span>
@@ -1393,6 +1427,7 @@ export function ProxyTabView({
                             })}
                             options={nodeOptions}
                             value={rule.nodeId}
+                            disabled={mutationsLocked}
                             onChange={(nodeId) =>
                               updateDraftRouting((prev) => ({
                                 ...prev,
@@ -1402,10 +1437,11 @@ export function ProxyTabView({
                           />
                         </div>
                         <div className="gate-route-btns">
-                          <Button size="small" disabled={idx === 0} title={gt("gate.proxyTab.moveRuleUp")} onClick={() => moveRule(idx, -1)}>↑</Button>
-                          <Button size="small" disabled={idx === draft.rules.length - 1} title={gt("gate.common.moveDown")} onClick={() => moveRule(idx, 1)}>↓</Button>
+                          <Button size="small" disabled={mutationsLocked || idx === 0} title={gt("gate.proxyTab.moveRuleUp")} onClick={() => moveRule(idx, -1)}>↑</Button>
+                          <Button size="small" disabled={mutationsLocked || idx === draft.rules.length - 1} title={gt("gate.common.moveDown")} onClick={() => moveRule(idx, 1)}>↓</Button>
                           <Button
                             size="small"
+                            disabled={mutationsLocked}
                             title={gt("gate.proxyTab.removeRule")}
                             aria-label={gt("gate.proxyTab.removeRule")}
                             onClick={() =>
@@ -1441,6 +1477,7 @@ export function ProxyTabView({
                       ariaLabel={gt("gate.proxyTab.kpi.fallback")}
                       options={nodeOptions}
                       value={draft.defaultNodeId || PROXY_NODE_SYSTEM}
+                      disabled={mutationsLocked}
                       onChange={(defaultNodeId) => updateDraftRouting((prev) => ({ ...prev, defaultNodeId }))}
                     />
                   </div>
@@ -1453,6 +1490,7 @@ export function ProxyTabView({
                 <input
                   type="checkbox"
                   checked={Boolean(draft.harnessLockdown)}
+                  disabled={mutationsLocked}
                   onChange={(e) => updateDraftRouting((prev) => ({ ...prev, harnessLockdown: e.target.checked }))}
                 />
                 <span>
@@ -1507,8 +1545,13 @@ export function ProxyTabView({
         mode="edit"
         dirty={dirty}
         saving={saving}
+        canSave={routingLoaded}
         dirtySections={dirtySections}
-        errorText={portFieldError || undefined}
+        errorText={
+          !routingLoaded && routingError
+            ? (routingError || gt("gate.proxyTab.err.routingLoadFailed"))
+            : (portFieldError || undefined)
+        }
         changeToken={changeToken}
         onSave={() => void handleSaveAll()}
         onReset={handleResetAll}
@@ -1537,6 +1580,7 @@ export function ProxyTabView({
                 variant="primary"
                 data-action="save-proxy-node"
                 busy={saving}
+                disabled={mutationsLocked}
                 onClick={() => void handleConfirmNodeEditor()}
               >
                 {nodeEditor.editingId ? gt("gate.proxyTab.saveNodeEdit") : gt("gate.proxyTab.saveNodeAdd")}

@@ -8,6 +8,7 @@ import {
   Notice,
   PaperCombobox,
   StatusBadge,
+  focusFormField,
   useUiLocale,
   type CascadingModelOption,
   type PaperComboboxOption,
@@ -110,6 +111,8 @@ export interface ProtocolEndpointsCardProps {
   testingAll: boolean;
   apiKeyEditSeq: number;
   proxyCredEditSeq: number;
+  urlError?: { protocol: GatewayProtocol; message: string; seq: number } | null;
+  onClearUrlError?: () => void;
   onDraftChange: DraftUpdater;
   onTestProtocol: (protocol: GatewayProtocol) => void;
   collectRemoteDraft: () => DraftGatewayPayload;
@@ -129,6 +132,8 @@ export function ProtocolEndpointsCard({
   testingAll,
   apiKeyEditSeq,
   proxyCredEditSeq,
+  urlError,
+  onClearUrlError,
   onDraftChange,
   onTestProtocol,
   collectRemoteDraft,
@@ -144,6 +149,14 @@ export function ProtocolEndpointsCard({
   useEffect(() => {
     setActiveProto(draft.protocol);
   }, [selected?.id, creating]);
+
+  useEffect(() => {
+    if (!urlError) return;
+    setActiveProto(urlError.protocol);
+    queueMicrotask(() => {
+      focusFormField(`${idPrefix}-url-${urlError.protocol}`);
+    });
+  }, [idPrefix, urlError?.protocol, urlError?.seq]);
 
   const isSubscription = draft.authMode === "subscription";
   const effectiveProto: GatewayProtocol = isSubscription ? draft.protocol : activeProto;
@@ -295,6 +308,7 @@ export function ProtocolEndpointsCard({
                   htmlFor={`${idPrefix}-url-${effectiveProto}`}
                   required
                   hint={gt("gate.conn.url.apiHint")}
+                  error={urlError && urlError.protocol === effectiveProto ? urlError.message : undefined}
                 >
                   <div className="gate-proto-url-row">
                     <input
@@ -302,9 +316,11 @@ export function ProtocolEndpointsCard({
                       className="sp-input sp-input--mono"
                       name={`upstreamUrl-${effectiveProto}`}
                       value={endpoint.upstreamUrl}
+                      aria-invalid={urlError && urlError.protocol === effectiveProto ? "true" : undefined}
                       placeholder={officialPresetUrl || gt("gate.conn.url.placeholder")}
                       onChange={(event) => {
                         const url = event.target.value;
+                        onClearUrlError?.();
                         onDraftChange(
                           (prev) =>
                             updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
@@ -319,7 +335,8 @@ export function ProtocolEndpointsCard({
                       <Button
                         size="small"
                         variant="quiet"
-                        onClick={() =>
+                        onClick={() => {
+                          onClearUrlError?.();
                           onDraftChange(
                             (prev) =>
                               updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
@@ -327,8 +344,8 @@ export function ProtocolEndpointsCard({
                                 upstreamUrl: officialPresetUrl,
                               })),
                             { invalidateTest: true },
-                          )
-                        }
+                          );
+                        }}
                       >
                         {gt("gate.proto.fillPresetUrl")}
                       </Button>

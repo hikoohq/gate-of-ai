@@ -8,29 +8,24 @@ import { gt } from "../i18n.js";
 import type { DraftUpdater } from "./GatewayConnectionAuthForm.js";
 
 export interface GatewayHeadersModelsFormProps {
-  creating: boolean;
   dirty?: boolean;
-  headersDirty?: boolean;
   draft: GatewayDraft;
   onDraftChange: DraftUpdater;
 }
 
 export function GatewayHeadersModelsForm({
   dirty = false,
-  headersDirty,
   draft,
   onDraftChange,
 }: GatewayHeadersModelsFormProps) {
   useUiLocale();
-
-  const isHeadersDirty = headersDirty ?? dirty;
 
   return (
     <ConfigSectionCard
       title={gt("gate.proto.sharedHeadersTitle")}
       subtitle={gt("gate.proto.sharedHeadersSub")}
       count={draft.headers.length}
-      dirty={isHeadersDirty}
+      dirty={dirty}
     >
       <div className="sp-form">
         <div className="gate-kv-list">

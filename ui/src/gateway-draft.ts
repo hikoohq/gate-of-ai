@@ -10,6 +10,7 @@ import type {
 import {
   GATEWAY_PROTOCOL_ORDER,
   NON_RETRYABLE_STATUS_CODES,
+  PROTOCOL_SHORT,
   isOpenRouterOfficialUrl,
   readGatewayEndpoints,
   readGatewayUserTags,
@@ -18,6 +19,7 @@ import {
   type ProviderAdapterInfo,
   type SubscriptionTargetInfo,
 } from "./gateway-summary.js";
+import { gt } from "./i18n.js";
 import type { GatewayVirtualModel } from "./network-types.js";
 
 export * from "./gateway-summary.js";
@@ -225,6 +227,54 @@ export function getDraftEnabledProtocols(draft: Pick<GatewayDraft, "entryKind" |
     draft.protocol,
     ...GATEWAY_PROTOCOL_ORDER.filter((p) => p !== draft.protocol && draft.endpoints[p]?.enabled),
   ];
+}
+
+export interface ProviderEndpointUrlValidationError {
+  protocol: GatewayProtocol;
+  code: "empty" | "invalid_url";
+  message: string;
+}
+
+/**
+ * Validates every enabled protocol endpoint's upstream URL for non-group, non-subscription
+ * providers before submitting a save RPC. Checks the primary protocol first and returns
+ * the first offending field error or `null` when valid.
+ */
+export function validateProviderEndpointsForSave(
+  draft: Pick<GatewayDraft, "entryKind" | "authMode" | "protocol" | "endpoints">,
+): ProviderEndpointUrlValidationError | null {
+  if (draft.entryKind === "group" || draft.entryKind === "external") return null;
+  if (draft.authMode === "subscription") return null;
+  const enabled = getDraftEnabledProtocols(draft);
+  for (const proto of enabled) {
+    const raw = draft.endpoints[proto]?.upstreamUrl?.trim() ?? "";
+    const protoLabel = PROTOCOL_SHORT[proto] ?? proto;
+    if (!raw) {
+      return {
+        protocol: proto,
+        code: "empty",
+        message: gt("gate.proto.urlRequiredErr", { proto: protoLabel }),
+      };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return {
+        protocol: proto,
+        code: "invalid_url",
+        message: gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
+      };
+    }
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+      return {
+        protocol: proto,
+        code: "invalid_url",
+        message: gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
+      };
+    }
+  }
+  return null;
 }
 
 export function syncDraftPrimaryFields(draft: GatewayDraft): GatewayDraft {

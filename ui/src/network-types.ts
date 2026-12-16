@@ -261,3 +261,96 @@ export function resolveMatchedEgressNode(host: string | undefined, routing: Netw
   }
   return { nodeId: routing.defaultNodeId || PROXY_NODE_SYSTEM };
 }
+
+export type PendingNodeAuthEntry = { username?: string; password?: string; uuid?: string } | null;
+
+/**
+ * Builds the `NetworkRoutingConfig` payload for `gateway.network.routing.save`,
+ * preserving shell-managed `marketMirrorUrl` from the latest loaded server routing
+ * when present (and omitting it when absent/cleared).
+ */
+export function buildNetworkRoutingSaveConfig(
+  draft: NetworkRoutingConfig,
+  serverRouting: Pick<NetworkRoutingConfig, "marketMirrorUrl">,
+): NetworkRoutingConfig {
+  const validNodeIds = new Set<string>([
+    PROXY_NODE_DIRECT,
+    PROXY_NODE_SYSTEM,
+    ...draft.nodes.map((n) => n.id),
+  ]);
+  const mirrorUrl =
+    typeof serverRouting.marketMirrorUrl === "string" && serverRouting.marketMirrorUrl.trim()
+      ? serverRouting.marketMirrorUrl.trim()
+      : undefined;
+  return {
+    specVersion: "1",
+    nodes: draft.nodes,
+    rules: draft.rules.map((r) => (validNodeIds.has(r.nodeId) ? r : { ...r, nodeId: PROXY_NODE_SYSTEM })),
+    defaultNodeId: validNodeIds.has(draft.defaultNodeId) ? draft.defaultNodeId : PROXY_NODE_SYSTEM,
+    harnessLockdown: Boolean(draft.harnessLockdown),
+    ...(mirrorUrl !== undefined ? { marketMirrorUrl: mirrorUrl } : {}),
+  };
+}
+
+/** Normalizes a `gateway.network.routing.save` response while preserving `marketMirrorUrl` if present. */
+export function normalizeSavedNetworkRouting(savedRaw: NetworkRoutingConfig): NetworkRoutingConfig {
+  const mirrorUrl =
+    typeof savedRaw.marketMirrorUrl === "string" && savedRaw.marketMirrorUrl.trim()
+      ? savedRaw.marketMirrorUrl.trim()
+      : undefined;
+  return {
+    specVersion: savedRaw.specVersion ?? "1",
+    nodes: savedRaw.nodes,
+    rules: savedRaw.rules,
+    defaultNodeId: savedRaw.defaultNodeId,
+    harnessLockdown: Boolean(savedRaw.harnessLockdown),
+    ...(mirrorUrl !== undefined ? { marketMirrorUrl: mirrorUrl } : {}),
+  };
+}
+
+/**
+ * Updates staged `pendingNodeAuth` after confirming the proxy node editor:
+ * - `clearProxyAuth: true` -> `null` (explicit Vault secret deletion)
+ * - non-empty `newAuth` -> replaces staged secret
+ * - neither -> deletes any previously staged entry so saved server state stays unchanged
+ */
+export function resolveNextPendingNodeAuth(
+  prev: Readonly<Record<string, PendingNodeAuthEntry>>,
+  input: {
+    nodeId: string;
+    clearProxyAuth: boolean;
+    newAuth?: { username?: string; password?: string; uuid?: string } | null;
+  },
+): Record<string, PendingNodeAuthEntry> {
+  const next: Record<string, PendingNodeAuthEntry> = { ...prev };
+  if (input.clearProxyAuth) {
+    next[input.nodeId] = null;
+  } else if (input.newAuth) {
+    next[input.nodeId] = input.newAuth;
+  } else {
+    delete next[input.nodeId];
+  }
+  return next;
+}
+
+/** Builds a standard proxy node while preserving `existing.enabled` on edits (new nodes default `enabled: true`). */
+export function buildEditedStandardProxyNode(input: {
+  existing?: ProxyNode;
+  id: string;
+  name: string;
+  protocol: ProxyNodeProtocol;
+  host: string;
+  port: number;
+  hasAuth: boolean;
+}): ProxyNode {
+  return {
+    ...(input.existing ?? {}),
+    id: input.id,
+    name: input.name,
+    protocol: input.protocol,
+    host: input.host,
+    port: input.port,
+    hasAuth: input.hasAuth,
+    enabled: input.existing ? input.existing.enabled : true,
+  };
+}
