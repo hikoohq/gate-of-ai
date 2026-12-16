@@ -159,7 +159,9 @@ const usageResetSchema = z.object({
 const quotaGetSchema = z.object({
   ids: z.array(hikooIdSchema).max(200).optional(),
   refresh: z.boolean().optional(),
+  auto: z.boolean().optional(),
 }).optional();
+const quotaAutoRefreshOption = z.object({ autoRefresh: z.boolean().optional() });
 const wizardInput = exportKeyRef.extend({
   targetId: z.enum(["qoder-cli", "qoder-cn-cli", "traework-desktop", "traework-cn-desktop"]),
   modelId: probeModelId, protocol: probeProtocol, name: probeModelId.optional(),
@@ -293,11 +295,12 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
       "gateways.list": rpcMethod({
         access: "trusted",
         forbiddenMessage: FORBIDDEN_MSG,
-        handler: async (_input, caller) => {
+        input: quotaAutoRefreshOption.optional(),
+        handler: async (input, caller) => {
           const list = await gateways.list();
           const catalog = new Map(list.gateways.map((gateway) => [gateway.id, gateway]));
           const items = list.gateways.map((gateway) => ({ ...gateway, quota: quota.getSnapshot(gateway, catalog) }));
-          if (caller?.callerKind === "ui") quota.scheduleAutoRefresh(list.gateways, catalog, { mode: "batch" });
+          if (caller?.callerKind === "ui" && input?.autoRefresh !== false) quota.scheduleAutoRefresh(list.gateways, catalog, { mode: "batch" });
           return {
             ...list,
             gateways: items,
@@ -308,12 +311,12 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
       "gateways.get": rpcMethod({
         access: "trusted",
         forbiddenMessage: FORBIDDEN_MSG,
-        input: idSchema,
+        input: idSchema.extend(quotaAutoRefreshOption.shape),
         handler: async (input, caller) => {
           const gateway = await gateways.get(input.id);
           const catalog = gateway.entryKind === "group" ? await gateways.readProviderMap() : undefined;
           const snapshot = quota.getSnapshot(gateway, catalog);
-          if (caller?.callerKind === "ui") quota.scheduleAutoRefresh([gateway], catalog, { mode: "single" });
+          if (caller?.callerKind === "ui" && input.autoRefresh !== false) quota.scheduleAutoRefresh([gateway], catalog, { mode: "single" });
           return { ...gateway, quota: snapshot };
         },
       }),

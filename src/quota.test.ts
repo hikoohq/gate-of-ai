@@ -23,16 +23,16 @@ import { oauth, protocol as subscriptionProtocol } from "./test/subscription-fix
 
 const openRouter = (url: string, fields = {}) => provider(url, { authMode: "api-key", adapter: "openrouter", ...fields });
 const realSetTimeout = setTimeout;
-const quotas = (app: Awaited<ReturnType<typeof setup>>, ids: string[], refresh = false) =>
-  app.call<GatewayQuotaQueryResult>("gateways.quota.get", { ids, refresh }).then(({ snapshots }) => snapshots);
+const quotas = (app: Awaited<ReturnType<typeof setup>>, ids: string[], refresh = false, auto?: boolean) =>
+  app.call<GatewayQuotaQueryResult>("gateways.quota.get", { ids, refresh, ...(auto !== undefined && { auto }) }).then(({ snapshots }) => snapshots);
 type App = Awaited<ReturnType<typeof setup>>;
 const quotaTopic = PLUGIN_ID + ".quota.changed";
 const cachePath = (app: App) => join(app.home, "cache", "quota-snapshots.json");
 const cacheRows = async (app: App) => (JSON.parse(await readFile(cachePath(app), "utf8")) as { entries: Record<string, {
   fingerprint: string; snapshot?: GatewayQuotaSnapshot; headerSnapshot?: GatewayQuotaSnapshot;
 }> }).entries;
-const listUi = (app: App) => app.call<{ gateways: GatewayListItem[] }>("gateways.list", {}, ui).then(result => result.gateways);
-const selectUi = (app: App, id: string) => app.call<GatewayListItem>("gateways.get", { id }, ui);
+const listUi = (app: App, autoRefresh?: boolean) => app.call<{ gateways: GatewayListItem[] }>("gateways.list", { autoRefresh }, ui).then(result => result.gateways);
+const selectUi = (app: App, id: string, autoRefresh?: boolean) => app.call<GatewayListItem>("gateways.get", { id, autoRefresh }, ui);
 
 async function waitUntil(t: TestContext, events: EventEmitter, name: string, ready: () => boolean) {
   while (!ready()) await once(events, name, { signal: t.signal });
@@ -353,11 +353,12 @@ test("manual quota requests take priority and promote the queued flight they joi
   finish("manual");
   await waitUntil(t, arrivals, "request", () => hits.length >= 6);
   assert.equal(hits[5], "f");
-  finish("f");
+  json(inProgress.get("f")!, {}, 503);
   await waitUntil(t, arrivals, "request", () => hits.length >= 7);
   assert.deepEqual(hits.slice(4), ["manual", "f", "e"]);
   for (const id of ["b", "c", "d", "e"]) finish(id);
-  assert.deepEqual((await Promise.all([manual, promoted])).map(([quota]) => quota.remaining), [23, 23]);
+  assert.equal((await manual)[0].remaining, 23);
+  assert.equal((await promoted)[0].errorKind, "transient");
 });
 
 test("a newer 402 survives an older balance query and recovered inference refreshes quota", { timeout: 5000 }, async t => {
@@ -407,7 +408,7 @@ test("a newer 402 survives an older balance query and recovered inference refres
   await refreshed;
 });
 
-test("UI reads return before quota refresh and share the four-slot pool with a manual caller", { timeout: 5000 }, async t => {
+test("UI reads can opt out and explicit automatic quota shares a four-slot pool with manual callers", { timeout: 5000 }, async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
   const hits: string[] = [], active = new Set<ServerResponse>(), requests = new EventEmitter();
   let held = true, peak = 0;
@@ -432,33 +433,126 @@ test("UI reads return before quota refresh and share the four-slot pool with a m
   await quotas(app, ids);
   assert.deepEqual(hits, []);
 
-  const updates = ids.map(id => nextQuota(app, id, value => value.remaining === 23));
-  const first = await listUi(app);
-  assert.ok(first.every(item => item.quota?.remaining === undefined));
+  const first = await listUi(app, false);
+  assert.ok(first.every(item => item.quota?.remaining === undefined && item.quota?.checkedAt === ""));
   assert.equal(first.find(item => item.id === "unconfirmed")?.configConfirmed, false);
+  assert.equal((await selectUi(app, "group", false)).quota?.checkedAt, "");
+  await delay(15);
+  assert.deepEqual(hits, []);
+  const automatic = quotas(app, [...ids, "missing", "unconfirmed", "group"], true, true);
   await waitUntil(t, requests, "arrival", () => hits.length === 4);
   for (let i = 0; i < 17; i++) assert.equal((await selectUi(app, hits[0])).quota?.remaining, undefined);
+  assert.equal((await quotas(app, [hits[0]], true, true))[0].remaining, undefined);
   const joined = quotas(app, [hits[0]], true);
   await delay(15);
   assert.equal(hits.length, 4);
   held = false;
   for (const res of active) json(res, { limit_remaining: 23 });
   assert.equal((await joined)[0].remaining, 23);
-  const [{ checkedAt }] = await Promise.all(updates);
+  const [cached] = await automatic, { checkedAt } = cached;
+  assert.equal(cached.remaining, 23);
   assert.deepEqual([peak, [...hits].sort()], [4, ids]);
 
-  t.mock.timers.tick(5 * 60_000);
+  t.mock.timers.tick(5 * 60_000 - 1);
+  assert.deepEqual((await quotas(app, [cached.gatewayId], true, true))[0], cached);
   await listUi(app);
+  t.mock.timers.tick(1);
   const groupUpdate = nextQuota(app, "group", row => row.checkedAt !== checkedAt && row.state === "ok");
   assert.equal((await selectUi(app, "group")).quota?.checkedAt, checkedAt);
   await groupUpdate;
   assert.deepEqual(hits.slice(6), ["a"]);
-  t.mock.timers.tick(5 * 60_000);
+  t.mock.timers.tick(5 * 60_000 - 1);
   const batch = ids.slice(1).map(id => nextQuota(app, id, row => row.checkedAt !== checkedAt));
   assert.equal((await listUi(app)).find(item => item.id === "b")?.quota?.checkedAt, checkedAt);
   await Promise.all(batch);
   assert.deepEqual(hits.slice(7).sort(), ids.slice(1));
   for (const id of ["missing", "unconfirmed"]) assert.equal((await app.get(id)).quota?.errorKind, undefined);
+});
+
+test("explicit automatic quota preserves valid cache on throttling, transient and parse errors", { timeout: 5000 }, async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
+  const ids = ["throttled", "transient", "parse"], failed = new Set<string>(), hits: string[] = [];
+  const origin = await http(t, (req, res) => {
+    const id = req.url!.split("/")[1];
+    hits.push(id);
+    if (!failed.has(id)) return json(res, { limit_remaining: 23 });
+    if (id === "throttled") {
+      res.setHeader("retry-after", "600");
+      return json(res, { error: { message: "insufficient_quota" } }, 429);
+    }
+    if (id === "transient") return json(res, {}, 503);
+    res.end("{malformed");
+  });
+  const app = await setup(t);
+  for (const id of ids) await app.save(id, openRouter(origin + "/" + id), { apiKey });
+  const cached = await quotas(app, ids, true);
+  for (const id of ids) failed.add(id);
+  const updates: string[] = [];
+  app.events.on(quotaTopic, ({ gatewayId }: { gatewayId: string }) => updates.push(gatewayId));
+  hits.length = 0;
+  t.mock.timers.tick(5 * 60_000);
+  assert.deepEqual(await quotas(app, ids, true, true), cached);
+  assert.deepEqual([...hits].sort(), [...ids].sort());
+  assert.deepEqual(updates, []);
+  assert.equal((await app.get("throttled")).health.status, "healthy");
+
+  t.mock.timers.tick(59_999);
+  assert.deepEqual(await quotas(app, ids, true, true), cached);
+  assert.equal(hits.length, ids.length);
+  t.mock.timers.tick(1);
+  await quotas(app, ids, true, true);
+  assert.deepEqual(hits.slice(ids.length), ["transient"]);
+  t.mock.timers.tick(119_999);
+  await quotas(app, ids, true, true);
+  assert.deepEqual(hits.slice(ids.length), ["transient"]);
+  t.mock.timers.tick(1);
+  await quotas(app, ids, true, true);
+  assert.deepEqual(hits.slice(ids.length), ["transient", "transient"]);
+
+  failed.delete("parse");
+  const [manual] = await quotas(app, ["parse"], true);
+  assert.notEqual(manual.checkedAt, cached[2].checkedAt);
+  t.mock.timers.tick(5 * 60_000);
+  const [recovered] = await quotas(app, ["parse"], true, true);
+  assert.notEqual(recovered.checkedAt, manual.checkedAt);
+  t.mock.timers.tick(2 * 60_000 - 1);
+  assert.deepEqual((await quotas(app, ["throttled"], true, true))[0], cached[0]);
+  assert.equal(hits.filter(id => id === "throttled").length, 1);
+  t.mock.timers.tick(1);
+  failed.delete("throttled");
+  assert.notEqual((await quotas(app, ["throttled"], true, true))[0].checkedAt, cached[0].checkedAt);
+});
+
+test("incomplete Moonshot and StepFun balances back off without discarding the last amount", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
+  const ids = ["moonshot", "stepfun"], hits: string[] = [];
+  let phase: "initial" | "missing" | "recovered" = "initial";
+  routeFixtureHttps(t, await http(t, (req, res) => {
+    const moonshot = req.url?.endsWith("/balance");
+    hits.push(moonshot ? "moonshot" : "stepfun");
+    if (moonshot) return json(res, { data: phase === "missing" ? {} : { available_balance: phase === "initial" ? 42 : 0 } });
+    if (phase === "recovered") return json(res, { type: "postpaid" });
+    return json(res, { type: "prepaid", ...(phase === "initial" && { balance: 42 }) });
+  }));
+  const app = await setup(t);
+  await app.save("moonshot", provider("https://api.moonshot.cn/v1", { adapter: "moonshot", authMode: "api-key" }), { apiKey });
+  await app.save("stepfun", provider("https://api.stepfun.com/v1", { adapter: "stepfun", authMode: "api-key" }), { apiKey });
+  const cached = await quotas(app, ids, true);
+  assert.deepEqual(cached.map(row => row.remaining), [42, 42]);
+  t.mock.timers.tick(5 * 60_000);
+  phase = "missing";
+  assert.deepEqual(await quotas(app, ids, true, true), cached);
+  assert.deepEqual(hits.slice(2).sort(), ids);
+  t.mock.timers.tick(10 * 60_000 - 1);
+  assert.deepEqual(await quotas(app, ids, true, true), cached);
+  assert.equal(hits.length, 4);
+  t.mock.timers.tick(1);
+  phase = "recovered";
+  const [zero, postpaid] = await quotas(app, ids, true, true);
+  assert.deepEqual([zero.state, zero.remaining, zero.errorKind], ["exhausted", 0, undefined]);
+  assert.deepEqual([postpaid.state, postpaid.remaining, postpaid.errorKind], ["ok", undefined, undefined]);
+  const prepaidZero = parseStepFunQuota('{"type":"prepaid","balance":0}');
+  assert.deepEqual([prepaidZero.state, prepaidZero.remaining], ["exhausted", 0]);
 });
 
 test("real inference coalesces a delayed refresh and respects cooldown, fresh headers and exhaustion", { timeout: 5000 }, async t => {
@@ -533,6 +627,7 @@ test("real inference coalesces a delayed refresh and respects cooldown, fresh he
 test("automatic quota skips permanent outcomes and backs off failures while manual refresh still runs", { timeout: 5000 }, async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
   const statuses = new Map<string, number | "invalid-json">(), hits: string[] = [];
+  const requests = new EventEmitter();
   let planCalls = 0, supported = false;
   const origin = await http(t, (req, res) => {
     if (req.method === "POST") {
@@ -542,8 +637,10 @@ test("automatic quota skips permanent outcomes and backs off failures while manu
     const id = req.url!.split("/")[1];
     hits.push(id);
     const status = statuses.get(id) ?? 200;
+    if (status === 429) res.setHeader("retry-after", "900");
     if (status === "invalid-json") res.end("{malformed");
     else json(res, { limit_remaining: 28 }, status);
+    requests.emit("quota");
   });
   const app = await oauth(t, origin, undefined, { id: "fixture-quota", capabilities: { queryQuota: true }, methods: {
     "providerAdapter.planQuotaQuery": () => {
@@ -557,43 +654,47 @@ test("automatic quota skips permanent outcomes and backs off failures while manu
   await app.save("sub", provider(origin, { authMode: "subscription", subscriptionTarget: "first", protocol: subscriptionProtocol }));
   await app.auth("start");
   await app.save("group", group(["sub"], { protocol: subscriptionProtocol }));
+  await writeFile(join(app.home, "gateways", "external.json"), JSON.stringify({
+    specVersion: "1", entryKind: "external", protocol: "openai-chat", endpoint: origin + "/external",
+  }));
   statuses.set("auth", 401);
   statuses.set("retired", 410);
-  await quotas(app, ["transient", "parse", "auth", "retired", "unsupported"], true);
-  statuses.set("transient", 503);
-  statuses.set("parse", "invalid-json");
-  const [stale, broken] = await quotas(app, ["transient", "parse"], true);
-  assert.deepEqual([stale.remaining, stale.stale, broken.errorKind], [28, true, "parse"]);
+  const ids = ["transient", "parse"];
+  const cached = (await quotas(app, [...ids, "auth", "retired", "unsupported"], true)).slice(0, 2);
   hits.length = 0;
 
+  const skipped = await quotas(app, ["auth", "retired", "unsupported", "sub", "group", "external"], true, true);
+  assert.ok(!skipped.some(row => row.gatewayId === "external"));
   for (const id of ["auth", "retired", "unsupported", "sub", "group", "transient", "parse"]) await selectUi(app, id);
   await delay(15);
   assert.deepEqual([hits, planCalls], [[], 1]);
-  // Distinct transient results let each retry publish even though the cached balance is unchanged.
   statuses.set("transient", 429);
-  const firstRetry = nextQuota(app, "transient", row => row.errorKind === "transient" && row.message !== stale.message);
-  t.mock.timers.tick(60_000);
-  await selectUi(app, "transient");
-  const firstFailure = await firstRetry;
-  t.mock.timers.tick(119_999);
-  await selectUi(app, "transient");
+  statuses.set("parse", "invalid-json");
+  const updates: string[] = [];
+  app.events.on(quotaTopic, ({ gatewayId }: { gatewayId: string }) => updates.push(gatewayId));
+  t.mock.timers.tick(5 * 60_000);
+  await listUi(app);
+  await waitUntil(t, requests, "quota", () => hits.length >= ids.length);
   await delay(15);
-  assert.deepEqual(hits, ["transient"]);
+  assert.deepEqual(await quotas(app, ids), cached);
+  assert.deepEqual(updates, []);
+  for (const [id, wait] of [["parse", 600_000], ["transient", 300_000]] as const) {
+    const count = hits.length;
+    t.mock.timers.tick(wait - 1);
+    await selectUi(app, id);
+    await delay(15);
+    assert.equal(hits.length, count);
+    t.mock.timers.tick(1);
+    statuses.delete(id);
+    const recovered = nextQuota(app, id, row => row.checkedAt === new Date().toISOString() && row.remaining === 28);
+    await selectUi(app, id);
+    await recovered;
+    assert.deepEqual(hits.slice(count), [id]);
+  }
   statuses.set("transient", 503);
-  const secondRetry = nextQuota(app, "transient", row => row.errorKind === "transient" && row.message !== firstFailure.message);
-  t.mock.timers.tick(1);
-  await selectUi(app, "transient");
-  await secondRetry;
-  t.mock.timers.tick(7 * 60_000 - 1);
-  await selectUi(app, "parse");
-  await delay(15);
-  assert.deepEqual(hits, ["transient", "transient"]);
-  t.mock.timers.tick(1);
-  const parsed = nextQuota(app, "parse", row => row.errorKind === "parse");
-  await selectUi(app, "parse");
-  await parsed;
-  assert.equal((await quotas(app, ["parse"], true))[0].errorKind, "parse");
-  assert.deepEqual(hits.slice(2), ["parse", "parse"]);
+  statuses.set("parse", "invalid-json");
+  const [stale, broken] = await quotas(app, ids, true);
+  assert.deepEqual([stale.remaining, stale.stale, broken.errorKind], [28, true, "parse"]);
 
   await app.restart();
   const rows = await cacheRows(app);
@@ -603,7 +704,8 @@ test("automatic quota skips permanent outcomes and backs off failures while manu
     assert.deepEqual([quota?.state, quota?.errorKind], [state, kind]);
   }
   await delay(15);
-  assert.deepEqual([hits.length, planCalls, app.calls.filter(call => call.method === "gateway.authorizeSubscription").length], [4, 1, 0]);
+  assert.deepEqual(hits.sort(), ["parse", "parse", "parse", "transient", "transient", "transient"]);
+  assert.deepEqual([planCalls, app.calls.filter(call => call.method === "gateway.authorizeSubscription").length], [1, 0]);
   supported = true;
   statuses.set("retired", 200);
   assert.deepEqual((await quotas(app, ["retired", "unsupported"], true)).map(row => row.remaining), [28, 28]);

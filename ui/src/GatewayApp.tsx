@@ -53,8 +53,10 @@ function GatewayAppInner() {
   const bridge = useUiBridge();
   const surface = useHostSurface();
   const toast = usePaperToast();
-  const ctrl = useGatewayController();
   const [tab, setTab] = useState<GateTabId>("providers");
+  const ctrl = useGatewayController({
+    autoQuotaActive: tab === "providers" || tab === "groups" || tab === "usage",
+  });
   const [viewVisible, setViewVisible] = useState(true);
   const [proxyDirty, setProxyDirty] = useState(false);
   const [usageJump, setUsageJump] = useState<{

@@ -98,7 +98,7 @@ export function BatchImportModelsDialog({
     let alive = true;
     setLoadingCache(true);
     void bridge
-      .invoke<GatewayListItem>("gateways.get", { id: activeProvider.id })
+      .invoke<GatewayListItem>("gateways.get", { id: activeProvider.id, autoRefresh: false })
       .then((full) => {
         if (!alive || !full?.cachedModels?.models) return;
         onCacheLoaded?.(activeProvider.id, full.cachedModels.models);

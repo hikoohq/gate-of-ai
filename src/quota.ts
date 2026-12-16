@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  classifyQuotaState, isPeriodicQuotaWindow, isVortexError, projectExpiredPeriodicWindow,
+  QUOTA_AUTO_REFRESH_ONLINE_MS, classifyQuotaState, isPeriodicQuotaWindow, isVortexError, projectExpiredPeriodicWindow,
 } from "@hikoo-core/ai-law-contracts";
 import { isProviderGateway, type Gateway, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { proxyCredentialSecrets } from "@hikoo-core/ai-tide-core/net";
@@ -10,7 +10,7 @@ import { groupRoutes } from "./groups.js";
 import type { AdapterHttpResponse, AdapterRegistry } from "./adapters.js";
 import { OPENCODE_GO_ADAPTER, usesOpenCodeGoQuota } from "./contract.js";
 import type {
-  GatewayListItem, GatewayProviderHealth, GatewayQuotaQueryResult, GatewayQuotaSnapshot, GatewayQuotaState,
+  GatewayListItem, GatewayProviderHealth, GatewayQuotaQueryInput, GatewayQuotaQueryResult, GatewayQuotaSnapshot, GatewayQuotaState,
 } from "./contract.js";
 import { isOpenRouterManagementGateway, type Gateways } from "./gateways.js";
 import type { HealthTracker } from "./health.js";
@@ -24,8 +24,8 @@ import { classifyUpstreamError, UPSTREAM_QUOTA_EXHAUSTED, upstreamHeaders } from
 const MAX_CONCURRENT_REFRESHES = 4;
 const HEADER_PUBLISH_INTERVAL_MS = 10_000;
 const quotaTiming = {
-  singleAutoTtlMs: 5 * 60_000,
-  batchAutoTtlMs: 10 * 60_000,
+  singleAutoTtlMs: QUOTA_AUTO_REFRESH_ONLINE_MS,
+  batchAutoTtlMs: QUOTA_AUTO_REFRESH_ONLINE_MS,
   postInferenceCooldownMs: 3 * 60_000,
   postInferenceDelayMs: 1500,
   transientBackoffBaseMs: 60_000,
@@ -44,6 +44,7 @@ type Secrets = ReadonlyArray<string | undefined>;
 interface QuotaQuery {
   values: QuotaValues;
   runtimeError?: { status: number; code: string };
+  throttledUntilMs?: number;
   secrets?: Secrets;
 }
 type QuotaTrackerOptions = Partial<typeof quotaTiming> & { onPersistenceError?: () => void };
@@ -269,7 +270,7 @@ export function parseMiniMaxQuota(body: string): QuotaValues {
 export function parseMoonshotQuota(body: string, upstreamUrl?: string): QuotaValues {
   const data = asRecord(quotaBody(body)?.data);
   const remaining = quotaNumber(data?.available_balance);
-  if (remaining === undefined) return { state: "unknown" };
+  if (remaining === undefined) return { state: "unknown", errorKind: "parse" };
   const international = upstreamUrl && URL.canParse(upstreamUrl) && new URL(upstreamUrl).hostname.endsWith(".moonshot.ai");
   const unit = international ? "usd" as const : "cny" as const;
   const cash = quotaNumber(data?.cash_balance);
@@ -305,7 +306,7 @@ export function parseStepFunQuota(body: string, upstreamUrl?: string): QuotaValu
       message: "后付费账户（按量计费）",
     };
   }
-  if (remaining === undefined) return { state: "unknown" };
+  if (remaining === undefined) return { state: "unknown", errorKind: "parse" };
   return {
     ...currencyBalance(remaining, unit),
     ...(balanceBreakdown.length ? { balanceBreakdown } : {}),
@@ -529,7 +530,7 @@ export class QuotaTracker {
   }
 
   getSnapshot(gateway: QuotaGateway, catalog?: Catalog, includeHeaders = true): GatewayQuotaSnapshot {
-    if (gateway.entryKind === "external") return snapshot(gateway.id, { state: "unknown" });
+    if (gateway.entryKind === "external") return snapshot(gateway.id, { state: "unknown" }, "adapter-query", "");
     if (gateway.entryKind !== "group") {
       const now = Date.now();
       const cached = this.providerSnapshot(gateway.id, includeHeaders, now, gateway);
@@ -545,7 +546,7 @@ export class QuotaTracker {
       } : {
         state: unsupported ? "unsupported" : "unknown",
         ...(unsupported && consoleUrl ? { consoleUrl } : {}),
-      });
+      }, "adapter-query", "");
     }
 
     const routes = enabledTargets(gateway, catalog)
@@ -595,7 +596,7 @@ export class QuotaTracker {
     return snapshot(gateway.id, { state, message, ...(resetsAt ? { resetsAt } : {}) }, source, checkedAt);
   }
 
-  async getSnapshots(input: { ids?: string[]; refresh?: boolean } = {}): Promise<GatewayQuotaQueryResult> {
+  async getSnapshots(input: GatewayQuotaQueryInput = {}): Promise<GatewayQuotaQueryResult> {
     let catalog = await this.readCatalog();
     const ids = new Set(input.ids ?? catalog.keys());
     if (input.refresh) {
@@ -610,7 +611,9 @@ export class QuotaTracker {
         }
       }
       if (targets.size) {
-        await Promise.all([...targets.values()].map(provider => this.refresh(provider)));
+        const providers = [...targets.values()];
+        if (input.auto) await this.refreshReadyProviders(providers, this.timing.singleAutoTtlMs).catch(() => undefined);
+        else await Promise.all(providers.map(provider => this.refresh(provider)));
         catalog = await this.readCatalog();
       }
     }
@@ -635,18 +638,24 @@ export class QuotaTracker {
   }
 
   private async scheduleGroup(group: GatewayListItem, catalog: Catalog | undefined, ttlMs: number): Promise<void> {
-    const candidates = new Map<string, { provider: ProviderGateway; generation: symbol | undefined }>();
+    const candidates = new Map<string, ProviderGateway>();
     for (const target of enabledTargets(group, catalog)) {
-      if (target && !("diskDigest" in target) && isProviderGateway(target) && this.shouldAutoRefresh(target, ttlMs)) {
-        candidates.set(target.id, { provider: target, generation: this.gateways.quotaGeneration(target.id) });
-      }
+      if (target && !("diskDigest" in target) && isProviderGateway(target)) candidates.set(target.id, target);
     }
-    const ready = await this.gateways.readyProviderIds([...candidates.values()].map(({ provider }) => provider));
-    for (const { provider, generation } of candidates.values()) {
+    await this.refreshReadyProviders([...candidates.values()], ttlMs);
+  }
+
+  private async refreshReadyProviders(providers: readonly ProviderGateway[], ttlMs: number): Promise<void> {
+    const candidates = providers.filter(provider => this.shouldAutoRefresh(provider, ttlMs))
+      .map(provider => ({ provider, generation: this.gateways.quotaGeneration(provider.id) }));
+    if (!candidates.length) return;
+    const ready = await this.gateways.readyProviderIds(candidates.map(({ provider }) => provider));
+    await Promise.all(candidates.map(({ provider, generation }) => {
       if (ready.has(provider.id) && this.gateways.quotaGeneration(provider.id) === generation && this.shouldAutoRefresh(provider, ttlMs)) {
-        void this.refresh(provider, true).catch(() => undefined);
+        // The serialized read confirms the current destination before using its credential.
+        return this.refresh(provider, true).catch(() => undefined);
       }
-    }
+    }));
   }
 
   onInferenceSuccess(gateway: ProviderGateway, generation: symbol | undefined): void {
@@ -905,8 +914,9 @@ export class QuotaTracker {
         this.lastAttemptAt.set(id, startedAt);
         const result = await this.query(id, fingerprint, current, automatic);
         if (!result || !current()) return;
-        this.applyResult(id, fingerprint, result, startedAt);
-        await this.publishAffected(new Set([id]), { current });
+        if (this.applyResult(id, fingerprint, result, startedAt, automatic && flight.requests === 0)) {
+          await this.publishAffected(new Set([id]), { current });
+        }
       } finally {
         if (ownsSlot()) this.inFlight.delete(id);
         const waiter = this.waiting.shift();
@@ -918,16 +928,16 @@ export class QuotaTracker {
     return flight.done;
   }
 
-  private applyResult(id: string, fingerprint: string, result: QuotaQuery, startedAt: number): void {
+  private applyResult(id: string, fingerprint: string, result: QuotaQuery, startedAt: number, keepCacheOnFailure: boolean): boolean {
     const { secrets, values: { message, balanceBreakdown, windows, ...values } } = result;
-    const kind = values.errorKind;
-    const safeWindows = windows?.filter(({ key, group }) =>
-      cleanText(key, secrets) === key && (!group || cleanText(group, secrets) === group));
+    const throttledUntilMs = keepCacheOnFailure ? result.throttledUntilMs : undefined;
+    const kind = throttledUntilMs !== undefined ? "transient" : values.errorKind;
     if (kind === "transient" || kind === "parse") {
       const previous = this.backoff.get(id);
       const delayMs = Math.min(this.timing[`${kind}BackoffMaxMs`],
         previous?.kind === kind ? previous.delayMs * 2 : this.timing[`${kind}BackoffBaseMs`]);
-      this.backoff.set(id, { kind, delayMs, untilMs: Date.now() + delayMs });
+      this.backoff.set(id, { kind, delayMs, untilMs: Math.max(Date.now() + delayMs, throttledUntilMs ?? 0) });
+      if (keepCacheOnFailure) return false;
     } else {
       this.backoff.delete(id);
     }
@@ -937,8 +947,10 @@ export class QuotaTracker {
         (!cached.errorKind || cached.errorKind === "transient")) {
       this.results.set(id, { ...cached, stale: true, errorKind: "transient",
         message: safeMessage((message ?? "本次余额查询失败。") + "显示上次成功查询的余额。", secrets) });
-      return;
+      return true;
     }
+    const safeWindows = windows?.filter(({ key, group }) =>
+      cleanText(key, secrets) === key && (!group || cleanText(group, secrets) === group));
     let next = snapshot(id, {
       ...values,
       ...(message && { message: safeMessage(message, secrets) }),
@@ -949,7 +961,7 @@ export class QuotaTracker {
     if (next.errorKind) {
       if (next.errorKind !== "transient") this.headerResults.delete(id);
       this.results.set(id, next);
-      return;
+      return true;
     }
     this.syncingHealthIds.add(id);
     try {
@@ -978,6 +990,7 @@ export class QuotaTracker {
     }
     this.results.set(id, next);
     this.trackBurnRate(next, Date.parse(next.checkedAt));
+    return true;
   }
 
   private async query(id: string, fingerprint: string, current: () => boolean, automatic: boolean): Promise<QuotaQuery | undefined> {
@@ -1051,11 +1064,14 @@ export class QuotaTracker {
           this.adapters, gateway, response.status, response.headers, html ? "" : body.text, secrets,
         );
         const message = classified.message ?? `上游返回 HTTP ${response.status}。`;
-        return classified.kind === "quota_exhausted"
+        const failure: QuotaQuery = classified.kind === "quota_exhausted"
           ? { values: { state: "exhausted", message }, runtimeError: { status: response.status, code }, secrets }
           : classified.kind === "rate_limited"
             ? unknown("本次余额查询受限，请稍后再试。", "transient")
             : unknown(message);
+        return response.status === 429 ? {
+          ...failure, throttledUntilMs: Date.parse(parseQuotaResponseHeaders(response.headers, { status: 429 })?.resetsAt ?? "") || 0,
+        } : failure;
       }
       if (body.truncated) return unknown("上游额度响应超过 64 KiB。");
       if (html) return unknown("上游返回了网页，请核对供应商地址。");

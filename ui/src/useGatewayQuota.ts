@@ -1,24 +1,55 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { GatewayProviderHealth } from "@hikoo-core/ai-law-contracts";
 import { i18n } from "@hikoo-core/ai-weaver-ui";
-import { useUiBridge, useUiEvent, type NoticeTone } from "@hikoo-core/ai-weaver-ui/react";
-import type { GatewayQuotaQueryResult, GatewayQuotaSnapshot } from "../../src/contract.js";
-import { errorText, type GatewayListItem, type GatewaysListResponse } from "./gateway-summary.js";
+import {
+  isSnapshotAutoRefreshSkippable,
+  resolveAutoRefreshResetsAt,
+  useAutoQuotaRefresh,
+  useUiBridge,
+  useUiEvent,
+  type AutoQuotaRefreshTarget,
+  type NoticeTone,
+} from "@hikoo-core/ai-weaver-ui/react";
+import type { GatewayQuotaQueryResult, GatewayQuotaSnapshot, ProviderAdapterInfo } from "../../src/contract.js";
+import { errorText, isProviderCredentialReady, type GatewayListItem, type GatewaysListResponse } from "./gateway-summary.js";
 import { gt } from "./i18n.js";
-import { localizeBackendQuotaMessage } from "./quota-adapter.js";
+import { canQueryProviderQuota, localizeBackendQuotaMessage } from "./quota-adapter.js";
 import { formatQuotaShortLabel, resolveQuotaDisplayState } from "./quota-presentation.js";
 
 const MAX_QUOTA_QUERY_BATCH = 200;
+const MAX_AUTO_GATEWAY_CONCURRENCY = 4;
 
 export interface UseGatewayQuotaOptions {
+  active?: boolean;
   selected: GatewayListItem | undefined;
   gateways: readonly GatewayListItem[];
+  adapters?: readonly ProviderAdapterInfo[];
   creatingRef: MutableRefObject<boolean>;
   dirtyRef: MutableRefObject<boolean>;
   setListState: Dispatch<SetStateAction<GatewaysListResponse>>;
   setSelected: Dispatch<SetStateAction<GatewayListItem | undefined>>;
   setStatus: (text: string, isError?: boolean) => void;
   setActionNotice: (notice: { tone: NoticeTone; text: string } | null) => void;
+}
+
+export function resolveGatewayAutoCheckedAt(quota?: GatewayQuotaSnapshot): string | null {
+  const raw = quota?.checkedAt?.trim();
+  return raw ? raw : null;
+}
+
+export function selectAutoRefreshGatewayProviders(
+  gateways: readonly GatewayListItem[],
+  adapters?: readonly ProviderAdapterInfo[],
+): GatewayListItem[] {
+  const hasAdapters = Boolean(adapters && adapters.length > 0);
+  return gateways.filter((gw) => {
+    if (gw.entryKind === "external" || gw.entryKind === "group") return false;
+    if (gw.authMode === "subscription") return false;
+    if (!isProviderCredentialReady(gw)) return false;
+    if (isSnapshotAutoRefreshSkippable(gw.quota)) return false;
+    if (hasAdapters && !canQueryProviderQuota(gw, adapters!)) return false;
+    return true;
+  });
 }
 
 type RefreshOutcome = "fresh" | "stale" | "error" | "unsupported" | "missing";
@@ -49,8 +80,10 @@ function reconcileHealthWithSnapshot(
 }
 
 export function useGatewayQuota({
+  active = true,
   selected,
   gateways,
+  adapters,
   creatingRef,
   dirtyRef,
   setListState,
@@ -183,6 +216,45 @@ export function useGatewayQuota({
     }
   }, []);
 
+  const autoQuotaTargets = useMemo<AutoQuotaRefreshTarget[]>(() => {
+    if (!bridge) return [];
+    return selectAutoRefreshGatewayProviders(gateways, adapters).map((gw) => ({
+      key: `gateway:${gw.id}`,
+      tier: "online",
+      checkedAt: resolveGatewayAutoCheckedAt(gw.quota),
+      resetsAt: resolveAutoRefreshResetsAt(gw.quota),
+      refresh: async () => {
+        const sessionGen = sessionGenRef.current;
+        const startVersions = new Map<string, number>([
+          [gw.id, observedVersionRef.current.get(gw.id) ?? 0],
+        ]);
+        const res = await bridge.invoke<GatewayQuotaQueryResult>("gateways.quota.get", {
+          ids: [gw.id],
+          refresh: true,
+          auto: true,
+        });
+        if (!mountedRef.current || sessionGen !== sessionGenRef.current) return null;
+        const snap = res?.snapshots?.find((s) => s.gatewayId === gw.id);
+        if (res?.snapshots?.length) {
+          const changed = res.snapshots.filter((item) => {
+            const cur = gatewaysRef.current.find((g) => g.id === item.gatewayId)?.quota;
+            return !cur || cur.checkedAt !== item.checkedAt || cur.state !== item.state;
+          });
+          if (changed.length > 0) {
+            applySnapshots(changed, { startVersions });
+          }
+        }
+        return snap?.checkedAt ?? null;
+      },
+    }));
+  }, [adapters, applySnapshots, bridge, gateways]);
+
+  const autoQuota = useAutoQuotaRefresh({
+    active,
+    targets: autoQuotaTargets,
+    maxConcurrency: MAX_AUTO_GATEWAY_CONCURRENCY,
+  });
+
   const handleRefreshProviderQuota = useCallback(
     async (providerId: string) => {
       if (!bridge || !providerId) return;
@@ -230,11 +302,13 @@ export function useGatewayQuota({
           throw notifiedError(msg);
         }
         if (outcome === "unsupported") {
+          autoQuota.markRefreshed(`gateway:${providerId}`);
           const msg = gt("gate.quota.hook.unsupported");
           setStatus(msg);
           setActionNotice({ tone: "info", text: msg });
           return;
         }
+        autoQuota.markRefreshed(`gateway:${providerId}`);
         if (displayState === "exhausted") {
           const msg = localizedMsg || gt("gate.quota.hook.exhausted");
           setStatus(msg, true);
@@ -260,7 +334,7 @@ export function useGatewayQuota({
         endRefreshIds(tokens);
       }
     },
-    [applySnapshots, beginRefreshIds, bridge, endRefreshIds, setActionNotice, setStatus],
+    [applySnapshots, autoQuota, beginRefreshIds, bridge, endRefreshIds, setActionNotice, setStatus],
   );
 
   const handleRefreshQuota = useCallback(async () => {
@@ -315,11 +389,15 @@ export function useGatewayQuota({
 
         for (const id of validIds) {
           const outcome = classifyRefreshSnapshot(byId.get(id));
-          if (outcome === "fresh") freshCount += 1;
-          else if (outcome === "stale") staleCount += 1;
+          if (outcome === "fresh") {
+            freshCount += 1;
+            autoQuota.markRefreshed(`gateway:${id}`);
+          } else if (outcome === "stale") staleCount += 1;
           else if (outcome === "error") failedCount += 1;
-          else if (outcome === "unsupported") unsupportedCount += 1;
-          else missingCount += 1;
+          else if (outcome === "unsupported") {
+            unsupportedCount += 1;
+            autoQuota.markRefreshed(`gateway:${id}`);
+          } else missingCount += 1;
         }
 
         const stalePart = staleCount > 0 ? gt("gate.quota.poolStalePart", { n: staleCount }) : "";
@@ -360,7 +438,7 @@ export function useGatewayQuota({
         endRefreshIds(tokens);
       }
     },
-    [applySnapshots, beginRefreshIds, bridge, endRefreshIds, setActionNotice, setStatus],
+    [applySnapshots, autoQuota, beginRefreshIds, bridge, endRefreshIds, setActionNotice, setStatus],
   );
 
   return {

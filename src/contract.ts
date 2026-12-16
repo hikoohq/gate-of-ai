@@ -369,6 +369,12 @@ export interface GatewayListItem {
   cachedModels?: GatewayCachedModels;
 }
 
+export interface GatewayQuotaQueryInput {
+  ids?: string[];
+  refresh?: boolean;
+  auto?: boolean;
+}
+
 export interface GatewayQuotaQueryResult {
   snapshots: GatewayQuotaSnapshot[];
 }

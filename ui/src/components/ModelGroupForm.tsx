@@ -197,7 +197,7 @@ export function ModelGroupForm({
       if (fetchedKeysRef.current.has(key)) continue;
       fetchedKeysRef.current.add(key);
       void bridge
-        .invoke<GatewayListItem>("gateways.get", { id })
+        .invoke<GatewayListItem>("gateways.get", { id, autoRefresh: false })
         .then((full) => {
           if (cancelled || !full.cachedModels) return;
           setCachedByProvider((prev) => ({ ...prev, [id]: full.cachedModels!.models }));

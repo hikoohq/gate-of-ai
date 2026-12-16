@@ -102,7 +102,11 @@ export interface PendingKeyReuseConfirm {
   submittedDraft: GatewayDraft;
 }
 
-export function useGatewayController() {
+export interface UseGatewayControllerOptions {
+  autoQuotaActive?: boolean;
+}
+
+export function useGatewayController(options: UseGatewayControllerOptions = {}) {
   const bridge = useUiBridge();
   const { preferences } = useUiPreferences();
 
@@ -230,7 +234,16 @@ export function useGatewayController() {
     handleRefreshPoolProviders,
     resetQuotaUi,
   } = useGatewayQuota({
-    selected, gateways: listState.gateways, creatingRef, dirtyRef, setListState, setSelected, setStatus, setActionNotice,
+    active: options.autoQuotaActive ?? true,
+    selected,
+    gateways: listState.gateways,
+    adapters,
+    creatingRef,
+    dirtyRef,
+    setListState,
+    setSelected,
+    setStatus,
+    setActionNotice,
   });
 
   const {
@@ -478,7 +491,9 @@ export function useGatewayController() {
     setRefreshing(true);
     try {
       const [listRes, adaptersRes, routingRes, mergePreviewRes] = await Promise.all([
-        bridge.invoke<GatewaysListResponse>("gateways.list"),
+        bridge.invoke<GatewaysListResponse>("gateways.list", {
+          autoRefresh: false,
+        }),
         bridge.invoke<{
           adapters: ProviderAdapterInfo[];
           subscriptionTargets?: SubscriptionTargetInfo[];
@@ -526,7 +541,10 @@ export function useGatewayController() {
             JSON.stringify({ ...current, cachedModels: undefined });
           setSelected(merged);
           if (changed && !dirtyRef.current) {
-            const full = await bridge.invoke<GatewayListItem>("gateways.get", { id: merged.id }).catch(() => merged);
+            const full = await bridge.invoke<GatewayListItem>("gateways.get", {
+              id: merged.id,
+              autoRefresh: false,
+            }).catch(() => merged);
             if (gen === editorGenRef.current && !dirtyRef.current && !creatingRef.current && selectedRef.current?.id === activeId) {
               openEditor(full);
             }
@@ -593,7 +611,10 @@ export function useGatewayController() {
       if (bridge && expiredIds.length > 0) {
         void Promise.all(
           expiredIds.map((id) =>
-            bridge.invoke<GatewayListItem>("gateways.get", { id }).catch(() => null),
+            bridge.invoke<GatewayListItem>("gateways.get", {
+              id,
+              autoRefresh: false,
+            }).catch(() => null),
           ),
         ).then((items) => {
           if (!mountedRef.current) return;
@@ -646,7 +667,10 @@ export function useGatewayController() {
       setTestResult(null);
       setMobileView("detail");
       setDesktopMode((prev) => (prev === "list" ? "split" : prev));
-      void bridge.invoke<GatewayListItem>("gateways.get", { id: gw.id }).catch(() => gw).then((full) => {
+      void bridge.invoke<GatewayListItem>("gateways.get", {
+        id: gw.id,
+        autoRefresh: false,
+      }).catch(() => gw).then((full) => {
         if (gen !== editorGenRef.current || dirtyRef.current) return;
         openEditor(full);
       });
@@ -1013,7 +1037,10 @@ export function useGatewayController() {
     setSavingSection(pending.section);
     setActionNotice(null);
     try {
-      const latest = await bridge.invoke<GatewayListItem>("gateways.get", { id: pending.gatewayId });
+      const latest = await bridge.invoke<GatewayListItem>("gateways.get", {
+        id: pending.gatewayId,
+        autoRefresh: false,
+      });
       if (!stillActive()) {
         setPendingKeyReuseConfirm(null);
         return;
@@ -1234,7 +1261,10 @@ export function useGatewayController() {
     setSelected((prev) => (!creatingRef.current && prev?.id === id ? reconcile(prev) : prev));
     if (bridge) {
       void bridge
-        .invoke<GatewayListItem>("gateways.get", { id })
+        .invoke<GatewayListItem>("gateways.get", {
+          id,
+          autoRefresh: false,
+        })
         .then((item) => {
           if (!mountedRef.current || !item) return;
           const healthById = item.health ? new Map([[item.id, item.health]]) : undefined;
