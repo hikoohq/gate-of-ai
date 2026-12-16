@@ -404,13 +404,15 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.deepEqual([hits.splice(0), (await app.get("a")).health.status], [["a", "a"], "healthy"]);
     status = 503;
     const { endpoint: priority } = await app.issue(await app.save("priority", group(["a", "b"], { failover: { retryableStatuses: [401, 503] } })));
+    for (const failures of [1, 2, 3]) {
+      assert.deepEqual(await (await post(priority)).json(), { route: "b" });
+      const { health } = await app.get("a");
+      assert.equal(health.consecutiveFailures, failures);
+      assert.equal(health.status, failures === 3 ? "cooldown" : "healthy");
+      assert.deepEqual(hits.splice(0), ["a", "a", "a", "a", "b"]);
+    }
     assert.deepEqual(await (await post(priority)).json(), { route: "b" });
-    assert.equal((await app.get("a")).health.status, "healthy");
-    assert.equal((await app.get("a")).health.consecutiveFailures, 2);
-    assert.deepEqual(await (await post(priority)).json(), { route: "b" });
-    assert.equal((await app.get("a")).health.status, "cooldown");
-    assert.deepEqual(await (await post(priority)).json(), { route: "b" });
-    assert.deepEqual(hits.splice(0), ["a", "a", "b", "a", "b", "b"]);
+    assert.deepEqual(hits.splice(0), ["b"]);
     // P0 #01: cooling primary with unready backup still probes primary instead of local 503.
     await app.save("unready", provider(origin + "/unready", { authMode: "api-key" }));
     const { endpoint: unreadyBackup } = await app.issue(await app.save("unready-backup", group(["a", "unready"])));
@@ -425,6 +427,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     status = 429;
     assert.deepEqual(await (await post(gated)).json(), { route: "b" });
     assert.deepEqual(hits.splice(0), ["a", "b"]);
+    assert.equal((await app.get("a")).health.status, "cooldown");
     await app.call("gateways.resetHealth", { id: "priority" });
     status = 401;
     assert.equal((await post(priority)).status, 401);

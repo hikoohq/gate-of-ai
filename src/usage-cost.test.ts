@@ -60,9 +60,9 @@ test("only successful group rescues count, including priority cooldown bypass", 
   const counts = async (gatewayId: string) => (await app.call<GatewayUsageSummary>("gateway.usage.summary", { gatewayId })).totals;
   const priority = await endpoint("priority", ["primary", "backup"]);
   const success = async (target: typeof priority, body = {}) => (await (await post(target, body)).json() as { id: string }).id;
-  for (let i = 0; i < 2; i++) assert.equal(await success(priority), "resp_backup");
+  for (let i = 0; i < 3; i++) assert.equal(await success(priority), "resp_backup");
   assert.equal(await success(priority, { previous_response_id: "resp_backup" }), "resp_backup");
-  assert.equal((await counts("priority")).failoverSaves, 2);
+  assert.equal((await counts("priority")).failoverSaves, 3);
   const rotated = await endpoint("rotated", ["fresh", "backup"], "round-robin");
   assert.deepEqual([await success(rotated), await success(rotated)], ["resp_fresh", "resp_backup"]);
   assert.equal((await counts("rotated")).failoverSaves, 0);

@@ -932,8 +932,10 @@ test("a reset query cycle releases the route and permits the next post-inference
   assert.equal(attempts, 2);
 
   status = 503;
-  assert.equal(await send(direct), 503);
-  assert.equal((await app.get("go")).health.status, "healthy");
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await send(direct), 503);
+    assert.equal((await app.get("go")).health.status, "healthy");
+  }
   assert.equal(await send(direct), 503);
   assert.equal((await app.get("go")).health.status, "cooldown");
   assert.equal(await send(), 503);
@@ -1113,9 +1115,9 @@ test("group quota tracks only observed routes, preserves health on failures, and
   assert.match(groupUpdate?.message ?? "", /\b2\/2\b/);
   assert.deepEqual(groupUpdate, groupAfter);
   failChat = true;
-  assert.deepEqual([(await post(endpoint)).status, chat.splice(0)], [200, ["a", "a", "b"]]);
-  assert.equal((await app.get("a")).health.status, "healthy");
-  assert.deepEqual([(await post(endpoint)).status, chat.splice(0)], [200, ["a", "b"]]);
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual([(await post(endpoint)).status, chat.splice(0)], [200, ["a", "a", "a", "a", "b"]]);
+  }
   const cooldown = (await app.get("a")).health;
   assert.equal(cooldown.status, "cooldown");
   await refreshQuota("a");

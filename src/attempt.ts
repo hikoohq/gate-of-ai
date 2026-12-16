@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isVortexError, unauthorized, type GatewayProviderHealth } from "@hikoo-core/ai-law-contracts";
+import { isVortexError, unauthorized } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol, ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import type { ResolvedProxyConfig } from "@hikoo-core/ai-tide-core/net";
 import { redactSecrets } from "./adapter-http.js";
@@ -20,10 +20,18 @@ import {
 } from "./upstream.js";
 import type { UsageAttribution, UsageRecordInput } from "./usage.js";
 
-export const SAME_ROUTE_MAX_RETRIES = 1;
-export const SAME_ROUTE_RETRY_DELAY_MS = 250;
+export const SAME_ROUTE_RETRY_DELAYS_MS = [300, 1_000, 2_500] as const;
+export const SAME_ROUTE_MAX_RETRIES = SAME_ROUTE_RETRY_DELAYS_MS.length;
+export const SAME_ROUTE_RETRY_DELAY_MS = SAME_ROUTE_RETRY_DELAYS_MS[0];
 // Caller-configured failover cannot retry these client errors. Subscription 401 uses the OAuth recovery path.
 export const NON_RETRYABLE_STATUSES: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 422]);
+
+export function computeSameRouteBackoffMs(retryIndex: number, configuredBaseMs: number, random = Math.random): number {
+  if (configuredBaseMs <= 0) return 0;
+  const delayMs = SAME_ROUTE_RETRY_DELAYS_MS[Math.min(retryIndex, SAME_ROUTE_MAX_RETRIES - 1)];
+  const scaled = delayMs * configuredBaseMs / SAME_ROUTE_RETRY_DELAY_MS;
+  return Math.max(1, Math.round(scaled * (0.8 + random() * 0.4)));
+}
 
 function abortableDelay(ms: number, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
@@ -216,8 +224,10 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
     usageOutcome.upstreamModel = diagBase.upstreamModel;
   };
 
-  const waitSameRouteRetry = async (): Promise<RouteAttemptResult | undefined> => {
-    const okToRetry = await abortableDelay(sameRouteRetryDelayMs, clientSignal);
+  const canRetrySameRoute = (retryIndex: number) => retryIndex < SAME_ROUTE_MAX_RETRIES &&
+    !forcedProbe && !res.headersSent && !clientSignal.aborted && isLeaseActive();
+  const waitSameRouteRetry = async (retryIndex: number): Promise<RouteAttemptResult | undefined> => {
+    const okToRetry = await abortableDelay(computeSameRouteBackoffMs(retryIndex, sameRouteRetryDelayMs), clientSignal);
     if (okToRetry && isLeaseActive()) return undefined;
     if (clientSignal.aborted) {
       usageOutcome.error = false;
@@ -288,34 +298,23 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
           secrets,
         );
         usageOutcome.errorCode = code;
-        let healthAfter: GatewayProviderHealth | undefined;
-        if (quotaCurrent()) {
-          healthAfter = health.recordFailure(provider.id, classified, upstream.status, code, cooldownMs);
-          quota.observeHeaders(savedProvider, upstream.headers, upstream.status, secrets);
-        }
-
         const transientHttp = classified.kind === "upstream_error" && classified.retryable;
         const retryableHttp = retryableStatuses
           ? retryableStatuses.has(upstream.status) || upstream.status === 498 || upstream.status === 529
             || Boolean(virtual && upstream.status >= 500)
           : true;
-        const shouldSameRouteRetry =
-          sameRetry < SAME_ROUTE_MAX_RETRIES &&
-          !forcedProbe &&
-          transientHttp &&
-          retryableHttp &&
-          (healthAfter === undefined || healthAfter.status === "healthy") &&
-          !res.headersSent &&
-          !clientSignal.aborted &&
-          isLeaseActive();
-        if (shouldSameRouteRetry) {
+        const shouldRetry = transientHttp && retryableHttp && canRetrySameRoute(sameRetry);
+        if (quotaCurrent()) {
+          if (!shouldRetry) health.recordFailure(provider.id, classified, upstream.status, code, cooldownMs);
+          quota.observeHeaders(savedProvider, upstream.headers, upstream.status, secrets);
+        }
+        if (shouldRetry) {
           errRead.rest?.destroy();
           upstream.destroy();
-          const stop = await waitSameRouteRetry();
+          const stop = await waitSameRouteRetry(sameRetry);
           if (stop) return stop;
           continue;
         }
-
         const canSwitchRoute =
           (subscription && upstream.status === 401) ||
           classified.kind === "quota_exhausted" ||
@@ -447,9 +446,15 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
       const isProxyAuth = dispatchErr?.code === "PROXY_AUTH_FAILED";
       const errCode = dispatchErr?.code ?? (timedOut ? UPSTREAM_TIMEOUT : UPSTREAM_UNAVAILABLE);
       usageOutcome.errorCode = errCode;
-      let healthAfter: GatewayProviderHealth | undefined;
+      const preFirstByteDrop = streamDrop !== undefined && waitForBody && !timedOut;
+      if (!isProxyAuth && (dispatchErr !== undefined || preFirstByteDrop) && canRetrySameRoute(sameRetry)) {
+        const stop = await waitSameRouteRetry(sameRetry);
+        if (stop) return stop;
+        continue;
+      }
+
       if (quotaCurrent()) {
-        healthAfter = health.recordFailure(
+        health.recordFailure(
           provider.id,
           isProxyAuth
             ? { kind: "auth_error", retryable: false, message: dispatchErr.message }
@@ -464,22 +469,6 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
         );
       }
 
-      const preFirstByteDrop = streamDrop !== undefined && waitForBody && !timedOut;
-      const shouldSameRouteRetry =
-        sameRetry < SAME_ROUTE_MAX_RETRIES &&
-        !forcedProbe &&
-        !isProxyAuth &&
-        (isConnect || preFirstByteDrop) &&
-        (healthAfter === undefined || healthAfter.status === "healthy") &&
-        !res.headersSent &&
-        !clientSignal.aborted &&
-        isLeaseActive();
-      if (shouldSameRouteRetry) {
-        const stop = await waitSameRouteRetry();
-        if (stop) return stop;
-        continue;
-      }
-
       return {
         kind: "dispatch_error",
         status: timedOut ? 504 : 502,
@@ -490,7 +479,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
             ? "Upstream request timed out."
             : "Unable to complete the upstream request.",
         stage: isConnect ? "connect" : "response",
-        canFailover: isConnect || (Boolean(virtual) && (timedOut || preFirstByteDrop)),
+        canFailover: isProxyAuth || isConnect || (Boolean(virtual) && (timedOut || preFirstByteDrop)),
         diagBase,
         usageOutcome,
       };
