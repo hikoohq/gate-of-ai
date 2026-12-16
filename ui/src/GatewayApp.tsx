@@ -377,17 +377,44 @@ function GatewayAppInner() {
                 ctrl.setStatus(`已卸载网关「${target.id}」，但本地列表刷新失败，请手动刷新。`, true);
               }
             }}
-            renderPostInstallActions={() => (
-              <Button
-                size="small"
-                variant="primary"
-                onClick={() => {
-                  void bridge?.invoke("shell.navigate", { pageId: "written-chat", section: "chat" }).catch(() => undefined);
-                }}
-              >
-                {gt("gate.market.goChat") || "去对话中使用"}
-              </Button>
-            )}
+            renderPostInstallActions={(pkg) => {
+              const gatewayTargets = pkg.targets.filter((item) => item.kind === "gateway");
+              return (
+                <>
+                  {gatewayTargets.map((target) => (
+                    <Button
+                      key={`gate-local-${target.id}`}
+                      size="small"
+                      variant="primary"
+                      onClick={() => {
+                        const local = ctrl.listState.gateways.find((gateway) => gateway.id === target.id);
+                        if (local) {
+                          handleJumpLocalGateway(local);
+                        } else {
+                          withAnyDiscardGuard(() => {
+                            setTab("providers");
+                            void ctrl.refresh(false, [target.id]);
+                          });
+                        }
+                      }}
+                    >
+                      {gt("gate.market.configureLocal") || "前往万径通配置密钥并启用"}
+                    </Button>
+                  ))}
+                  {surface !== "standalone" && (
+                    <Button
+                      size="small"
+                      variant="quiet"
+                      onClick={() => {
+                        void bridge?.invoke("shell.navigate", { pageId: "written-chat", section: "chat" }).catch(() => undefined);
+                      }}
+                    >
+                      {gt("gate.market.goChat") || "去对话中使用"}
+                    </Button>
+                  )}
+                </>
+              );
+            }}
           />
         </div>
       ),
