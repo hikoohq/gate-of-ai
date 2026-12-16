@@ -1,6 +1,6 @@
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { USAGE_RETENTION_DAYS, type GatewayUsageFeed, type UnifiedUsageLedgerQuery, type UnifiedUsageQuery } from "@hikoo-core/ai-law-contracts";
+import { resolveIdentityNameTemplate, USAGE_RETENTION_DAYS, type GatewayUsageFeed, type UnifiedUsageLedgerQuery, type UnifiedUsageQuery } from "@hikoo-core/ai-law-contracts";
 import { readCatalog, readGroup, type Gateway } from "@hikoo-core/ai-scroll-spec";
 import { isPathWithin, SerialQueue, writeJsonAtomic } from "@hikoo-core/ai-tide-core";
 import type {
@@ -114,9 +114,9 @@ export class UsageLabelDirectory {
       if (!cached || cached.expiresAt <= now) {
         const pending = readGroup(workspace.rootPath).then(group =>
           new Map(group?.members.map(member => {
-            const name = member.overrideName?.trim() || member.name;
+            const raw = member.overrideName?.trim() || member.name;
             const identity = member.identity ? catalog.identities.get(member.identity) ?? member.identity : member.harness;
-            return [member.id, name.replaceAll("{identity}", () => identity ?? "").trim() || member.id];
+            return [member.id, resolveIdentityNameTemplate(raw, identity, [member.id]) || member.id];
           })),
         () => new Map<string, string>());
         cached = { pending, expiresAt: now + MEMBER_NAMES_TTL_MS };
