@@ -643,8 +643,8 @@ export function GatewayCatalogTab({
                   adapters={ctrl.adapters}
                   diagnostics={proxy.diagnostics ?? []}
                   proxyStatus={proxy}
-                  actionNotice={ctrl.actionNotice}
                   testResult={ctrl.testResult}
+                  onDismissTestResult={ctrl.clearTestResult}
                   testing={ctrl.testing}
                   quotaRefreshing={ctrl.quotaRefreshing}
                   inspectorRef={inspectorRef}
@@ -691,14 +691,13 @@ export function GatewayCatalogTab({
                 subscriptionStatus={ctrl.subscriptionStatus}
                 subscriptionLoading={ctrl.subscriptionLoading}
                 subscriptionBusy={ctrl.subscriptionBusy}
-                subscriptionWarning={ctrl.subscriptionWarning}
                 onSubscriptionStart={() => void ctrl.handleSubscriptionStart()}
                 onSubscriptionCancel={() => void ctrl.handleSubscriptionCancel()}
                 onSubscriptionLogout={() => void ctrl.handleSubscriptionLogout()}
                 diagnostics={proxy.diagnostics ?? []}
                 proxyStatus={proxy}
-                actionNotice={ctrl.actionNotice}
                 testResult={ctrl.testResult}
+                onDismissTestResult={ctrl.clearTestResult}
                 saving={ctrl.saving}
                 testing={ctrl.testing}
                 testingProtocol={ctrl.testingProtocol}
@@ -709,6 +708,7 @@ export function GatewayCatalogTab({
                 onRefreshPoolProviders={(providerIds) => ctrl.handleRefreshPoolProviders(providerIds)}
                 apiKeyEditSeq={ctrl.apiKeyEditSeq}
                 proxyCredEditSeq={ctrl.proxyCredEditSeq}
+                presetResetTick={ctrl.presetResetTick}
                 inspectorRef={inspectorRef}
                 onOpenGlobalProxy={onOpenProxyTab}
                 onOpenUsageTab={onOpenUsageTab}
@@ -741,7 +741,6 @@ export function GatewayCatalogTab({
                 onDelete={() =>
                   ctrl.withDiscardGuard(() => {
                     if (!effectiveSelected || effectiveSelected.entryKind === "external") return;
-                    ctrl.setDeleteError(null);
                     ctrl.setDeleteTarget(effectiveSelected);
                   })
                 }

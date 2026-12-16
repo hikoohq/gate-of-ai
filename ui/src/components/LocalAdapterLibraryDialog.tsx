@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { isValidHikooId, type ProviderQuotaMode, type QuotaUnit } from "@hikoo-core/ai-law-contracts";
+import { type ProviderQuotaMode, type QuotaUnit } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   Button,
@@ -9,11 +9,14 @@ import {
   LightDialog,
   Notice,
   PaperSegmented,
+  ResourceIdField,
   Select,
   StatusBadge,
+  focusFormField,
   usePaperToast,
   useUiBridge,
   useUiLocale,
+  validateHikooIdInput,
   type PaperSegmentedOption,
   type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -103,34 +106,74 @@ const FORBIDDEN_DEFAULT_HEADERS = new Set([
   "refreshtoken", "refresh_token", "refresh-token", "oauthtoken", "oauth_token", "oauth-token",
 ]);
 
-function validateDefaultHeaders(draft: LocalAdapterFormDraft): string | null {
+function validateDefaultHeaders(draft: LocalAdapterFormDraft): { message: string; rowIdx: number } | null {
   const authHeader = draft.defaultAuthMode === "api-key" ? draft.defaultAuthHeader.trim().toLowerCase() : "";
   const seen = new Set<string>();
   const forbidden: string[] = [];
+  let forbiddenIdx = -1;
   const invalid: string[] = [];
+  let invalidIdx = -1;
   const duplicates: string[] = [];
-  for (const row of draft.defaultHeaders) {
+  let dupIdx = -1;
+  for (let idx = 0; idx < draft.defaultHeaders.length; idx += 1) {
+    const row = draft.defaultHeaders[idx];
     const key = row.key.trim();
     if (!key) {
-      if (row.value.trim()) return gt("gate.localAdapter.err.emptyHeaderKey");
+      if (row.value.trim()) return { message: gt("gate.localAdapter.err.emptyHeaderKey"), rowIdx: idx };
       continue;
     }
     const lower = key.toLowerCase();
     if (FORBIDDEN_DEFAULT_HEADERS.has(lower) || (authHeader && lower === authHeader)) {
+      if (forbiddenIdx < 0) forbiddenIdx = idx;
       forbidden.push(key);
       continue;
     }
     if (!HEADER_TOKEN_RE.test(key)) {
+      if (invalidIdx < 0) invalidIdx = idx;
       invalid.push(key);
       continue;
     }
-    if (seen.has(lower)) duplicates.push(key);
-    else seen.add(lower);
+    if (seen.has(lower)) {
+      if (dupIdx < 0) dupIdx = idx;
+      duplicates.push(key);
+    } else {
+      seen.add(lower);
+    }
   }
-  if (forbidden.length > 0) return gt("gate.localAdapter.err.forbiddenHeader", { keys: forbidden.join(", ") });
-  if (invalid.length > 0) return gt("gate.localAdapter.err.invalidHeader", { keys: invalid.join(", ") });
-  if (duplicates.length > 0) return gt("gate.localAdapter.err.dupHeader", { keys: duplicates.join(", ") });
+  if (forbidden.length > 0) {
+    return { message: gt("gate.localAdapter.err.forbiddenHeader", { keys: forbidden.join(", ") }), rowIdx: forbiddenIdx };
+  }
+  if (invalid.length > 0) {
+    return { message: gt("gate.localAdapter.err.invalidHeader", { keys: invalid.join(", ") }), rowIdx: invalidIdx };
+  }
+  if (duplicates.length > 0) {
+    return { message: gt("gate.localAdapter.err.dupHeader", { keys: duplicates.join(", ") }), rowIdx: dupIdx };
+  }
   return null;
+}
+
+function getRegionRowIdError(
+  regions: readonly RegionRow[],
+  idx: number,
+  submitAttempted: boolean,
+): string | null {
+  const row = regions[idx];
+  if (!row) return null;
+  const trimmed = row.id.trim();
+  const rowHasAny = Boolean(trimmed || row.label.trim() || row.upstreamUrl.trim());
+  if (!rowHasAny) return null;
+  if (!trimmed && !submitAttempted) return null;
+  const otherIds = new Set<string>();
+  for (let j = 0; j < regions.length; j += 1) {
+    if (j === idx) continue;
+    const other = regions[j]?.id.trim().toLowerCase();
+    if (other) otherIds.add(other);
+  }
+  const check = validateHikooIdInput(trimmed, {
+    required: rowHasAny,
+    existingIds: otherIds,
+  });
+  return check.valid ? null : check.message;
 }
 
 const QUOTA_UNIT_OPTIONS: readonly SelectOptionItem[] = [
@@ -331,38 +374,22 @@ export function LocalAdapterLibraryDialog({
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [errorSeq, setErrorSeq] = useState(0);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [formResetTick, setFormResetTick] = useState(0);
 
   const [deleteTarget, setDeleteTarget] = useState<LocalAdapterRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const loadSeqRef = useRef(0);
   const applyModeRef = useRef<"select" | "preset" | undefined>(undefined);
-  const formErrorRef = useRef<HTMLDivElement | null>(null);
 
-  const showFormError = useCallback((message: string) => {
-    setFormError(message);
-    setErrorSeq((n) => n + 1);
-  }, []);
-
-  useEffect(() => {
-    if (!formError) return;
-    const scrollToError = () => {
-      const el = formErrorRef.current;
-      if (!el) return;
-      const scroller = el.closest<HTMLElement>(".paper-drawer-body");
-      if (scroller) {
-        const top = Math.max(0, scroller.scrollTop + el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 48);
-        scroller.scrollTop = top;
-      } else {
-        el.scrollIntoView({ block: "center" });
-      }
-    };
-    scrollToError();
-    const raf = window.requestAnimationFrame(scrollToError);
-    return () => window.cancelAnimationFrame(raf);
-  }, [formError, errorSeq]);
+  const showFormError = useCallback(
+    (message: string, fieldId?: string) => {
+      toast.push({ tone: "error", text: message });
+      if (fieldId) focusFormField(fieldId);
+    },
+    [toast],
+  );
 
   const builtinAdapters = useMemo(
     () => adapters.filter((a) => a.source !== "local" && a.source !== "plugin"),
@@ -418,7 +445,8 @@ export function LocalAdapterLibraryDialog({
       setDerivedNotice(notice ?? null);
       setDeriveOpen(false);
       setDeriveQuery("");
-      setFormError(null);
+      setSubmitAttempted(false);
+      setFormResetTick((n) => n + 1);
       setAdvancedOpen(
         Object.values(nextDraft.protocolUpstreamUrls).some((v) => Boolean(v?.trim())) ||
           nextDraft.regionalEndpoints.length > 0,
@@ -441,7 +469,7 @@ export function LocalAdapterLibraryDialog({
     setMode("list");
     setEditingId(null);
     setFormDirty(false);
-    setFormError(null);
+    setSubmitAttempted(false);
     setDerivedNotice(null);
   }, []);
 
@@ -452,7 +480,7 @@ export function LocalAdapterLibraryDialog({
       setDeriveOpen(false);
       setDeriveQuery("");
       setFormDirty(false);
-      setFormError(null);
+      setSubmitAttempted(false);
       setDerivedNotice(null);
       applyModeRef.current = undefined;
       return;
@@ -546,15 +574,33 @@ export function LocalAdapterLibraryDialog({
 
   const handleSaveForm = async () => {
     if (!bridge || saving) return;
-    setFormError(null);
+    setSubmitAttempted(true);
+    if (!draft.name.trim()) return showFormError(gt("gate.localAdapter.err.nameRequired"), `${idPrefix}-name`);
     const id = draft.id.trim();
-    if (!isValidHikooId(id)) return showFormError(gt("gate.localAdapter.err.idRequired"));
-    if (mode === "create" && builtinIdSet.has(id)) return showFormError(gt("gate.localAdapter.err.idBuiltin"));
-    if (!draft.name.trim()) return showFormError(gt("gate.localAdapter.err.nameRequired"));
+    if (mode === "create") {
+      if (builtinIdSet.has(id)) return showFormError(gt("gate.localAdapter.err.idBuiltin"), `${idPrefix}-id`);
+      const idCheck = validateHikooIdInput(draft.id, { required: true, existingIds: takenIds });
+      if (!idCheck.valid) return showFormError(idCheck.message, `${idPrefix}-id`);
+    }
+    for (let idx = 0; idx < draft.regionalEndpoints.length; idx += 1) {
+      const regionErr = getRegionRowIdError(draft.regionalEndpoints, idx, true);
+      if (regionErr) {
+        setAdvancedOpen(true);
+        toast.push({ tone: "error", text: regionErr });
+        const targetId = `${idPrefix}-region-id-${idx}`;
+        window.requestAnimationFrame(() => focusFormField(targetId));
+        return;
+      }
+    }
     const headerErr = validateDefaultHeaders(draft);
-    if (headerErr) return showFormError(headerErr);
-    if (draft.quotaMode === "balance-api" && (!draft.quotaEndpoint.trim() || !draft.quotaRemainingPath.trim())) {
-      return showFormError(gt("gate.localAdapter.err.quotaQueryRequired"));
+    if (headerErr) return showFormError(headerErr.message, `${idPrefix}-hdr-key-${headerErr.rowIdx}`);
+    if (draft.quotaMode === "balance-api") {
+      if (!draft.quotaEndpoint.trim()) {
+        return showFormError(gt("gate.localAdapter.err.quotaQueryRequired"), `${idPrefix}-qep`);
+      }
+      if (!draft.quotaRemainingPath.trim()) {
+        return showFormError(gt("gate.localAdapter.err.quotaQueryRequired"), `${idPrefix}-qrem`);
+      }
     }
 
     const doc = buildDocumentFromDraft(draft);
@@ -606,7 +652,7 @@ export function LocalAdapterLibraryDialog({
       await loadLocalList();
     } catch (err) {
       setDeleteTarget(null);
-      setLoadError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setDeleting(false);
     }
@@ -827,11 +873,6 @@ export function LocalAdapterLibraryDialog({
             {mode === "create" && derivePicker}
 
             {derivedNotice && <Notice tone="info" text={derivedNotice} />}
-            {formError && (
-              <div ref={formErrorRef} data-form-error="true">
-                <Notice tone="error" text={formError} />
-              </div>
-            )}
 
             {/* Section 1: Identity & Protocol Endpoints */}
             <section className="gate-lad-section">
@@ -839,33 +880,45 @@ export function LocalAdapterLibraryDialog({
               <div className="sp-form">
                 <div className="sp-form-row">
                   <Field
-                    label={gt("gate.localAdapter.id.label")}
-                    htmlFor={`${idPrefix}-id`}
+                    label={gt("gate.localAdapter.name.label")}
+                    htmlFor={`${idPrefix}-name`}
                     required
-                    hint={mode === "create" ? gt("gate.localAdapter.id.hint") : undefined}
+                    error={submitAttempted && !draft.name.trim() ? gt("gate.localAdapter.err.nameRequired") : undefined}
+                    reserveMessageSlot
                   >
-                    <input
-                      id={`${idPrefix}-id`}
-                      name="adapterId"
-                      className="sp-input sp-input--mono"
-                      value={draft.id}
-                      readOnly={mode === "edit"}
-                      data-drawer-autofocus={mode === "create" ? "" : undefined}
-                      placeholder={gt("gate.localAdapter.id.ph")}
-                      onChange={(e) => patchDraft("id", e.target.value)}
-                    />
-                  </Field>
-                  <Field label={gt("gate.localAdapter.name.label")} htmlFor={`${idPrefix}-name`} required>
                     <input
                       id={`${idPrefix}-name`}
                       name="adapterName"
                       className="sp-input"
                       value={draft.name}
-                      data-drawer-autofocus={mode === "edit" ? "" : undefined}
+                      aria-invalid={Boolean(submitAttempted && !draft.name.trim()) || undefined}
+                      data-drawer-autofocus=""
                       placeholder={gt("gate.localAdapter.name.ph")}
                       onChange={(e) => patchDraft("name", e.target.value)}
                     />
                   </Field>
+                  <ResourceIdField
+                    id={`${idPrefix}-id`}
+                    name="adapterId"
+                    label={gt("gate.localAdapter.id.label")}
+                    value={draft.id}
+                    onChange={(nextId) => patchDraft("id", nextId)}
+                    sourceName={mode === "create" ? draft.name : undefined}
+                    fallbackPrefix="adapter"
+                    existingIds={mode === "create" ? takenIds : undefined}
+                    externalError={
+                      mode === "create" && builtinIdSet.has(draft.id.trim())
+                        ? gt("gate.localAdapter.err.idBuiltin")
+                        : undefined
+                    }
+                    required={mode === "create"}
+                    readOnly={mode === "edit"}
+                    showEmptyError={submitAttempted}
+                    hint={mode === "create" ? gt("gate.localAdapter.id.hint") : undefined}
+                    placeholder={gt("gate.localAdapter.id.ph")}
+                    resetKey={`${mode}:${editingId ?? "new"}:${formResetTick}`}
+                    reserveMessageSlot={2}
+                  />
                 </div>
 
                 <Field label={gt("gate.localAdapter.desc.label")} htmlFor={`${idPrefix}-desc`}>
@@ -963,45 +1016,65 @@ export function LocalAdapterLibraryDialog({
                           </Button>
                         )}
                       </div>
-                      {draft.regionalEndpoints.map((region, idx) => (
-                        <div key={idx} className="gate-lad-region-row">
-                          <input
-                            className="sp-input sp-input--mono"
-                            value={region.id}
-                            placeholder={gt("gate.localAdapter.regions.idPh")}
-                            aria-label={gt("gate.localAdapter.regions.idPh")}
-                            onChange={(e) => updateRegion(idx, { id: e.target.value })}
-                          />
-                          <input
-                            className="sp-input"
-                            value={region.label}
-                            placeholder={gt("gate.localAdapter.regions.labelPh")}
-                            aria-label={gt("gate.localAdapter.regions.labelPh")}
-                            onChange={(e) => updateRegion(idx, { label: e.target.value })}
-                          />
-                          <input
-                            className="sp-input sp-input--mono"
-                            value={region.upstreamUrl}
-                            placeholder={gt("gate.localAdapter.regions.urlPh")}
-                            aria-label={gt("gate.localAdapter.regions.urlPh")}
-                            onChange={(e) => updateRegion(idx, { upstreamUrl: e.target.value })}
-                          />
-                          <Button
-                            size="small"
-                            variant="quiet"
-                            iconOnly
-                            aria-label={gt("gate.common.remove")}
-                            onClick={() =>
-                              mutateDraft((prev) => ({
-                                ...prev,
-                                regionalEndpoints: prev.regionalEndpoints.filter((_, i) => i !== idx),
-                              }))
-                            }
-                          >
-                            <svg className="icon" aria-hidden="true"><use href="#i-trash" /></svg>
-                          </Button>
-                        </div>
-                      ))}
+                      {draft.regionalEndpoints.map((region, idx) => {
+                        const regionErr = getRegionRowIdError(draft.regionalEndpoints, idx, submitAttempted);
+                        const regionIdInput = `${idPrefix}-region-id-${idx}`;
+                        const regionMsgId = `${regionIdInput}-msg`;
+                        return (
+                          <div key={idx} className="gate-lad-region-item" data-invalid={regionErr ? "true" : undefined}>
+                            <div className="gate-lad-region-row">
+                              <input
+                                id={regionIdInput}
+                                className="sp-input sp-input--mono"
+                                value={region.id}
+                                placeholder={gt("gate.localAdapter.regions.idPh")}
+                                aria-label={gt("gate.localAdapter.regions.idPh")}
+                                aria-invalid={regionErr ? "true" : undefined}
+                                aria-describedby={regionMsgId}
+                                onChange={(e) => updateRegion(idx, { id: e.target.value })}
+                              />
+                              <input
+                                className="sp-input"
+                                value={region.label}
+                                placeholder={gt("gate.localAdapter.regions.labelPh")}
+                                aria-label={gt("gate.localAdapter.regions.labelPh")}
+                                onChange={(e) => updateRegion(idx, { label: e.target.value })}
+                              />
+                              <input
+                                className="sp-input sp-input--mono"
+                                value={region.upstreamUrl}
+                                placeholder={gt("gate.localAdapter.regions.urlPh")}
+                                aria-label={gt("gate.localAdapter.regions.urlPh")}
+                                onChange={(e) => updateRegion(idx, { upstreamUrl: e.target.value })}
+                              />
+                              <Button
+                                size="small"
+                                variant="quiet"
+                                iconOnly
+                                aria-label={gt("gate.common.remove")}
+                                onClick={() =>
+                                  mutateDraft((prev) => ({
+                                    ...prev,
+                                    regionalEndpoints: prev.regionalEndpoints.filter((_, i) => i !== idx),
+                                  }))
+                                }
+                              >
+                                <svg className="icon" aria-hidden="true"><use href="#i-trash" /></svg>
+                              </Button>
+                            </div>
+                            <p
+                              id={regionMsgId}
+                              className={`sp-field-slot sp-field-slot--1 ${regionErr ? "sp-field-error" : "sp-field-slot--empty"}`}
+                              data-state={regionErr ? "error" : "empty"}
+                              aria-live="polite"
+                              aria-atomic="true"
+                              title={regionErr ?? undefined}
+                            >
+                              {regionErr}
+                            </p>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 </details>
@@ -1090,6 +1163,7 @@ export function LocalAdapterLibraryDialog({
                   {draft.defaultHeaders.map((row, idx) => (
                     <div key={idx} className="gate-lad-kv-row">
                       <input
+                        id={`${idPrefix}-hdr-key-${idx}`}
                         className="sp-input sp-input--mono"
                         value={row.key}
                         placeholder={gt("gate.localAdapter.headers.keyPh")}

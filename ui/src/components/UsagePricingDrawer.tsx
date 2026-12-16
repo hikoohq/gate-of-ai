@@ -9,6 +9,7 @@ import {
   LightDialog,
   Notice,
   Select,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
   type CascadingModelOption,
@@ -140,14 +141,13 @@ export function UsagePricingDrawer({
 }: UsagePricingDrawerProps) {
   const locale = useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const idPrefix = useId();
   const [defaults, setDefaults] = useState<GatewayDefaultPricePreset[]>([]);
   const [rules, setRules] = useState<DraftRule[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
   const seqRef = useRef(0);
   const initRulesSigRef = useRef("[]");
   const pendingFocusKeyRef = useRef<string | null>(null);
@@ -158,8 +158,6 @@ export function UsagePricingDrawer({
     let cancelled = false;
     setLoaded(false);
     setLoading(true);
-    setError(null);
-    setFeedback(null);
     void bridge
       .invoke<GatewayPricingResponse>("gateway.pricing.get")
       .then((res) => {
@@ -173,7 +171,7 @@ export function UsagePricingDrawer({
       .catch((err) => {
         if (!cancelled) {
           setLoaded(false);
-          setError(errorText(err));
+          toast.push({ tone: "error", text: errorText(err) });
         }
       })
       .finally(() => {
@@ -182,7 +180,7 @@ export function UsagePricingDrawer({
     return () => {
       cancelled = true;
     };
-  }, [bridge, open]);
+  }, [bridge, open, toast]);
 
   useEffect(() => {
     const key = pendingFocusKeyRef.current;
@@ -242,9 +240,9 @@ export function UsagePricingDrawer({
       },
     ]);
     if (fromPresetLabel) {
-      setFeedback(gt("gate.pricing.copiedPreset", { label: fromPresetLabel }));
+      toast.push({ tone: "ok", text: gt("gate.pricing.copiedPreset", { label: fromPresetLabel }) });
     }
-  }, []);
+  }, [toast]);
 
   const updateRule = (localKey: string, patch: Partial<DraftRule>) => {
     setRules((prev) => prev.map((r) => (r.localKey === localKey ? { ...r, ...patch } : r)));
@@ -257,7 +255,6 @@ export function UsagePricingDrawer({
   const handleSave = async () => {
     if (!bridge || saving || !loaded) return;
     setSaving(true);
-    setError(null);
     try {
       const seenScopes = new Set<string>();
       const payloadRules = rules.map((r, idx) => {
@@ -293,7 +290,7 @@ export function UsagePricingDrawer({
       onSaved();
       onClose();
     } catch (err) {
-      setError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setSaving(false);
     }
@@ -373,15 +370,13 @@ export function UsagePricingDrawer({
       <form
         id={formId}
         className="sp-form"
+        noValidate
         onSubmit={(event) => {
           event.preventDefault();
           void handleSave();
         }}
       >
         <Notice tone="info" text={gt("gate.pricing.info")} />
-
-        {error && <Notice tone="error" text={error} />}
-        {feedback && <Notice tone="ok" text={feedback} />}
 
         <div className="gate-pricing-head">
           <span className="sp-field-label">{gt("gate.pricing.rulesHead", { count: rules.length })}</span>

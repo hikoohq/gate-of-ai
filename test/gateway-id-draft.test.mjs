@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { invalidArgument, isValidHikooId } from "@hikoo-core/ai-law-contracts";
+import { i18n, slugifyHikooId, validateHikooIdInput } from "@hikoo-core/ai-weaver-ui";
+import { formatVortexError } from "@hikoo-core/ai-weaver-ui/react";
+import { build } from "esbuild";
+
+const { outputFiles } = await build({
+  entryPoints: [fileURLToPath(new URL("../ui/src/gateway-draft.ts", import.meta.url))],
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  write: false,
+  plugins: [{
+    name: "resolve-hikoo-packages",
+    setup(builder) {
+      builder.onResolve({ filter: /^@hikoo-core\// }, ({ path }) => ({
+        path: import.meta.resolve(path), external: true,
+      }));
+    },
+  }],
+});
+const draftModuleUrl = `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`;
+const {
+  applySubscriptionTargetToDraft,
+  buildUniquePresetGatewayId,
+  createDraftFromGateway,
+  createInitialAutoPresetMeta,
+  errorText,
+  suggestDerivedGroupId,
+} = await import(draftModuleUrl);
+
+test("preset IDs normalize invalid characters and avoid reserved or occupied names", () => {
+  assert.equal(buildUniquePresetGatewayId(" My_Adapter "), "my-adapter");
+  assert.equal(buildUniquePresetGatewayId("___"), "provider");
+  assert.equal(buildUniquePresetGatewayId("AUX"), "aux-1");
+  assert.equal(buildUniquePresetGatewayId("AUX", new Set(["aux-1"])), "aux-2");
+  assert.equal(buildUniquePresetGatewayId("relay", new Set(["relay", "relay-2"])), "relay-3");
+});
+
+test("preset IDs fit the 64-character limit including collision suffixes", () => {
+  const fullId = "a".repeat(64);
+  assert.equal(buildUniquePresetGatewayId(`${fullId}extra`), fullId);
+
+  const prefix = "a".repeat(62);
+  const id = buildUniquePresetGatewayId(fullId, new Set([fullId, `${prefix}-2`]));
+  assert.equal(id, `${prefix}-3`);
+  assert.ok(isValidHikooId(id));
+});
+
+test("derived groups keep their group suffix and find the next available ID", () => {
+  const providerId = "a".repeat(64);
+  const base = suggestDerivedGroupId(providerId, new Set());
+  const occupied = new Set([base]);
+  const derived = suggestDerivedGroupId(providerId, occupied);
+  assert.ok(isValidHikooId(base));
+  assert.ok(isValidHikooId(derived));
+  assert.match(base, /-group$/);
+  assert.match(derived, /-group-2$/);
+  assert.ok(!occupied.has(derived));
+
+  const consecutive = new Set(["relay-group"]);
+  for (let suffix = 2; suffix <= 1000; suffix += 1) consecutive.add(`relay-group-${suffix}`);
+  assert.equal(suggestDerivedGroupId("relay", consecutive), "relay-group-1001");
+});
+
+test("subscription presets retain their suffix when the target ID is at the length limit", () => {
+  const targetId = `${"a".repeat(60)}-cli`;
+  const target = {
+    targetId,
+    displayName: "Subscription",
+    baseUrl: "https://fixture.invalid/v1",
+    protocols: ["openai-chat"],
+  };
+  const { draft } = applySubscriptionTargetToDraft(
+    createDraftFromGateway(undefined, "provider"),
+    target,
+    createInitialAutoPresetMeta(),
+    { fromPresetWall: true, existingIds: new Set([`${"a".repeat(60)}-sub`]) },
+  );
+  assert.match(draft.id, /-sub-2$/);
+  assert.ok(isValidHikooId(draft.id));
+  assert.equal(draft.subscriptionTarget, targetId);
+});
+
+test("gateway name and preset suggestions avoid the same occupied IDs", () => {
+  const existingIds = new Set(["relay", "relay-2"]);
+  assert.equal(validateHikooIdInput("relay", { existingIds }).code, "duplicate");
+
+  const fromName = slugifyHikooId("Relay", { fallbackPrefix: "gateway", existingIds });
+  assert.equal(fromName, buildUniquePresetGatewayId("relay", existingIds));
+  assert.equal(validateHikooIdInput(fromName, { existingIds }).code, "ok");
+});
+
+test("local adapter ID errors explain the ID rules in both locales", (t) => {
+  const initialLocale = i18n.get();
+  t.after(() => i18n.set(initialLocale));
+  const raw = "Invalid local adapter ID.";
+  const rpcError = invalidArgument(raw);
+
+  for (const [locale, idRules] of [
+    ["zh-CN", /小写字母.*数字.*连字符.*保留名/],
+    ["en", /lowercase letters.*digits.*hyphens.*no underscores.*reserved names/i],
+  ]) {
+    i18n.set(locale);
+    const message = formatVortexError(raw);
+    assert.match(message, idRules);
+    assert.ok(!message.includes(raw));
+    assert.equal(errorText(rpcError), message);
+  }
+});

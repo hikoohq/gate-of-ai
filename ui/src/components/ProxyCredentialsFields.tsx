@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Button, Field, Notice, StatusBadge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
+import { Button, Field, StatusBadge, usePaperToast, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
 import { errorText } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 import type { RevealNodeSecretResult } from "../network-types.js";
@@ -38,6 +38,7 @@ export function ProxyCredentialsFields({
   onChange,
 }: ProxyCredentialsFieldsProps) {
   useUiLocale();
+  const toast = usePaperToast();
   const id = useId();
   const singleSecret = mode !== "credentials";
   const { proxyUsername, proxyPassword, clearProxyAuth } = value;
@@ -48,7 +49,6 @@ export function ProxyCredentialsFields({
   const [revealed, setRevealed] = useState<{ username: string; password: string; uuid: string } | null>(null);
   const [busyReveal, setBusyReveal] = useState(false);
   const [copiedField, setCopiedField] = useState<"user" | "pass" | null>(null);
-  const [revealError, setRevealError] = useState<string | null>(null);
 
   const epochRef = useRef(0);
   const activeRef = useRef(active);
@@ -61,7 +61,6 @@ export function ProxyCredentialsFields({
     setRevealed(null);
     setBusyReveal(false);
     setCopiedField(null);
-    setRevealError(null);
   };
 
   useEffect(() => () => {
@@ -97,12 +96,11 @@ export function ProxyCredentialsFields({
     const epoch = epochRef.current;
     const reqKey = revealKey;
     setBusyReveal(true);
-    setRevealError(null);
     try {
       const res = await onReveal();
       if (epoch !== epochRef.current || !activeRef.current || keyRef.current !== reqKey) return;
       if (!res.configured) {
-        setRevealError(gt("gate.cred.revealEmpty"));
+        toast.push({ tone: "error", text: gt("gate.cred.revealEmpty") });
         return;
       }
       setRevealed({
@@ -112,7 +110,7 @@ export function ProxyCredentialsFields({
       });
     } catch (err) {
       if (epoch !== epochRef.current || !activeRef.current || keyRef.current !== reqKey) return;
-      setRevealError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       if (epoch === epochRef.current) setBusyReveal(false);
     }
@@ -124,7 +122,7 @@ export function ProxyCredentialsFields({
       setCopiedField(field);
       window.setTimeout(() => setCopiedField((cur) => (cur === field ? null : cur)), 1800);
     } catch {
-      setRevealError(gt("gate.common.clipboardFailed"));
+      toast.push({ tone: "error", text: gt("gate.common.clipboardFailed") });
     }
   };
 
@@ -255,7 +253,6 @@ export function ProxyCredentialsFields({
               </Button>
             </div>
           </div>
-          {revealError && <Notice tone="error" text={revealError} />}
           {revealed !== null ? (
             singleSecret ? (
               <div className="gate-secret-grid">

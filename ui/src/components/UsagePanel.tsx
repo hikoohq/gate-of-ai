@@ -127,7 +127,9 @@ export function UsagePanel({
       onStatus(resetMsg);
       toast.push({ tone: "ok", text: resetMsg });
     } catch (err) {
-      onStatus(errorText(err), true);
+      const msg = errorText(err);
+      onStatus(msg, true);
+      toast.push({ tone: "error", text: msg });
     } finally {
       setResetting(false);
     }

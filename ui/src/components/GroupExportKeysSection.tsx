@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, ConfigSectionCard, ConfirmDialog, Notice, PaperSegmented, SaveBoundaryPill, StatusBadge, useUiBridge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
+import { Button, ConfigSectionCard, ConfirmDialog, Notice, PaperSegmented, SaveBoundaryPill, StatusBadge, usePaperToast, useUiBridge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayProtocol } from "@hikoo-core/ai-law-contracts";
 import type { GatewayExportKey, GatewayRuntimeStatus } from "../../../src/contract.js";
 import { buildExportSnippet, type SnippetKind } from "../export-snippet.js";
@@ -42,6 +42,7 @@ export function GroupExportKeysSection({
 }: GroupExportKeysSectionProps) {
   const locale = useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const [keys, setKeys] = useState<GatewayExportKey[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -51,7 +52,6 @@ export function GroupExportKeysSection({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{ kind: "rotate" | "revoke"; key: GatewayExportKey } | null>(null);
   const [externalConfigOpen, setExternalConfigOpen] = useState(false);
-  const [errMsg, setErrMsg] = useState("");
   const scopeRef = useRef(0);
 
   const actualPort = proxyStatus.actualPort ?? proxyStatus.port;
@@ -60,21 +60,21 @@ export function GroupExportKeysSection({
 
   useEffect(() => {
     scopeRef.current += 1;
-    setKeys([]); setRevealed({}); setConfirmAction(null); setExternalConfigOpen(false); setErrMsg(""); setBusyId(null);
+    setKeys([]); setRevealed({}); setConfirmAction(null); setExternalConfigOpen(false); setBusyId(null);
     return () => { scopeRef.current += 1; };
   }, [groupId, active]);
 
   const loadKeys = useCallback(async () => {
     if (!bridge || !groupId) return;
     const seq = scopeRef.current;
-    setLoading(true); setErrMsg("");
+    setLoading(true);
     try {
       const res = await bridge.invoke<{ keys: GatewayExportKey[] }>("gateways.exportKeys.list", { groupId });
       if (scopeRef.current !== seq) return;
       setKeys(res?.keys ?? []);
-    } catch (err) { if (scopeRef.current === seq) setErrMsg(errorText(err)); }
+    } catch (err) { if (scopeRef.current === seq) toast.push({ tone: "error", text: errorText(err) }); }
     finally { if (scopeRef.current === seq) setLoading(false); }
-  }, [bridge, groupId]);
+  }, [bridge, groupId, toast]);
 
   useEffect(() => { if (active && groupId) void loadKeys(); }, [active, groupId, loadKeys]);
 
@@ -84,14 +84,18 @@ export function GroupExportKeysSection({
       setCopiedId(tag);
       onStatus(gt("gate.export.copiedStatus", { label }));
       window.setTimeout(() => setCopiedId((cur) => (cur === tag ? null : cur)), 1800);
-    } catch { onStatus(gt("gate.export.copyFailStatus", { label }), true); }
+    } catch {
+      const msg = gt("gate.export.copyFailStatus", { label });
+      onStatus(msg, true);
+      toast.push({ tone: "error", text: msg });
+    }
   };
 
   const runKeyOp = async (tag: string, fn: (seq: number) => Promise<void>) => {
     if (!bridge || busyId) return;
     const seq = scopeRef.current;
-    setBusyId(tag); setErrMsg("");
-    try { await fn(seq); } catch (err) { if (scopeRef.current === seq) setErrMsg(errorText(err)); }
+    setBusyId(tag);
+    try { await fn(seq); } catch (err) { if (scopeRef.current === seq) toast.push({ tone: "error", text: errorText(err) }); }
     finally { if (scopeRef.current === seq) setBusyId(null); }
   };
 
@@ -105,7 +109,7 @@ export function GroupExportKeysSection({
       if (scopeRef.current !== seq) return null;
       setRevealed((prev) => ({ ...prev, [keyId]: res.apiKey }));
       return res.apiKey;
-    } catch (err) { if (scopeRef.current === seq) setErrMsg(errorText(err)); return null; }
+    } catch (err) { if (scopeRef.current === seq) toast.push({ tone: "error", text: errorText(err) }); return null; }
     finally { if (scopeRef.current === seq) setBusyId(null); }
   };
 
@@ -191,7 +195,6 @@ export function GroupExportKeysSection({
             actions={<Button size="small" onClick={onJumpPortConfig}>{gt("gate.export.changePortBtn")}</Button>}
           />
         )}
-        {errMsg && <Notice tone="error" text={errMsg} />}
         <div className="gate-export-url-bar">
           <span className="gate-export-url-label">Base URL</span>
           <code className="gate-export-code">{`${baseUrl}/v1`}</code>

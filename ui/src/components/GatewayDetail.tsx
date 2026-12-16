@@ -20,10 +20,12 @@ import {
   SaveBoundaryPill,
   StatusBadge,
   UserTagEditor,
+  focusFormField,
+  usePaperToast,
   useUiLocale,
+  validateHikooIdInput,
   type ConfigSubTabItem,
   type LockedPreviewItem,
-  type NoticeTone,
   type StatusTone,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type {
@@ -52,7 +54,7 @@ import {
 import { gt } from "../i18n.js";
 import type { NetworkRoutingConfig } from "../network-types.js";
 import type { SubscriptionBusyAction } from "../useGatewaySubscription.js";
-import { DiagnosticsUsageSection, TestResultBanner, type GatewayTestResultView } from "./DiagnosticsUsageSection.js";
+import { DiagnosticsUsageSection, TestResultDialog, type GatewayTestResultView } from "./DiagnosticsUsageSection.js";
 import { ExternalGatewayReadonlyDetail } from "./ExternalGatewayReadonlyDetail.js";
 import { GatewayConnectionAuthForm, type DraftUpdater } from "./GatewayConnectionAuthForm.js";
 import { GatewayHeadersModelsForm } from "./GatewayHeadersModelsForm.js";
@@ -89,14 +91,13 @@ export interface GatewayDetailProps {
   subscriptionStatus: GatewayAuthStatus | null;
   subscriptionLoading: boolean;
   subscriptionBusy: SubscriptionBusyAction;
-  subscriptionWarning: string | null;
   onSubscriptionStart: () => void;
   onSubscriptionCancel: () => void;
   onSubscriptionLogout: () => void;
   diagnostics: GatewayDiagnosticEntry[];
   proxyStatus: GatewayRuntimeStatus;
-  actionNotice: { tone: NoticeTone; text: string } | null;
   testResult: GatewayTestResultView | null;
+  onDismissTestResult: () => void;
   saving: boolean;
   testing: boolean;
   testingProtocol: GatewayProtocol | null;
@@ -107,6 +108,7 @@ export interface GatewayDetailProps {
   onRefreshPoolProviders: (providerIds: readonly string[]) => void | Promise<unknown>;
   apiKeyEditSeq: number;
   proxyCredEditSeq: number;
+  presetResetTick?: number;
   inspectorRef?: RefObject<HTMLDivElement | null>;
   onOpenGlobalProxy: () => void;
   onOpenUsageTab: (gatewayId?: string) => void;
@@ -142,21 +144,42 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const {
     active, secretResetTick, editorKey, creating, createExiting = false, justCreated = false, selected, allGateways, allUserTags, draft, dirty,
     sectionDirty, savingSection, draftChangeToken, routing,
-    adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy, subscriptionWarning,
+    adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
-    diagnostics, proxyStatus, actionNotice, testResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, apiKeyEditSeq, proxyCredEditSeq, inspectorRef,
+    diagnostics, proxyStatus, testResult, onDismissTestResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, apiKeyEditSeq, proxyCredEditSeq, presetResetTick = 0, inspectorRef,
     onOpenGlobalProxy, onOpenUsageTab, onBack, onCancelCreate, onResetSection, onTest, onSave, onSaveSection, onSaveUserTags, onOpenPublish,
     onDelete, onDraftChange, onAdapterChange, onSelectPreset, onSelectSubscriptionPreset, onSwitchSourceMode, onOpenAdapterLibrary, collectRemoteDraft, onModelsFetched, onPickDefault,
     onPickMapping, onViewDefaultGroup, onDeriveCustomGroup, onStatus, onHealthResetDone, onCooldownExpired, onHealthError,
   } = props;
 
   const locale = useUiLocale();
+  const toast = usePaperToast();
   const subtabPrefix = useId();
+  const idFieldId = `${subtabPrefix}-resource-id`;
   const [subTab, setSubTab] = useState<ProviderSubTab>("conn");
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+
+  const existingGatewayIds = useMemo(
+    () => new Set(allGateways.map((g) => g.id)),
+    [allGateways],
+  );
 
   useEffect(() => {
     setSubTab("conn");
-  }, [selected?.id, creating]);
+    setSubmitAttempted(false);
+  }, [selected?.id, creating, editorKey]);
+
+  const handleCreateSave = () => {
+    if (groupExternalBlocked || saving) return;
+    setSubmitAttempted(true);
+    const idCheck = validateHikooIdInput(draft.id, { required: true, existingIds: existingGatewayIds });
+    if (!idCheck.valid) {
+      toast.push({ tone: "error", text: idCheck.message });
+      focusFormField(idFieldId);
+      return;
+    }
+    onSave();
+  };
 
   useEffect(() => {
     if (!creating || !onCancelCreate) return;
@@ -411,7 +434,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
       saving={saving}
       canSave={!groupExternalBlocked}
       saveLabel={gt("gate.common.saveAndCreate")}
-      onSave={onSave}
+      onSave={handleCreateSave}
       onCancel={onCancelCreate}
     />
   );
@@ -526,9 +549,9 @@ export function GatewayDetail(props: GatewayDetailProps) {
         meta={
           creating ? (
             <SaveBoundaryPill state="pending" label={gt("gate.detail.pill.draft")} />
-          ) : dirty ? (
-            <SaveBoundaryPill state="dirty" />
-          ) : undefined
+          ) : (
+            <SaveBoundaryPill state={dirty ? "dirty" : "active"} />
+          )
         }
         actions={
           <>
@@ -583,7 +606,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 data-action="save"
                 busy={saving}
                 disabled={groupExternalBlocked}
-                onClick={onSave}
+                onClick={handleCreateSave}
               >
                 {gt("gate.common.saveAndCreate")}
               </Button>
@@ -657,11 +680,9 @@ export function GatewayDetail(props: GatewayDetailProps) {
         </div>
       )}
 
-      {(groupExternalBlocked || actionNotice || testResult) && (
+      {groupExternalBlocked && (
         <div className="gate-inspector-notices">
-          {groupExternalBlocked && <Notice tone="error" text={groupExternalBlockedMessage} />}
-          {actionNotice && <Notice tone={actionNotice.tone} text={actionNotice.text} />}
-          {testResult && <TestResultBanner testResult={testResult} />}
+          <Notice tone="error" text={groupExternalBlockedMessage} />
         </div>
       )}
 
@@ -702,7 +723,11 @@ export function GatewayDetail(props: GatewayDetailProps) {
                   selected={selected}
                   draft={draft}
                   allGateways={allGateways}
+                  existingGatewayIds={existingGatewayIds}
                   adapters={adapters}
+                  idFieldId={creating ? idFieldId : undefined}
+                  showIdEmptyError={submitAttempted}
+                  idResetKey={creating ? `${editorKey}:${presetResetTick}` : editorKey}
                   testing={testing}
                   quotaRefreshingIds={quotaRefreshingIds}
                   onRefreshProviderQuota={onRefreshProviderQuota}
@@ -774,11 +799,14 @@ export function GatewayDetail(props: GatewayDetailProps) {
               selected={selected}
               draft={draft}
               adapters={adapters}
+              existingGatewayIds={existingGatewayIds}
+              idFieldId={idFieldId}
+              showIdEmptyError={submitAttempted}
+              idResetKey={`${editorKey}:${presetResetTick}`}
               subscriptionTargets={subscriptionTargets}
               subscriptionStatus={subscriptionStatus}
               subscriptionLoading={subscriptionLoading}
               subscriptionBusy={subscriptionBusy}
-              subscriptionWarning={subscriptionWarning}
               onSubscriptionStart={onSubscriptionStart}
               onSubscriptionCancel={onSubscriptionCancel}
               onSubscriptionLogout={onSubscriptionLogout}
@@ -880,7 +908,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
                     subscriptionStatus={subscriptionStatus}
                     subscriptionLoading={subscriptionLoading}
                     subscriptionBusy={subscriptionBusy}
-                    subscriptionWarning={subscriptionWarning}
                     basicFootHint={connBasicFoot.hint}
                     basicFootActions={connBasicFoot.actions}
                     authFootHint={connAuthFoot.hint}
@@ -983,6 +1010,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
           />
         )}
       </div>
+
+      <TestResultDialog testResult={testResult} onClose={onDismissTestResult} />
     </div>
   );
 }

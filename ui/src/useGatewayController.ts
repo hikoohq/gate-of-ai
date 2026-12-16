@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GatewayProviderHealth } from "@hikoo-core/ai-law-contracts";
 import type { GatewayEntryKind, GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
-import { sound, useUiBridge, useUiEvent, useUiPreferences, type ListDetailMode, type NoticeTone } from "@hikoo-core/ai-weaver-ui/react";
+import { sound, usePaperToast, useUiBridge, useUiEvent, useUiPreferences, type ListDetailMode, type NoticeTone } from "@hikoo-core/ai-weaver-ui/react";
 import type {
   GatewayCachedModels,
   GatewayQuotaQueryResult,
@@ -54,7 +54,7 @@ import {
   resolvePeriodicExhaustionResetMs,
   resolveRateLimitRecoveryMs,
 } from "./quota-presentation.js";
-import { formatProbeFailureSummary, type GatewayTestResultView } from "./components/DiagnosticsUsageSection.js";
+import { formatProbeFailureSummary, formatTestResultSummary, type GatewayTestResultView } from "./components/DiagnosticsUsageSection.js";
 import { useGatewayQuota } from "./useGatewayQuota.js";
 import { useGatewaySubscription } from "./useGatewaySubscription.js";
 
@@ -108,6 +108,7 @@ export interface UseGatewayControllerOptions {
 
 export function useGatewayController(options: UseGatewayControllerOptions = {}) {
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const { preferences } = useUiPreferences();
 
   const [listState, setListState] = useState<GatewaysListResponse>(EMPTY_LIST);
@@ -130,8 +131,14 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const [lastSync, setLastSync] = useState<Date | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [statusIsError, setStatusIsError] = useState(false);
-  const [actionNotice, setActionNotice] = useState<{ tone: NoticeTone; text: string } | null>(null);
+  const setActionNotice = useCallback(
+    (next: { tone: NoticeTone; text: string } | null) => {
+      if (next) toast.push({ tone: next.tone, text: next.text });
+    },
+    [toast],
+  );
   const [testResult, setTestResult] = useState<GatewayTestResultView | null>(null);
+  const clearTestResult = useCallback(() => setTestResult(null), []);
 
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -141,12 +148,12 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const [mergeCandidates, setMergeCandidates] = useState<GatewayMergeCandidateGroup[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<GatewayListItem | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [pendingDiscard, setPendingDiscard] = useState<(() => void) | null>(null);
   const [pendingKeyReuseConfirm, setPendingKeyReuseConfirm] = useState<PendingKeyReuseConfirm | null>(null);
 
   const [apiKeyEditSeq, setApiKeyEditSeq] = useState(0);
   const [proxyCredEditSeq, setProxyCredEditSeq] = useState(0);
+  const [presetResetTick, setPresetResetTick] = useState(0);
   const [editorGen, setEditorGen] = useState(0);
 
   const baselineDraft = useMemo(
@@ -250,7 +257,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     subscriptionStatus,
     subscriptionLoading,
     subscriptionBusy,
-    subscriptionWarning,
     handleSubscriptionStart,
     handleSubscriptionCancel,
     handleSubscriptionLogout,
@@ -763,6 +769,9 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       });
       draftRef.current = reconciled.draft;
       setDraft(reconciled.draft);
+      if (creatingRef.current && reconciled.draft.id !== prev.id) {
+        setPresetResetTick((n) => n + 1);
+      }
       if (reconciled.clearedApiKey || (prev.apiKey && !reconciled.draft.apiKey)) {
         setApiKeyEditSeq((n) => n + 1);
         setSecretResetTick((n) => n + 1);
@@ -802,6 +811,9 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
             fromPresetWall: creatingRef.current,
           });
           presetMetaRef.current = applied.meta;
+          if (creatingRef.current && applied.draft.id !== prev.id) {
+            setPresetResetTick((n) => n + 1);
+          }
           return applied.draft;
         },
         { invalidateTest: true, touchAuth: true, bumpApiKeySeq: true, subLink: "enter" },
@@ -1174,7 +1186,12 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         ...(payload.proxyPassword ? { proxyPassword: payload.proxyPassword } : {}),
       });
       if (gen !== testGenRef.current) return;
-      setTestResult(protocol ? { ...result, testedIngressProtocol: protocol } : result);
+      const viewResult: GatewayTestResultView = protocol ? { ...result, testedIngressProtocol: protocol } : result;
+      const isRichTestTable = Boolean(
+        result.groupResults || (result.protocolResults && result.protocolResults.length > 1),
+      );
+      setTestResult(isRichTestTable ? viewResult : null);
+      toast.push(formatTestResultSummary(viewResult, preferences.locale || "zh-CN"));
       if (result.ok) {
         sound.play("chime");
       } else {
@@ -1193,19 +1210,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       await refresh(true);
     } catch (error) {
       if (gen !== testGenRef.current) return;
-      const code = errorDetailsCode(error);
       const message = errorText(error);
-      setTestResult({
-        ok: false,
-        latencyMs: 0,
-        testedUrl: String(
-          (protocol ? draft.endpoints[protocol]?.upstreamUrl : undefined) ??
-            payload.document.upstreamUrl ??
-            `group://${payload.id || "draft"}`,
-        ),
-        errorCode: code ?? (error as { code?: string }).code,
-        error: message,
-      });
       setStatus(message, true);
       setActionNotice({ tone: "error", text: message });
     } finally {
@@ -1214,12 +1219,11 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         setTestingProtocol(null);
       }
     }
-  }, [bridge, creating, draft, refresh, selected, setStatus, testing]);
+  }, [bridge, creating, draft, preferences.locale, refresh, selected, setActionNotice, setStatus, testing, toast]);
 
   const handleConfirmDelete = useCallback(async () => {
     if (!bridge || !deleteTarget || deleting) return;
     setDeleting(true);
-    setDeleteError(null);
     try {
       const wasGroup = deleteTarget.entryKind === "group";
       const deletedId = deleteTarget.id;
@@ -1229,15 +1233,17 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         clearSelection();
       }
       await refresh(false);
-      setStatus(wasGroup ? gt("gate.ctrl.deletedGroup") : gt("gate.ctrl.deletedProvider"));
+      const deletedMsg = wasGroup ? gt("gate.ctrl.deletedGroup") : gt("gate.ctrl.deletedProvider");
+      setStatus(deletedMsg);
+      toast.push({ tone: "ok", text: deletedMsg });
     } catch (error) {
       const message = errorText(error);
-      setDeleteError(message);
       setStatus(message, true);
+      toast.push({ tone: "error", text: message });
     } finally {
       setDeleting(false);
     }
-  }, [bridge, clearSelection, deleteTarget, deleting, refresh, setStatus]);
+  }, [bridge, clearSelection, deleteTarget, deleting, refresh, setStatus, toast]);
 
   const handleCooldownExpired = useCallback((id: string) => {
     const now = Date.now();
@@ -1458,12 +1464,12 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     sectionDirty, savingSection, draftChangeToken,
     desktopMode, setDesktopMode, mobileView, setMobileView,
     usageRefreshSeq, setUsageRefreshSeq, secretResetTick, bumpSecretResetTick,
-    lastSync, statusMessage, statusIsError, setStatus, actionNotice, setActionNotice, testResult,
-    refreshing, saving, testing, testingProtocol, mergeCandidates, quotaRefreshing, quotaRefreshingIds, subscriptionStatus, subscriptionLoading, subscriptionBusy, subscriptionWarning,
-    deleteTarget, setDeleteTarget, deleting, deleteError, setDeleteError,
+    lastSync, statusMessage, statusIsError, setStatus, setActionNotice, testResult, clearTestResult,
+    refreshing, saving, testing, testingProtocol, mergeCandidates, quotaRefreshing, quotaRefreshingIds, subscriptionStatus, subscriptionLoading, subscriptionBusy,
+    deleteTarget, setDeleteTarget, deleting,
     pendingDiscard, setPendingDiscard, requestDiscard, confirmDiscard,
     pendingKeyReuseConfirm, handleConfirmKeyReuse, handleCancelKeyReuse,
-    apiKeyEditSeq, proxyCredEditSeq,
+    apiKeyEditSeq, proxyCredEditSeq, presetResetTick,
     editorGen, providerCount, groupCount, attentionCount, allUserTags,
     openEditor, startDerivedGroup, handleResetDraft, handleResetSection, clearSelection, cancelCreate, withDiscardGuard, refresh,
     handleSelectGateway, handleDraftChange, handleAdapterChange, handleSelectPreset, handleSelectSubscriptionPreset, handleSwitchSourceMode, handleSave, handleSaveSection,

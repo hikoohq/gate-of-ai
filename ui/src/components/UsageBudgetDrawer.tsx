@@ -7,6 +7,8 @@ import {
   fmtUsd,
   LightDialog,
   Notice,
+  focusFormField,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -32,19 +34,20 @@ function parseOptionalNonNeg(raw: string): number | null {
 export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudgetDrawerProps) {
   useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const prefix = useId();
   const [dailyUsd, setDailyUsd] = useState("");
   const [monthlyUsd, setMonthlyUsd] = useState("");
   const [dailyTokens, setDailyTokens] = useState("");
   const [monthlyTokens, setMonthlyTokens] = useState("");
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<"dailyUsd" | "monthlyUsd" | "dailyTokens" | "monthlyTokens", string>>>({});
   const initRef = useRef({ dailyUsd: "", monthlyUsd: "", dailyTokens: "", monthlyTokens: "" });
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    setError(null);
+    setFieldErrors({});
     const apply = (cfg?: GatewayUsageBudgetConfig) => {
       if (cancelled) return;
       const next = {
@@ -78,17 +81,31 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
 
   const handleSave = async () => {
     if (!bridge || saving) return;
-    setError(null);
-    let payload: Omit<GatewayUsageBudgetConfig, "specVersion" | "updatedAt">;
-    try {
-      payload = {
-        dailyUsd: parseOptionalNonNeg(dailyUsd),
-        monthlyUsd: parseOptionalNonNeg(monthlyUsd),
-        dailyTokens: parseOptionalNonNeg(dailyTokens),
-        monthlyTokens: parseOptionalNonNeg(monthlyTokens),
-      };
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    const nextErrors: Partial<Record<"dailyUsd" | "monthlyUsd" | "dailyTokens" | "monthlyTokens", string>> = {};
+    let firstInvalidId: string | null = null;
+    const tryParse = (
+      key: "dailyUsd" | "monthlyUsd" | "dailyTokens" | "monthlyTokens",
+      raw: string,
+      fieldId: string,
+    ): number | null => {
+      try {
+        return parseOptionalNonNeg(raw);
+      } catch (err) {
+        nextErrors[key] = err instanceof Error ? err.message : String(err);
+        if (!firstInvalidId) firstInvalidId = fieldId;
+        return null;
+      }
+    };
+    const payload: Omit<GatewayUsageBudgetConfig, "specVersion" | "updatedAt"> = {
+      dailyUsd: tryParse("dailyUsd", dailyUsd, `${prefix}-dusd`),
+      monthlyUsd: tryParse("monthlyUsd", monthlyUsd, `${prefix}-musd`),
+      dailyTokens: tryParse("dailyTokens", dailyTokens, `${prefix}-dtok`),
+      monthlyTokens: tryParse("monthlyTokens", monthlyTokens, `${prefix}-mtok`),
+    };
+    setFieldErrors(nextErrors);
+    if (firstInvalidId) {
+      toast.push({ tone: "error", text: gt("gate.budget.invalidNum") });
+      focusFormField(firstInvalidId);
       return;
     }
     setSaving(true);
@@ -97,7 +114,7 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
       onSaved();
       onClose();
     } catch (err) {
-      setError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setSaving(false);
     }
@@ -147,7 +164,13 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
         )}
 
         <div className="sp-form-row">
-          <Field label={gt("gate.budget.dailyUsd")} htmlFor={`${prefix}-dusd`} hint={gt("gate.budget.dailyUsdHint")}>
+          <Field
+            label={gt("gate.budget.dailyUsd")}
+            htmlFor={`${prefix}-dusd`}
+            hint={gt("gate.budget.dailyUsdHint")}
+            error={fieldErrors.dailyUsd}
+            reserveMessageSlot
+          >
             <input
               id={`${prefix}-dusd`}
               className="sp-input sp-input--mono"
@@ -156,11 +179,21 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               step="0.5"
               data-drawer-autofocus=""
               value={dailyUsd}
+              aria-invalid={fieldErrors.dailyUsd ? "true" : undefined}
               placeholder={gt("gate.common.unlimited")}
-              onChange={(e) => setDailyUsd(e.target.value)}
+              onChange={(e) => {
+                setDailyUsd(e.target.value);
+                if (fieldErrors.dailyUsd) setFieldErrors((prev) => ({ ...prev, dailyUsd: undefined }));
+              }}
             />
           </Field>
-          <Field label={gt("gate.budget.monthlyUsd")} htmlFor={`${prefix}-musd`} hint={gt("gate.budget.monthlyUsdHint")}>
+          <Field
+            label={gt("gate.budget.monthlyUsd")}
+            htmlFor={`${prefix}-musd`}
+            hint={gt("gate.budget.monthlyUsdHint")}
+            error={fieldErrors.monthlyUsd}
+            reserveMessageSlot
+          >
             <input
               id={`${prefix}-musd`}
               className="sp-input sp-input--mono"
@@ -168,14 +201,24 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               min={0}
               step="1"
               value={monthlyUsd}
+              aria-invalid={fieldErrors.monthlyUsd ? "true" : undefined}
               placeholder={gt("gate.common.unlimited")}
-              onChange={(e) => setMonthlyUsd(e.target.value)}
+              onChange={(e) => {
+                setMonthlyUsd(e.target.value);
+                if (fieldErrors.monthlyUsd) setFieldErrors((prev) => ({ ...prev, monthlyUsd: undefined }));
+              }}
             />
           </Field>
         </div>
 
         <div className="sp-form-row">
-          <Field label={gt("gate.budget.dailyTok")} htmlFor={`${prefix}-dtok`} hint={gt("gate.budget.dailyTokHint")}>
+          <Field
+            label={gt("gate.budget.dailyTok")}
+            htmlFor={`${prefix}-dtok`}
+            hint={gt("gate.budget.dailyTokHint")}
+            error={fieldErrors.dailyTokens}
+            reserveMessageSlot
+          >
             <input
               id={`${prefix}-dtok`}
               className="sp-input sp-input--mono"
@@ -183,11 +226,21 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               min={0}
               step="100000"
               value={dailyTokens}
+              aria-invalid={fieldErrors.dailyTokens ? "true" : undefined}
               placeholder={gt("gate.common.unlimited")}
-              onChange={(e) => setDailyTokens(e.target.value)}
+              onChange={(e) => {
+                setDailyTokens(e.target.value);
+                if (fieldErrors.dailyTokens) setFieldErrors((prev) => ({ ...prev, dailyTokens: undefined }));
+              }}
             />
           </Field>
-          <Field label={gt("gate.budget.monthlyTok")} htmlFor={`${prefix}-mtok`} hint={gt("gate.budget.monthlyTokHint")}>
+          <Field
+            label={gt("gate.budget.monthlyTok")}
+            htmlFor={`${prefix}-mtok`}
+            hint={gt("gate.budget.monthlyTokHint")}
+            error={fieldErrors.monthlyTokens}
+            reserveMessageSlot
+          >
             <input
               id={`${prefix}-mtok`}
               className="sp-input sp-input--mono"
@@ -195,13 +248,15 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               min={0}
               step="1000000"
               value={monthlyTokens}
+              aria-invalid={fieldErrors.monthlyTokens ? "true" : undefined}
               placeholder={gt("gate.common.unlimited")}
-              onChange={(e) => setMonthlyTokens(e.target.value)}
+              onChange={(e) => {
+                setMonthlyTokens(e.target.value);
+                if (fieldErrors.monthlyTokens) setFieldErrors((prev) => ({ ...prev, monthlyTokens: undefined }));
+              }}
             />
           </Field>
         </div>
-
-        {error && <Notice tone="error" text={error} />}
       </div>
     </LightDialog>
   );

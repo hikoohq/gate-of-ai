@@ -338,7 +338,6 @@ test("TODO #10 GatewayConnectionAuthForm converges auth UI per preset without 3-
     subscriptionStatus: null,
     subscriptionLoading: false,
     subscriptionBusy: null,
-    subscriptionWarning: null,
     onSubscriptionStart: () => {},
     onSubscriptionCancel: () => {},
     onSubscriptionLogout: () => {},

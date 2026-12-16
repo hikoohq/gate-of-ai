@@ -8,6 +8,7 @@ import {
   PaperSegmented,
   Select,
   StatusBadge,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
   type SelectOptionItem,
@@ -106,6 +107,7 @@ export function ExternalConfigDialog({
 }: ExternalConfigDialogProps) {
   const locale = useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const idPrefix = useId();
   const preferredIngressProtocol: GatewayProtocol =
     routeNativeProtocols?.[0] ?? groupProtocol ?? "openai-chat";
@@ -138,20 +140,17 @@ export function ExternalConfigDialog({
   const [writing, setWriting] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [lastWriteRestartRequired, setLastWriteRestartRequired] = useState<boolean | undefined>(undefined);
-  const [actionNotice, setActionNotice] = useState<{ title: string; text: string } | null>(null);
-  const [actionError, setActionError] = useState<string>("");
 
   // Controlled L3 experimental wizard execution state (scoped to exact target + key + model)
   const [runningWizard, setRunningWizard] = useState(false);
   const [l3WizardResult, setL3WizardResult] = useState<ExternalConfigWizardResult | null>(null);
   const [l3WizardResultKey, setL3WizardResultKey] = useState<string>("");
-  const [l3WizardError, setL3WizardError] = useState<string>("");
 
   // Independent 15s connectivity probe state (scoped strictly to selected target + key + model + protocol)
   const [probing, setProbing] = useState(false);
   const [probeSecondsLeft, setProbeSecondsLeft] = useState(0);
   const [probeResult, setProbeResult] = useState<ExportKeyProbeResult | null>(null);
-  const [probeError, setProbeError] = useState("");
+  const [probeFailed, setProbeFailed] = useState(false);
 
   // Copy feedback for non-sensitive URL/model + sensitive concealed clipboard state for L3 fallback key
   const [copiedTag, setCopiedTag] = useState<string | null>(null);
@@ -239,7 +238,7 @@ export function ExternalConfigDialog({
     setProbing(false);
     setProbeSecondsLeft(0);
     setProbeResult(null);
-    setProbeError("");
+    setProbeFailed(false);
   }, [stopProbeCountdown]);
 
   const resetL3State = useCallback(() => {
@@ -247,7 +246,6 @@ export function ExternalConfigDialog({
     setRunningWizard(false);
     setL3WizardResult(null);
     setL3WizardResultKey("");
-    setL3WizardError("");
     setL3SensitiveCopiedInfo(null);
   }, []);
 
@@ -282,8 +280,6 @@ export function ExternalConfigDialog({
       setListPortConflict(undefined);
       setListError("");
       setLastWriteRestartRequired(undefined);
-      setActionNotice(null);
-      setActionError("");
       setCopiedTag(null);
     } else if (!open && wasOpenRef.current) {
       resetProbeState();
@@ -302,7 +298,6 @@ export function ExternalConfigDialog({
     if (busy || next === tier) return;
     resetProbeState();
     setTier(next);
-    setActionError("");
   };
 
   const handleL3TargetChange = (next: ExternalConfigL3Target) => {
@@ -332,8 +327,6 @@ export function ExternalConfigDialog({
     setListPortConflict(undefined);
     setListError("");
     setLastWriteRestartRequired(undefined);
-    setActionNotice(null);
-    setActionError("");
   };
 
   // Independently fetch managed entries per client so removal stays available even when writing is blocked.
@@ -525,7 +518,6 @@ export function ExternalConfigDialog({
   const handleQuickCreateKey = async () => {
     if (busy) return;
     setCreatingKey(true);
-    setActionError("");
     try {
       const created = await onCreateDefaultKey();
       if (created) {
@@ -533,7 +525,7 @@ export function ExternalConfigDialog({
         resetProbeState();
       }
     } catch (err) {
-      setActionError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setCreatingKey(false);
     }
@@ -545,8 +537,6 @@ export function ExternalConfigDialog({
     const targetClient = client;
     const targetMeta = clientMeta;
     setWriting(true);
-    setActionError("");
-    setActionNotice(null);
     resetProbeState();
     try {
       const res = await bridge.invoke<ExternalConfigWriteResult>("gateways.externalConfig.write", {
@@ -568,7 +558,8 @@ export function ExternalConfigDialog({
       setListRestartRequired(Boolean(res.restartRequired));
       setListPortConflict(res.portConflict);
       setLastWriteRestartRequired(res.restartRequired);
-      setActionNotice({
+      toast.push({
+        tone: "ok",
         title: res.action === "updated" ? gt("gate.extcfg.updatedNoticeTitle") : gt("gate.extcfg.writtenNoticeTitle"),
         text: targetMeta.formatWrittenNote(res.path, res.restartRequired),
       });
@@ -577,7 +568,7 @@ export function ExternalConfigDialog({
       void runPreview(nextSeq, scope);
     } catch (err) {
       const msg = errorText(err);
-      if (scope === clientScopeRef.current) setActionError(msg);
+      toast.push({ tone: "error", text: msg });
       onStatus(msg, true);
     } finally {
       setWriting(false);
@@ -590,8 +581,6 @@ export function ExternalConfigDialog({
     const targetClient = client;
     const targetMeta = clientMeta;
     setRemovingId(entryId);
-    setActionError("");
-    setActionNotice(null);
     if (entryId === modelId.trim()) resetProbeState();
     try {
       const res = await bridge.invoke<ExternalConfigRemoveResult>("gateways.externalConfig.remove", {
@@ -602,7 +591,7 @@ export function ExternalConfigDialog({
         const msg = gt("gate.extcfg.removedStatus", { label: targetMeta.label, path: res.path, id: entryId });
         onStatus(msg);
         if (scope === clientScopeRef.current) {
-          setActionNotice({ title: gt("gate.extcfg.removedNoticeTitle"), text: msg });
+          toast.push({ tone: "ok", title: gt("gate.extcfg.removedNoticeTitle"), text: msg });
         }
       }
       if (scope !== clientScopeRef.current) return;
@@ -615,7 +604,7 @@ export function ExternalConfigDialog({
       }
     } catch (err) {
       const msg = errorText(err);
-      if (scope === clientScopeRef.current) setActionError(msg);
+      toast.push({ tone: "error", text: msg });
       onStatus(msg, true);
     } finally {
       setRemovingId(null);
@@ -628,7 +617,6 @@ export function ExternalConfigDialog({
     const scopeKey = currentL3ScopeKey;
     resetProbeState();
     setRunningWizard(true);
-    setL3WizardError("");
     try {
       const res = await bridge.invoke<ExternalConfigWizardResult>("gateways.externalConfig.runWizard", {
         targetId: l3AdapterTarget,
@@ -642,16 +630,26 @@ export function ExternalConfigDialog({
       setL3WizardResult(res);
       setL3WizardResultKey(scopeKey);
       if (res.saved) {
-        onStatus(gt("gate.extcfg.l3StatusSaved", { target: l3AdapterTarget, model: effectiveModelId }));
+        const msg = gt("gate.extcfg.l3StatusSaved", { target: l3AdapterTarget, model: effectiveModelId });
+        onStatus(msg);
+        toast.push({ tone: "ok", title: gt("gate.extcfg.l3ResSavedTitle"), text: msg });
       } else if (res.requiresLogin) {
-        onStatus(gt("gate.extcfg.l3StatusLogin", { target: l3AdapterTarget }), true);
+        const msg = gt("gate.extcfg.l3StatusLogin", { target: l3AdapterTarget });
+        onStatus(msg, true);
+        toast.push({ tone: "warn", title: gt("gate.extcfg.l3ResLoginTitle"), text: res.message || msg });
       } else {
-        onStatus(res.message || gt("gate.extcfg.l3StatusAborted"), true);
+        const msg = res.message || gt("gate.extcfg.l3StatusAborted");
+        onStatus(msg, true);
+        toast.push({
+          tone: "error",
+          title: res.errorCode === "LOOPBACK_ABORT" ? gt("gate.extcfg.l3ResLoopbackTitle") : gt("gate.extcfg.l3ResFailedTitle"),
+          text: msg,
+        });
       }
     } catch (err) {
       if (seq !== wizardSeqRef.current) return;
       const msg = errorText(err);
-      setL3WizardError(msg);
+      toast.push({ tone: "error", text: msg });
       onStatus(msg, true);
     } finally {
       if (seq === wizardSeqRef.current) setRunningWizard(false);
@@ -664,7 +662,7 @@ export function ExternalConfigDialog({
     stopProbeCountdown();
     setProbing(true);
     setProbeResult(null);
-    setProbeError("");
+    setProbeFailed(false);
     setProbeSecondsLeft(Math.ceil(PROBE_TIMEOUT_MS / 1000));
     const deadline = Date.now() + PROBE_TIMEOUT_MS;
     probeTimerRef.current = window.setInterval(() => {
@@ -686,10 +684,16 @@ export function ExternalConfigDialog({
         configSaved: tier === "L2" ? currentL2Saved : currentL3Saved,
       });
       onStatus(presented.badgeText, !result.connected && !result.timedOut);
+      toast.push({
+        tone: presented.tone === "ok" ? "ok" : presented.tone === "error" ? "error" : "warn",
+        title: presented.badgeText,
+        text: presented.detailText,
+      });
     } catch (err) {
       if (seq !== probeSeqRef.current) return;
       const msg = errorText(err);
-      setProbeError(msg);
+      setProbeFailed(true);
+      toast.push({ tone: "error", text: msg });
       onStatus(msg, true);
     } finally {
       if (seq === probeSeqRef.current) {
@@ -707,7 +711,9 @@ export function ExternalConfigDialog({
       onStatus(gt("gate.export.copiedStatus", { label }));
       window.setTimeout(() => setCopiedTag((cur) => (cur === tag ? null : cur)), 1800);
     } catch {
-      onStatus(gt("gate.export.copyFailStatus", { label }), true);
+      const msg = gt("gate.export.copyFailStatus", { label });
+      onStatus(msg, true);
+      toast.push({ tone: "error", text: msg });
     }
   };
 
@@ -715,7 +721,6 @@ export function ExternalConfigDialog({
     if (!bridge || !selectedKey || copyingSensitiveKey) return;
     const scopeKey = currentL3ScopeKey;
     setCopyingSensitiveKey(true);
-    setActionError("");
     try {
       const res = await bridge.invoke<SensitiveClipboardResult>("gateways.exportKeys.copySensitive", {
         groupId,
@@ -729,7 +734,7 @@ export function ExternalConfigDialog({
           : gt("gate.extcfg.clipTempStatus", { sec: clearAfterSec }),
       );
     } catch (err) {
-      setActionError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setCopyingSensitiveKey(false);
     }
@@ -761,7 +766,7 @@ export function ExternalConfigDialog({
               <StatusBadge tone={presentation.tone} plain>
                 {presentation.badgeText}
               </StatusBadge>
-            ) : probeError ? (
+            ) : probeFailed ? (
               <StatusBadge tone="error" plain>
                 {gt("gate.extcfg.probeErrorBadge")}
               </StatusBadge>
@@ -776,15 +781,6 @@ export function ExternalConfigDialog({
         <p className="gate-extcfg-muted">
           {gt("gate.extcfg.probeDesc", { model: targetModel || gt("gate.extcfg.probeFallbackModel") })}
         </p>
-
-        {probeError && <Notice tone="error" text={probeError} />}
-        {presentation && (
-          <Notice
-            tone={presentation.tone === "ok" ? "ok" : presentation.tone === "error" ? "error" : "warn"}
-            title={presentation.badgeText}
-            text={presentation.detailText}
-          />
-        )}
 
         <div className="gate-extcfg-probe-actions">
           <Button
@@ -850,8 +846,6 @@ export function ExternalConfigDialog({
           />
         </div>
 
-        {actionError && <Notice tone="error" text={actionError} />}
-
         {tier === "L2" && (
           <>
             <div className="gate-extcfg-client-block">
@@ -872,9 +866,7 @@ export function ExternalConfigDialog({
               <Notice tone="warn" title={portConflictNotice.title} text={portConflictNotice.text} />
             )}
 
-            {actionNotice && <Notice tone="ok" title={actionNotice.title} text={actionNotice.text} />}
-
-            {!actionNotice && effectiveRestartRequired && (
+            {effectiveRestartRequired && (
               <Notice
                 tone="info"
                 title={gt("gate.extcfg.runningTitle", { label: clientMeta.label })}
@@ -894,7 +886,6 @@ export function ExternalConfigDialog({
                     value={keyId}
                     onChange={(val) => {
                       setKeyId(val);
-                      setActionNotice(null);
                       resetProbeState();
                     }}
                   />
@@ -927,7 +918,6 @@ export function ExternalConfigDialog({
                   value={protocol}
                   onChange={(next) => {
                     setProtocol(next);
-                    setActionNotice(null);
                     resetProbeState();
                   }}
                 />
@@ -949,7 +939,6 @@ export function ExternalConfigDialog({
                   autoComplete="off"
                   onChange={(e) => {
                     setModelId(e.target.value);
-                    setActionNotice(null);
                     resetProbeState();
                   }}
                 />
@@ -964,7 +953,6 @@ export function ExternalConfigDialog({
                         className={`gate-extcfg-model-chip${modelId.trim() === m ? " is-active" : ""}`}
                         onClick={() => {
                           setModelId(m);
-                          setActionNotice(null);
                           resetProbeState();
                         }}
                       >
@@ -994,7 +982,6 @@ export function ExternalConfigDialog({
                   placeholder={gt("gate.extcfg.displayNamePh", { name: modelId.trim() || availableModels[0] || groupName || groupId })}
                   onChange={(e) => {
                     setDisplayName(e.target.value);
-                    setActionNotice(null);
                   }}
                 />
               </Field>
@@ -1243,7 +1230,6 @@ export function ExternalConfigDialog({
                 </Button>
               </div>
 
-              {l3WizardError && <Notice tone="error" text={l3WizardError} />}
               {currentL3WizardMatches && l3WizardResult && (
                 <>
                   <Notice

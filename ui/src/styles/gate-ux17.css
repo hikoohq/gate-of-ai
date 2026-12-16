@@ -1661,6 +1661,12 @@ body:has(#gate-page) .sp-toast-viewport {
   min-width: 0;
 }
 
+.gate-lad-region-item {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
 .gate-lad-region-row {
   display: grid;
   grid-template-columns: minmax(0, 0.7fr) minmax(0, 0.9fr) minmax(0, 1.5fr) auto;
@@ -2433,4 +2439,27 @@ body:has(#gate-page) .sp-toast-viewport {
 
 :root[data-sp-reduced-motion="true"] .gate-auth-adv-trigger:active {
   transform: none;
+}
+
+/* Narrow-card zero-jitter guard: prevent SaveBoundaryPill (Active <-> Save to apply) and
+   footer hint (savedHint <-> dirtyHint) from changing line count when entering dirty state. */
+@container (max-width: 620px) {
+  #gate-page .gate-config-stack .spc-card-title-row {
+    align-items: flex-start;
+  }
+
+  #gate-page .gate-config-stack .spc-card-title-row > .spc-card-title {
+    flex: 1 0 100%;
+  }
+
+  #gate-page .gate-config-stack .spc-card-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  #gate-page .gate-config-stack .spc-card-foot-hint {
+    display: block;
+    line-height: 1.4;
+    min-height: 2.8em;
+  }
 }

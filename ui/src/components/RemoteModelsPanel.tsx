@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GatewayProtocol, GatewayRemoteModel } from "@hikoo-core/ai-law-contracts";
-import { Button, Notice, useUiBridge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
+import { Button, usePaperToast, useUiBridge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayCachedModels, GatewayModelListResult } from "../../../src/contract.js";
 import { gt } from "../i18n.js";
 import { formatProbeFailureSummary } from "./DiagnosticsUsageSection.js";
@@ -26,12 +26,6 @@ export interface RemoteModelsPanelProps {
   onStatus: (text: string, isError?: boolean) => void;
 }
 
-interface PanelNotice {
-  tone: "ok" | "error";
-  title: string;
-  text: string;
-}
-
 const MAX_RENDERED_MODELS = 120;
 
 export function RemoteModelsPanel({
@@ -48,13 +42,13 @@ export function RemoteModelsPanel({
 }: RemoteModelsPanelProps) {
   useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const [models, setModels] = useState<GatewayRemoteModel[]>(canPersistCache ? (initialCache?.models ?? []) : []);
   const [fetchedAt, setFetchedAt] = useState<string | null>(canPersistCache ? (initialCache?.fetchedAt ?? null) : null);
   const [adapterId, setAdapterId] = useState<string | null>(canPersistCache ? (initialCache?.adapterId ?? null) : null);
   const [isDraftPreview, setIsDraftPreview] = useState(false);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<PanelNotice | null>(null);
   const generationRef = useRef(0);
   const prevDraftSigRef = useRef(draftSignature);
   const prevGatewayKeyRef = useRef(gatewayKey);
@@ -81,7 +75,6 @@ export function RemoteModelsPanel({
 
     generationRef.current += 1;
     setBusy(false);
-    setNotice(null);
     setSearch("");
     if (canPersistCache) {
       setModels(initialCache?.models ?? []);
@@ -109,7 +102,6 @@ export function RemoteModelsPanel({
     const gen = ++generationRef.current;
     const persistable = canPersistCache;
     setBusy(true);
-    setNotice(null);
 
     try {
       const draft = collectDraft();
@@ -125,7 +117,7 @@ export function RemoteModelsPanel({
 
       if (!result.ok) {
         const summary = formatProbeFailureSummary(result);
-        setNotice({ tone: "error", title: gt("gate.remote.failTitle"), text: summary.message });
+        toast.push({ tone: "error", title: gt("gate.remote.failTitle"), text: summary.message });
         onStatus(gt("gate.remote.failStatus", { reason: summary.badge }), true);
         return;
       }
@@ -145,7 +137,7 @@ export function RemoteModelsPanel({
         onModelsFetched(cached);
       }
       const pages = result.pagesFetched && result.pagesFetched > 1 ? gt("gate.remote.pages", { count: result.pagesFetched }) : "";
-      setNotice({
+      toast.push({
         tone: "ok",
         title: gt("gate.remote.okTitle", { count: result.models.length }),
         text: gt("gate.remote.okText", {
@@ -161,7 +153,7 @@ export function RemoteModelsPanel({
       const err = error as { code?: string; message?: string; details?: { code?: string } };
       const code = err?.details?.code ?? err?.code;
       const message = err?.message ?? String(error);
-      setNotice({
+      toast.push({
         tone: "error",
         title: code ? gt("gate.remote.failTitleCode", { code }) : gt("gate.remote.failTitle"),
         text: message,
@@ -197,12 +189,6 @@ export function RemoteModelsPanel({
         </Button>
         <span className="gate-remote-models-meta" id="gate-remote-models-meta">{metaText}</span>
       </div>
-
-      {notice && (
-        <div id="gate-models-notice" aria-live="polite">
-          <Notice tone={notice.tone} title={notice.title} text={notice.text} />
-        </div>
-      )}
 
       {models.length > 0 && (
         <div className="gate-remote-models-body">

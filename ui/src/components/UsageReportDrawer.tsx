@@ -55,8 +55,7 @@ export function UsageReportDrawer({
   const [report, setReport] = useState<GatewayUsageReportResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState<GatewayUsageReportFormat | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
 
   const reportParams = useCallback(
@@ -84,7 +83,7 @@ export function UsageReportDrawer({
       if (!bridge) return;
       const seq = ++reqSeqRef.current;
       setLoading(true);
-      setError(null);
+      setLoadError(null);
       setReport(null);
       try {
         const res = await bridge.invoke<GatewayUsageReportResult>("gateway.usage.report", reportParams(targetFormat));
@@ -92,7 +91,7 @@ export function UsageReportDrawer({
       } catch (err) {
         if (seq === reqSeqRef.current) {
           setReport(null);
-          setError(errorText(err));
+          setLoadError(errorText(err));
         }
       } finally {
         if (seq === reqSeqRef.current) setLoading(false);
@@ -103,7 +102,6 @@ export function UsageReportDrawer({
 
   useEffect(() => {
     if (!open) return;
-    setFeedback(null);
     void loadPreview(format);
     return () => {
       reqSeqRef.current += 1;
@@ -112,33 +110,28 @@ export function UsageReportDrawer({
 
   const handleCopy = async () => {
     if (!report) return;
-    setError(null);
     try {
       await navigator.clipboard.writeText(report.content);
       const label = format === "markdown" ? "Markdown" : format === "csv" ? "CSV" : "JSON";
       const msg = gt("gate.report.copied", { format: label });
-      setFeedback(msg);
       onStatus(msg);
       toast.push({ tone: "ok", text: msg });
     } catch (err) {
       const msg = gt("gate.report.copyFail", { err: errorText(err) });
-      setError(msg);
       onStatus(msg, true);
+      toast.push({ tone: "error", text: msg });
     }
   };
 
   const handleExport = async (targetFormat: GatewayUsageReportFormat) => {
     if (!bridge || exporting) return;
     setExporting(targetFormat);
-    setError(null);
-    setFeedback(null);
     try {
       if (typeof bridge.chooseDirectory === "function") {
         const dir = await bridge.chooseDirectory({ title: gt("gate.report.chooseDir") });
         if (!dir) return;
         const res = await bridge.invoke<GatewayUsageReportResult>("gateway.usage.report", reportParams(targetFormat, dir));
         const msg = gt("gate.report.exportedMsg", { dest: res.savedPath ?? res.filename });
-        setFeedback(msg);
         onStatus(msg);
         toast.push({ tone: "ok", title: gt("gate.report.exportedTitle"), text: msg });
       } else {
@@ -154,14 +147,13 @@ export function UsageReportDrawer({
               : "text/markdown;charset=utf-8";
         triggerBlobDownload(res.filename, res.content, mime);
         const msg = gt("gate.report.downloadedMsg", { file: res.filename });
-        setFeedback(msg);
         onStatus(msg);
         toast.push({ tone: "ok", title: gt("gate.report.downloadedTitle"), text: msg });
       }
     } catch (err) {
       const msg = errorText(err);
-      setError(msg);
       onStatus(msg, true);
+      toast.push({ tone: "error", text: msg });
     } finally {
       setExporting(null);
     }
@@ -227,18 +219,14 @@ export function UsageReportDrawer({
             options={FORMATS}
             value={format}
             onChange={(next) => {
-              setFeedback(null);
               setFormat(next);
             }}
           />
           {report && <span className="sp-meta sp-mono">{report.filename}</span>}
         </div>
 
-        {error && <Notice tone="error" text={error} />}
-        {feedback && <Notice tone="ok" text={feedback} />}
-
         <pre className="gate-report-preview" aria-label={gt("gate.report.previewAria")}>
-          {loading ? gt("gate.report.loading") : (report?.content ?? "")}
+          {loading ? gt("gate.report.loading") : (report?.content ?? loadError ?? "")}
         </pre>
       </div>
     </LightDialog>

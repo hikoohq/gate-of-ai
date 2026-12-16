@@ -6,7 +6,6 @@ import { gt } from "../i18n.js";
 export interface DeleteGatewayDrawerProps {
   target: GatewayListItem | null;
   busy: boolean;
-  error: string | null;
   onClose: () => void;
   onConfirm: () => void;
 }
@@ -14,7 +13,6 @@ export interface DeleteGatewayDrawerProps {
 export function DeleteGatewayDrawer({
   target,
   busy,
-  error,
   onClose,
   onConfirm,
 }: DeleteGatewayDrawerProps) {
@@ -66,7 +64,6 @@ export function DeleteGatewayDrawer({
             title={gt("gate.delete.confirmTitle", { kind, name: shown.name })}
             text={isGroup ? gt("gate.delete.textGroup") : gt("gate.delete.textProvider")}
           />
-          {error && <Notice tone="error" text={error} />}
         </form>
       )}
     </LightDialog>

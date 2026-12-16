@@ -13,6 +13,8 @@ import {
   Select,
   StatusBadge,
   UserTagEditor,
+  focusFormField,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
   type SelectOptionItem,
@@ -159,6 +161,7 @@ export function ProxyTabView({
 }: ProxyTabViewProps) {
   const locale = useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const idPrefix = useId();
   const [draft, setDraft] = useState<NetworkRoutingConfig>(routing);
   const draftRef = useRef<NetworkRoutingConfig>(draft);
@@ -166,19 +169,17 @@ export function ProxyTabView({
   const baselineRef = useRef<NetworkRoutingConfig>(routing);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<{ tone: "ok" | "error" | "info"; text: string } | null>(null);
   const [probes, setProbes] = useState<
     Record<string, { busy: boolean; result?: ProxyNodeProbeResult; missingKernel?: boolean }>
   >({});
   const [kernelStatus, setKernelStatus] = useState<ProxyKernelStatus | null>(null);
   const [kernelBusy, setKernelBusy] = useState(false);
   const [kernelPrompted, setKernelPrompted] = useState(false);
-  const [missingKernelBanner, setMissingKernelBanner] = useState(false);
   const [nodeEditor, setNodeEditor] = useState<NodeEditorDraft | null>(null);
   const nodeEditorBaselineRef = useRef<NodeEditorDraft | null>(null);
   const nodeEditorOpenerRef = useRef<HTMLElement | null>(null);
   const restoreOpenerFocusRef = useRef(false);
-  const [nodeEditorError, setNodeEditorError] = useState<string | null>(null);
+  const [nodeUrlError, setNodeUrlError] = useState<string | null>(null);
   const [nodeDiscardOpen, setNodeDiscardOpen] = useState(false);
   const [rulesChangeToken, setRulesChangeToken] = useState(0);
   const [nodeTagFilter, setNodeTagFilter] = useState("");
@@ -187,6 +188,7 @@ export function ProxyTabView({
   const [customRuleOpen, setCustomRuleOpen] = useState(false);
   const [customRuleLabel, setCustomRuleLabel] = useState("");
   const [customRuleDomains, setCustomRuleDomains] = useState("");
+  const [customRuleDomainsError, setCustomRuleDomainsError] = useState<string | null>(null);
   const [customRuleNodeId, setCustomRuleNodeId] = useState<string>(PROXY_NODE_SYSTEM);
   const [presetToAdd, setPresetToAdd] = useState("");
   const [dragRuleIdx, setDragRuleIdx] = useState<number | null>(null);
@@ -220,7 +222,6 @@ export function ProxyTabView({
       const next = await bridge.invoke<ProxyKernelStatus>("gateway.network.kernel.status");
       setKernelStatus(next);
       if (next.installed) {
-        setMissingKernelBanner(false);
         setKernelPrompted(false);
       }
       return next;
@@ -235,7 +236,6 @@ export function ProxyTabView({
   }, [active, bridge, refreshKernelStatus]);
 
   const clearMissingKernelProbes = useCallback(() => {
-    setMissingKernelBanner(false);
     setKernelPrompted(false);
     setProbes((prev) => {
       let changed = false;
@@ -254,13 +254,12 @@ export function ProxyTabView({
   const handleKernelInstallDownload = useCallback(async () => {
     if (!bridge) return;
     setKernelBusy(true);
-    setNotice(null);
     try {
       const next = await bridge.invoke<ProxyKernelStatus>("gateway.network.kernel.install", { mode: "download" });
       setKernelStatus(next);
       if (next.installed) {
         clearMissingKernelProbes();
-        setNotice({
+        toast.push({
           tone: "ok",
           text: gt("gate.kernel.ok.installed", {
             version: next.version || next.pinnedVersion.replace(/^v/, ""),
@@ -270,12 +269,11 @@ export function ProxyTabView({
     } finally {
       setKernelBusy(false);
     }
-  }, [bridge, clearMissingKernelProbes]);
+  }, [bridge, clearMissingKernelProbes, toast]);
 
   const handleKernelBindLocal = useCallback(async (binaryPath: string) => {
     if (!bridge) return;
     setKernelBusy(true);
-    setNotice(null);
     try {
       const next = await bridge.invoke<ProxyKernelStatus>("gateway.network.kernel.install", {
         mode: "local",
@@ -284,7 +282,7 @@ export function ProxyTabView({
       setKernelStatus(next);
       if (next.installed) {
         clearMissingKernelProbes();
-        setNotice({
+        toast.push({
           tone: "ok",
           text: gt("gate.kernel.ok.installed", {
             version: next.version || next.pinnedVersion.replace(/^v/, ""),
@@ -294,29 +292,19 @@ export function ProxyTabView({
     } finally {
       setKernelBusy(false);
     }
-  }, [bridge, clearMissingKernelProbes]);
+  }, [bridge, clearMissingKernelProbes, toast]);
 
   const handleKernelUninstall = useCallback(async () => {
     if (!bridge) return;
     setKernelBusy(true);
-    setNotice(null);
     try {
       const next = await bridge.invoke<ProxyKernelStatus>("gateway.network.kernel.uninstall");
       setKernelStatus(next);
-      setNotice({ tone: "ok", text: gt("gate.kernel.ok.uninstalled") });
+      toast.push({ tone: "ok", text: gt("gate.kernel.ok.uninstalled") });
     } finally {
       setKernelBusy(false);
     }
-  }, [bridge]);
-
-  const handleQuickInstallFromBanner = useCallback(async () => {
-    try {
-      await handleKernelInstallDownload();
-    } catch (err) {
-      setNotice({ tone: "error", text: errorText(err) });
-      void refreshKernelStatus();
-    }
-  }, [handleKernelInstallDownload, refreshKernelStatus]);
+  }, [bridge, toast]);
 
   const nodeOptions = useMemo<SelectOptionItem[]>(() => [
     { value: PROXY_NODE_DIRECT, label: gt("gate.net.direct") },
@@ -367,11 +355,10 @@ export function ProxyTabView({
       baselineRef.current = next;
       setDirty(false);
       onRoutingSaved(next);
-      if (successMsg) setNotice({ tone: "ok", text: successMsg });
+      if (successMsg) toast.push({ tone: "ok", text: successMsg });
       return next;
     }
     setSaving(true);
-    setNotice(null);
     try {
       const saved = await bridge.invoke<NetworkRoutingConfig>("gateway.network.routing.save", { config: next });
       baselineRef.current = saved;
@@ -386,15 +373,15 @@ export function ProxyTabView({
         setDirty(!sameRoutingEditable(keep, saved));
       }
       onRoutingSaved(saved);
-      setNotice({ tone: "ok", text: successMsg ?? gt("gate.proxyTab.ok.savedAll") });
+      toast.push({ tone: "ok", text: successMsg ?? gt("gate.proxyTab.ok.savedAll") });
       return saved;
     } catch (err) {
-      setNotice({ tone: "error", text: errorText(err) });
+      toast.push({ tone: "error", text: errorText(err) });
       return null;
     } finally {
       setSaving(false);
     }
-  }, [bridge, onRoutingSaved]);
+  }, [bridge, onRoutingSaved, toast]);
 
   const handleSaveRoutingRules = useCallback(async () => {
     const submitted = draftRef.current;
@@ -403,7 +390,6 @@ export function ProxyTabView({
       return;
     }
     setSaving(true);
-    setNotice(null);
     try {
       const latest = await fetchLatestRouting();
       const base = baselineRef.current;
@@ -446,23 +432,44 @@ export function ProxyTabView({
       }
       onRoutingSaved(saved);
       const suffix = remoteAddedNodes || remoteAddedRules.length > 0 ? gt("gate.proxyTab.ok.mergedOther") : "";
-      setNotice({ tone: "ok", text: gt("gate.proxyTab.ok.savedRules", { suffix }) });
+      toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedRules", { suffix }) });
     } catch (err) {
-      setNotice({ tone: "error", text: errorText(err) });
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setSaving(false);
     }
-  }, [bridge, fetchLatestRouting, onRoutingSaved, persistRouting]);
+  }, [bridge, fetchLatestRouting, onRoutingSaved, persistRouting, toast]);
 
-  const probeOneNode = useCallback(async (nodeId: string) => {
-    if (!bridge) return;
+  const probeOneNode = useCallback(async (
+    nodeId: string,
+    opts?: { silent?: boolean },
+  ): Promise<"ok" | "error" | "missing-kernel" | "skipped"> => {
+    if (!bridge) return "skipped";
     const targetNode = draftRef.current.nodes.find((n) => n.id === nodeId);
+    const nodeName = targetNode?.name || nodeId;
     const isEncrypted = targetNode ? isEncryptedProxyProtocol(targetNode.protocol) : false;
     setProbes((prev) => ({ ...prev, [nodeId]: { busy: true, result: prev[nodeId]?.result } }));
     try {
       const result = await bridge.invoke<ProxyNodeProbeResult>("gateway.network.nodes.test", { nodeId });
       setProbes((prev) => ({ ...prev, [nodeId]: { busy: false, result } }));
       if (isEncrypted) void refreshKernelStatus();
+      if (!opts?.silent) {
+        if (result.ok) {
+          toast.push({
+            tone: "ok",
+            text: gt("gate.proxyTab.toastProbeOk", { name: nodeName, ms: result.latencyMs ?? 0 }),
+          });
+        } else {
+          toast.push({
+            tone: "error",
+            text: gt("gate.proxyTab.toastProbeFail", {
+              name: nodeName,
+              err: result.error || gt("gate.proxyTab.probeUnreachable"),
+            }),
+          });
+        }
+      }
+      return result.ok ? "ok" : "error";
     } catch (err) {
       if (getErrorDetailCode(err) === "PROXY_KERNEL_MISSING") {
         setProbes((prev) => ({
@@ -474,21 +481,54 @@ export function ProxyTabView({
           },
         }));
         setKernelPrompted(true);
-        setMissingKernelBanner(true);
         void refreshKernelStatus();
-        return;
+        if (!opts?.silent) {
+          toast.push({
+            tone: "warn",
+            title: gt("gate.kernel.missingNoticeTitle"),
+            text: gt("gate.kernel.missingNoticeText"),
+          });
+        }
+        return "missing-kernel";
       }
+      const msg = errorText(err);
       setProbes((prev) => ({
         ...prev,
-        [nodeId]: { busy: false, result: { ok: false, error: errorText(err) } },
+        [nodeId]: { busy: false, result: { ok: false, error: msg } },
       }));
       if (isEncrypted) void refreshKernelStatus();
+      if (!opts?.silent) {
+        toast.push({
+          tone: "error",
+          text: gt("gate.proxyTab.toastProbeFail", { name: nodeName, err: msg }),
+        });
+      }
+      return "error";
     }
-  }, [bridge, refreshKernelStatus]);
+  }, [bridge, refreshKernelStatus, toast]);
 
   const probeAllNodes = async () => {
-    if (draft.nodes.length === 0) return;
-    await Promise.all(draft.nodes.map((n) => probeOneNode(n.id)));
+    if (!bridge || draft.nodes.length === 0) return;
+    const targets = [...draft.nodes];
+    const outcomes = await Promise.all(targets.map((n) => probeOneNode(n.id, { silent: true })));
+    const ok = outcomes.filter((o) => o === "ok").length;
+    const missing = outcomes.filter((o) => o === "missing-kernel").length;
+    const fail = outcomes.filter((o) => o === "error").length;
+    const total = targets.length;
+    if (missing > 0) {
+      toast.push({
+        tone: "warn",
+        title: gt("gate.kernel.missingNoticeTitle"),
+        text: gt("gate.proxyTab.toastProbeAllMissingKernel", { ok, total, missing }),
+      });
+    } else if (fail === 0) {
+      toast.push({ tone: "ok", text: gt("gate.proxyTab.toastProbeAllOk", { total }) });
+    } else {
+      toast.push({
+        tone: ok > 0 ? "warn" : "error",
+        text: gt("gate.proxyTab.toastProbeAllPartial", { ok, total, fail }),
+      });
+    }
   };
 
   const revealNodeSecret = useCallback(async (nodeId: string): Promise<RevealNodeSecretResult> => {
@@ -503,9 +543,8 @@ export function ProxyTabView({
     const initial: NodeEditorDraft = { ...EMPTY_NODE_DRAFT };
     nodeEditorBaselineRef.current = initial;
     setNodeEditor(initial);
-    setNodeEditorError(null);
+    setNodeUrlError(null);
     setNodeDiscardOpen(false);
-    setNotice(null);
   };
 
   const openEditNode = (node: ProxyNode, opener?: HTMLElement | null) => {
@@ -529,9 +568,8 @@ export function ProxyTabView({
     };
     nodeEditorBaselineRef.current = initial;
     setNodeEditor(initial);
-    setNodeEditorError(null);
+    setNodeUrlError(null);
     setNodeDiscardOpen(false);
-    setNotice(null);
   };
 
   const nodeEditorDirty = Boolean(
@@ -548,7 +586,7 @@ export function ProxyTabView({
     if (restoreOpener) restoreOpenerFocusRef.current = true;
     setNodeDiscardOpen(false);
     setNodeEditor(null);
-    setNodeEditorError(null);
+    setNodeUrlError(null);
     nodeEditorBaselineRef.current = null;
   };
 
@@ -583,8 +621,7 @@ export function ProxyTabView({
       const usesUuid = nodeEditor.protocol === "vless" || nodeEditor.protocol === "vmess";
       const newSecret = usesUuid ? nodeEditor.proxyPassword.trim() : nodeEditor.proxyPassword;
       setSaving(true);
-      setNodeEditorError(null);
-      setNotice(null);
+      setNodeUrlError(null);
       let step1Done = false;
       try {
         const latest = await fetchLatestRouting();
@@ -604,7 +641,7 @@ export function ProxyTabView({
         if (!bridge) {
           syncAfterNodeSave(nextConfig);
           closeNodeEditorNow();
-          setNotice({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
+          toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
           return;
         }
 
@@ -624,13 +661,14 @@ export function ProxyTabView({
         const refreshed = await fetchLatestRouting();
         syncAfterNodeSave(refreshed);
         closeNodeEditorNow();
-        setNotice({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
+        toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
       } catch (err) {
-        setNodeEditorError(
-          step1Done
+        toast.push({
+          tone: "error",
+          text: step1Done
             ? gt("gate.proxyTab.err.vaultPartial", { name, err: errorText(err) })
             : errorText(err),
-        );
+        });
       } finally {
         setSaving(false);
       }
@@ -639,7 +677,10 @@ export function ProxyTabView({
 
     const split = splitProxyUrlCredentials(nodeEditor.url, nodeEditor.fourPartProtocol);
     if (!split || !split.protocol || !split.host || !split.port) {
-      setNodeEditorError(gt("gate.proxyTab.err.invalidUrl"));
+      const msg = gt("gate.proxyTab.err.invalidUrl");
+      setNodeUrlError(msg);
+      toast.push({ tone: "error", text: msg });
+      focusFormField(`${idPrefix}-node-url`);
       return;
     }
     const { protocol, host, port } = split;
@@ -651,8 +692,7 @@ export function ProxyTabView({
     const hasNewAuth = Boolean(inputUser || inputPass);
 
     setSaving(true);
-    setNodeEditorError(null);
-    setNotice(null);
+    setNodeUrlError(null);
     let nodeId = nodeEditor.editingId ?? "";
     let step1Done = false;
     try {
@@ -673,7 +713,7 @@ export function ProxyTabView({
       ) {
         const prev = await revealNodeSecret(nodeId);
         if (!prev.configured) {
-          setNodeEditorError(gt("gate.proxyTab.err.readPrevCred"));
+          toast.push({ tone: "error", text: gt("gate.proxyTab.err.readPrevCred") });
           return;
         }
         if (!finalUsername) finalUsername = prev.username ?? "";
@@ -698,7 +738,7 @@ export function ProxyTabView({
       if (!bridge) {
         syncAfterNodeSave(nextConfig);
         closeNodeEditorNow();
-        setNotice({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
+        toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
         return;
       }
 
@@ -719,7 +759,7 @@ export function ProxyTabView({
       const refreshed = await fetchLatestRouting();
       syncAfterNodeSave(refreshed);
       closeNodeEditorNow();
-      setNotice({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
+      toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
     } catch (err) {
       if (step1Done && nodeId) {
         setNodeEditor((prev) =>
@@ -734,9 +774,9 @@ export function ProxyTabView({
               }
             : prev,
         );
-        setNodeEditorError(gt("gate.proxyTab.err.vaultPartial", { name, err: errorText(err) }));
+        toast.push({ tone: "error", text: gt("gate.proxyTab.err.vaultPartial", { name, err: errorText(err) }) });
       } else {
-        setNodeEditorError(errorText(err));
+        toast.push({ tone: "error", text: errorText(err) });
       }
     } finally {
       setSaving(false);
@@ -748,7 +788,7 @@ export function ProxyTabView({
       (g) => g.entryKind !== "group" && g.entryKind !== "external" && g.proxy?.mode === "node" && g.proxy.nodeId === node.id,
     );
     if (pinnedProviders.length > 0) {
-      setNotice({
+      toast.push({
         tone: "error",
         text: gt("gate.proxyTab.err.pinnedDelete", {
           name: node.name,
@@ -759,7 +799,6 @@ export function ProxyTabView({
     }
 
     setSaving(true);
-    setNotice(null);
     try {
       const latest = await fetchLatestRouting();
       const nextNodes = latest.nodes.filter((n) => n.id !== node.id);
@@ -781,9 +820,9 @@ export function ProxyTabView({
         syncAfterNodeSave(nextConfig);
       }
       if (nodeEditor?.editingId === node.id) closeNodeEditorNow();
-      setNotice({ tone: "ok", text: gt("gate.proxyTab.ok.deletedNode", { name: node.name }) });
+      toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.deletedNode", { name: node.name }) });
     } catch (err) {
-      setNotice({ tone: "error", text: errorText(err) });
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setSaving(false);
     }
@@ -794,8 +833,8 @@ export function ProxyTabView({
     if (result.config.nodes.some((n) => isEncryptedProxyProtocol(n.protocol))) {
       void refreshKernelStatus();
     }
-    setNotice({ tone: "ok", text: gt("gate.proxyTab.ok.imported", { count: result.importedIds.length }) });
-  }, [refreshKernelStatus, syncAfterNodeSave]);
+    toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.imported", { count: result.importedIds.length }) });
+  }, [refreshKernelStatus, syncAfterNodeSave, toast]);
 
   const updateDraftRouting = (updater: (prev: NetworkRoutingConfig) => NetworkRoutingConfig) => {
     const next = updater(draftRef.current);
@@ -854,7 +893,10 @@ export function ProxyTabView({
       .map((s) => s.trim())
       .filter(Boolean);
     if (domains.length === 0) {
-      setNotice({ tone: "error", text: gt("gate.proxyTab.err.needDomain") });
+      const msg = gt("gate.proxyTab.err.needDomain");
+      setCustomRuleDomainsError(msg);
+      toast.push({ tone: "error", text: msg });
+      focusFormField(`${idPrefix}-rule-domains`);
       return;
     }
     const label = customRuleLabel.trim() || domains[0];
@@ -865,6 +907,7 @@ export function ProxyTabView({
     }));
     setCustomRuleLabel("");
     setCustomRuleDomains("");
+    setCustomRuleDomainsError(null);
     setCustomRuleOpen(false);
   };
 
@@ -896,19 +939,25 @@ export function ProxyTabView({
   const configuredPort = proxyStatus.configuredPort ?? (actualPort || 18321);
   const [portInput, setPortInput] = useState(String(configuredPort));
   const [portSaving, setPortSaving] = useState(false);
-  const [portNotice, setPortNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
-  useEffect(() => { setPortInput(String(configuredPort)); }, [configuredPort]);
+  const [portFieldError, setPortFieldError] = useState<string | null>(null);
+  useEffect(() => { setPortInput(String(configuredPort)); setPortFieldError(null); }, [configuredPort]);
 
   const handleApplyPort = async () => {
     if (!bridge || portSaving) return;
     const raw = portInput.trim(), parsed = Number.parseInt(raw, 10);
-    if (!/^\d+$/.test(raw) || parsed < 1024 || parsed > 65535) return setPortNotice({ tone: "error", text: gt("gate.port.invalidErr") });
-    setPortSaving(true); setPortNotice(null);
+    if (!/^\d+$/.test(raw) || parsed < 1024 || parsed > 65535) {
+      const msg = gt("gate.port.invalidErr");
+      setPortFieldError(msg);
+      toast.push({ tone: "error", text: msg });
+      focusFormField("gate-listen-port");
+      return;
+    }
+    setPortSaving(true); setPortFieldError(null);
     try {
       const next = await bridge.invoke<GatewayRuntimeStatus>("gateway.port.set", { port: parsed });
       onProxyStatusChange(next);
-      setPortNotice({ tone: "ok", text: gt("gate.port.switchedOk", { port: next.actualPort ?? next.port }) });
-    } catch (err) { setPortNotice({ tone: "error", text: errorText(err) }); }
+      toast.push({ tone: "ok", text: gt("gate.port.switchedOk", { port: next.actualPort ?? next.port }) });
+    } catch (err) { toast.push({ tone: "error", text: errorText(err) }); }
     finally { setPortSaving(false); }
   };
 
@@ -939,14 +988,26 @@ export function ProxyTabView({
               />
             )}
             <div className="gate-port-row">
-              <Field label={gt("gate.port.fieldLabel")} htmlFor="gate-listen-port">
-                <input id="gate-listen-port" type="number" min={1024} max={65535} className="sp-input sp-mono gate-port-input" value={portInput} disabled={portSaving} onChange={(e) => setPortInput(e.target.value)} />
+              <Field label={gt("gate.port.fieldLabel")} htmlFor="gate-listen-port" error={portFieldError || undefined} reserveMessageSlot>
+                <input
+                  id="gate-listen-port"
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  className="sp-input sp-mono gate-port-input"
+                  value={portInput}
+                  disabled={portSaving}
+                  aria-invalid={portFieldError ? "true" : undefined}
+                  onChange={(e) => {
+                    setPortInput(e.target.value);
+                    if (portFieldError) setPortFieldError(null);
+                  }}
+                />
               </Field>
               <Button size="small" variant="primary" busy={portSaving} onClick={() => void handleApplyPort()}>
                 {gt("gate.port.applyBtn")}
               </Button>
             </div>
-            {portNotice && <Notice tone={portNotice.tone} text={portNotice.text} />}
           </div>
         </ConfigSectionCard>
         <div className="gate-page-kpis">
@@ -971,26 +1032,6 @@ export function ProxyTabView({
             </strong>
           </div>
         </div>
-
-        {notice && <Notice tone={notice.tone} text={notice.text} />}
-        {missingKernelBanner && !kernelStatus?.installed && (
-          <Notice
-            tone="warn"
-            title={gt("gate.kernel.missingNoticeTitle")}
-            text={gt("gate.kernel.missingNoticeText")}
-            actions={
-              <Button
-                size="small"
-                variant="primary"
-                data-action="banner-install-kernel"
-                busy={kernelBusy}
-                onClick={() => void handleQuickInstallFromBanner()}
-              >
-                {gt("gate.kernel.btn.installNow")}
-              </Button>
-            }
-          />
-        )}
 
         <ConfigSectionCard
           title={gt("gate.proxyTab.card1.title")}
@@ -1189,20 +1230,38 @@ export function ProxyTabView({
                       />
                     </Field>
                   </div>
-                  <Field label={gt("gate.proxyTab.ruleDomainsLabel")} htmlFor={`${idPrefix}-rule-domains`} required>
+                  <Field
+                    label={gt("gate.proxyTab.ruleDomainsLabel")}
+                    htmlFor={`${idPrefix}-rule-domains`}
+                    required
+                    error={customRuleDomainsError || undefined}
+                    messageId={`${idPrefix}-rule-domains-msg`}
+                    reserveMessageSlot
+                  >
                     <input
                       id={`${idPrefix}-rule-domains`}
                       className="sp-input sp-input--mono"
                       value={customRuleDomains}
+                      aria-invalid={customRuleDomainsError ? "true" : undefined}
+                      aria-describedby={`${idPrefix}-rule-domains-msg`}
                       placeholder={gt("gate.proxyTab.ruleDomainsPh")}
-                      onChange={(e) => setCustomRuleDomains(e.target.value)}
+                      onChange={(e) => {
+                        setCustomRuleDomains(e.target.value);
+                        if (customRuleDomainsError) setCustomRuleDomainsError(null);
+                      }}
                     />
                   </Field>
                   <div className="sp-form-actions" style={{ justifyContent: "flex-start" }}>
                     <Button size="small" variant="primary" onClick={handleAddCustomRule}>
                       {gt("gate.proxyTab.addRuleBtn")}
                     </Button>
-                    <Button size="small" onClick={() => setCustomRuleOpen(false)}>
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        setCustomRuleDomainsError(null);
+                        setCustomRuleOpen(false);
+                      }}
+                    >
                       {gt("gate.common.cancel")}
                     </Button>
                   </div>
@@ -1452,14 +1511,22 @@ export function ProxyTabView({
                       onChange={(e) => setNodeEditor((prev) => (prev ? { ...prev, name: e.target.value } : prev))}
                     />
                   </Field>
-                  <Field label={gt("gate.proxyTab.nodeUrlLabel")} htmlFor={`${idPrefix}-node-url`} required>
+                  <Field
+                    label={gt("gate.proxyTab.nodeUrlLabel")}
+                    htmlFor={`${idPrefix}-node-url`}
+                    required
+                    error={nodeUrlError || undefined}
+                    reserveMessageSlot
+                  >
                     <input
                       id={`${idPrefix}-node-url`}
                       className="sp-input sp-input--mono"
                       value={nodeEditor.url}
+                      aria-invalid={nodeUrlError ? "true" : undefined}
                       placeholder={gt("gate.proxyTab.nodeUrlPh")}
                       onChange={(e) => {
                         const raw = e.target.value;
+                        if (nodeUrlError) setNodeUrlError(null);
                         setNodeEditor((prev) => {
                           if (!prev) return prev;
                           const split = splitProxyUrlCredentials(raw, prev.fourPartProtocol);
@@ -1539,8 +1606,6 @@ export function ProxyTabView({
                 onSave={(tags) => onSaveNodeTags(nodeEditor.editingId!, tags)}
               />
             )}
-
-            {nodeEditorError && <Notice tone="error" text={nodeEditorError} />}
           </div>
         )}
       </LightDialog>

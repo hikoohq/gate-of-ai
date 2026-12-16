@@ -7,6 +7,7 @@ import {
   PaperSegmented,
   Select,
   StatusBadge,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
   type PaperSegmentedOption,
@@ -40,11 +41,12 @@ export function ProviderMergeDialog({
 }: ProviderMergeDialogProps) {
   useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const [groupIndex, setGroupIndex] = useState(0);
   const [targetId, setTargetId] = useState("");
   const [loading, setLoading] = useState(false);
   const [committing, setCommitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [plan, setPlan] = useState<GatewayMergePlan | null>(null);
   const seqRef = useRef(0);
 
@@ -64,7 +66,7 @@ export function ProviderMergeDialog({
     if (!open) {
       seqRef.current += 1;
       setPlan(null);
-      setError(null);
+      setLoadError(null);
       setLoading(false);
       setCommitting(false);
       return;
@@ -78,7 +80,7 @@ export function ProviderMergeDialog({
     if (!open || !bridge || !effectiveTargetId || effectiveSourceIds.length === 0) return;
     const seq = ++seqRef.current;
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     setPlan(null);
     void bridge
       .invoke<GatewayMergePreviewResponse>("gateways.merge.preview", {
@@ -91,7 +93,7 @@ export function ProviderMergeDialog({
       })
       .catch((err) => {
         if (seq !== seqRef.current) return;
-        setError(errorText(err));
+        setLoadError(errorText(err));
       })
       .finally(() => {
         if (seq === seqRef.current) setLoading(false);
@@ -126,7 +128,6 @@ export function ProviderMergeDialog({
   const handleConfirm = async () => {
     if (!bridge || !plan || !plan.canMerge || committing) return;
     setCommitting(true);
-    setError(null);
     try {
       const res = await bridge.invoke<GatewayMergeCommitResult>("gateways.merge", {
         targetId: effectiveTargetId,
@@ -135,7 +136,7 @@ export function ProviderMergeDialog({
       });
       onMerged(res);
     } catch (err) {
-      setError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setCommitting(false);
     }
@@ -198,7 +199,7 @@ export function ProviderMergeDialog({
         )}
 
         {loading && <Notice tone="info" text={gt("gate.dupMerge.loading")} />}
-        {error && <Notice tone="error" text={error} />}
+        {!plan && loadError && <Notice tone="error" text={loadError} />}
 
         {plan && (
           <>

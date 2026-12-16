@@ -5,6 +5,7 @@ import {
   CountUpMetric,
   DataTable,
   EmptyState,
+  LightDialog,
   Notice,
   SaveBoundaryPill,
   StatusBadge,
@@ -184,7 +185,69 @@ export function getDiagColumns(): readonly DataTableColumn<GatewayDiagnosticEntr
   ];
 }
 
-export function TestResultBanner({ testResult }: { testResult: GatewayTestResultView }) {
+export function formatTestResultSummary(
+  testResult: GatewayTestResultView,
+  locale: string,
+): { tone: "ok" | "error"; title: string; text: string } {
+  const latencyText = `${Math.round(testResult.latencyMs)}ms`;
+  const closeParen = locale.toLowerCase().startsWith("zh") ? "）" : ")";
+  if (testResult.groupResults) {
+    const ingressLabel = testResult.testedIngressProtocol
+      ? gt("gate.diag.ingressTag", {
+          proto: PROTOCOL_SHORT[testResult.testedIngressProtocol] ?? testResult.testedIngressProtocol,
+        })
+      : null;
+    const prefix = testResult.ok ? gt("gate.diag.groupPassPrefix") : gt("gate.diag.groupFailPrefix");
+    return {
+      tone: testResult.ok ? "ok" : "error",
+      title: `${prefix}${latencyText}${closeParen}${ingressLabel ? ` · ${ingressLabel}` : ""}`,
+      text: testResult.error ?? gt("gate.diag.groupTestDone"),
+    };
+  }
+  const protoResults = testResult.protocolResults;
+  if (protoResults && protoResults.length > 1) {
+    const okCount = protoResults.filter((r) => r.ok).length;
+    const prefix = testResult.ok
+      ? gt("gate.diag.protoPassTitle", { ok: okCount, total: protoResults.length })
+      : gt("gate.diag.protoFailTitle", { ok: okCount, total: protoResults.length });
+    return {
+      tone: testResult.ok ? "ok" : "error",
+      title: `${prefix}${latencyText}${closeParen}`,
+      text: testResult.error ?? gt("gate.diag.protoTestDone"),
+    };
+  }
+  const summaryParts = [
+    testResult.testedUrl ? gt("gate.diag.testTarget", { url: testResult.testedUrl }) : "",
+    testResult.modelUsed
+      ? gt("gate.diag.testModel", { model: testResult.modelUsed })
+      : testResult.testedUrl.endsWith("/models")
+        ? gt("gate.diag.testModelsList")
+        : "",
+    testResult.httpStatus !== undefined ? `HTTP ${testResult.httpStatus}` : "",
+  ].filter(Boolean);
+  const latencyPart = `${gt("gate.diag.latencyPrefix")}${latencyText}`;
+  const meta = summaryParts.length > 0 ? `${summaryParts.join(" · ")} · ${latencyPart}` : latencyPart;
+  if (testResult.ok) {
+    return {
+      tone: "ok",
+      title: gt("gate.diag.singlePassTitle"),
+      text: meta,
+    };
+  }
+  return {
+    tone: "error",
+    title: gt("gate.diag.singleFailTitle"),
+    text: `${formatProbeFailureSummary(testResult).message} (${meta})`,
+  };
+}
+
+export function TestResultDialog({
+  testResult,
+  onClose,
+}: {
+  testResult: GatewayTestResultView | null;
+  onClose: () => void;
+}) {
   const locale = useUiLocale();
 
   const protocolColumns = useMemo<readonly DataTableColumn<GatewayProtocolTestResult>[]>(
@@ -291,102 +354,78 @@ export function TestResultBanner({ testResult }: { testResult: GatewayTestResult
     [locale],
   );
 
-  const testSummaryParts = !testResult.groupResults
-    ? [
-        testResult.testedUrl ? gt("gate.diag.testTarget", { url: testResult.testedUrl }) : "",
-        testResult.modelUsed
-          ? gt("gate.diag.testModel", { model: testResult.modelUsed })
-          : testResult.testedUrl.endsWith("/models")
-            ? gt("gate.diag.testModelsList")
-            : "",
-        testResult.httpStatus !== undefined ? `HTTP ${testResult.httpStatus}` : "",
-      ].filter(Boolean)
-    : [];
-
-  const protoResults = testResult.protocolResults;
-  const showProtoTable = Boolean(protoResults && protoResults.length > 1);
+  const protoResults = testResult?.protocolResults;
+  const isGroupResult = Boolean(testResult?.groupResults);
+  const showProtoTable = Boolean(!isGroupResult && protoResults && protoResults.length > 1);
+  const open = Boolean(testResult && (isGroupResult || showProtoTable));
   const protoPassCount = protoResults ? protoResults.filter((r) => r.ok).length : 0;
   const closeParen = locale.toLowerCase().startsWith("zh") ? "）" : ")";
-  const ingressLabel = testResult.testedIngressProtocol
+  const ingressLabel = testResult?.testedIngressProtocol
     ? gt("gate.diag.ingressTag", {
         proto: PROTOCOL_SHORT[testResult.testedIngressProtocol] ?? testResult.testedIngressProtocol,
       })
     : null;
 
   return (
-    <div className="gate-test-result" aria-live="polite">
-      {testResult.groupResults ? (
-        <div className="gate-group-test-wrap">
-          <Notice
-            tone={testResult.ok ? "ok" : "error"}
-            title={
-              <>
-                {testResult.ok ? gt("gate.diag.groupPassPrefix") : gt("gate.diag.groupFailPrefix")}
-                <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
-                {closeParen}
-                {ingressLabel ? ` · ${ingressLabel}` : ""}
-              </>
-            }
-            text={testResult.error ?? gt("gate.diag.groupTestDone")}
-          />
-          <DataTable
-            columns={routeColumns}
-            rows={testResult.groupResults}
-            rowKey={(r, idx) => `${r.gatewayId}-${r.model ?? ""}-${idx}`}
-          />
+    <LightDialog
+      open={open}
+      onClose={onClose}
+      size="lg"
+      eyebrow={gt("gate.diag.dialogEyebrow")}
+      title={isGroupResult ? gt("gate.diag.dialogGroupTitle") : gt("gate.diag.dialogProtoTitle")}
+      footer={
+        <Button size="small" variant="primary" data-drawer-autofocus="" onClick={onClose}>
+          {gt("gate.common.close")}
+        </Button>
+      }
+    >
+      {testResult && (
+        <div className="gate-test-result" data-test-result-dialog="" aria-live="polite">
+          {testResult.groupResults ? (
+            <div className="gate-group-test-wrap">
+              <Notice
+                tone={testResult.ok ? "ok" : "error"}
+                title={
+                  <>
+                    {testResult.ok ? gt("gate.diag.groupPassPrefix") : gt("gate.diag.groupFailPrefix")}
+                    <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
+                    {closeParen}
+                    {ingressLabel ? ` · ${ingressLabel}` : ""}
+                  </>
+                }
+                text={testResult.error ?? gt("gate.diag.groupTestDone")}
+              />
+              <DataTable
+                columns={routeColumns}
+                rows={testResult.groupResults}
+                rowKey={(r, idx) => `${r.gatewayId}-${r.model ?? ""}-${idx}`}
+              />
+            </div>
+          ) : showProtoTable && protoResults ? (
+            <div className="gate-group-test-wrap">
+              <Notice
+                tone={testResult.ok ? "ok" : "error"}
+                title={
+                  <>
+                    {testResult.ok
+                      ? gt("gate.diag.protoPassTitle", { ok: protoPassCount, total: protoResults.length })
+                      : gt("gate.diag.protoFailTitle", { ok: protoPassCount, total: protoResults.length })}
+                    <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
+                    {closeParen}
+                  </>
+                }
+                text={testResult.error ?? gt("gate.diag.protoTestDone")}
+              />
+              <DataTable
+                columns={protocolColumns}
+                rows={protoResults}
+                rowKey={(r) => r.protocol}
+              />
+            </div>
+          ) : null}
         </div>
-      ) : showProtoTable && protoResults ? (
-        <div className="gate-group-test-wrap">
-          <Notice
-            tone={testResult.ok ? "ok" : "error"}
-            title={
-              <>
-                {testResult.ok
-                  ? gt("gate.diag.protoPassTitle", { ok: protoPassCount, total: protoResults.length })
-                  : gt("gate.diag.protoFailTitle", { ok: protoPassCount, total: protoResults.length })}
-                <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
-                {closeParen}
-              </>
-            }
-            text={testResult.error ?? gt("gate.diag.protoTestDone")}
-          />
-          <DataTable
-            columns={protocolColumns}
-            rows={protoResults}
-            rowKey={(r) => r.protocol}
-          />
-        </div>
-      ) : testResult.ok ? (
-        <Notice
-          tone="ok"
-          title={gt("gate.diag.singlePassTitle")}
-          text={
-            <>
-              {testSummaryParts.length > 0
-                ? `${testSummaryParts.join(" · ")} · ${gt("gate.diag.latencyPrefix")}`
-                : gt("gate.diag.latencyPrefix")}
-              <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
-            </>
-          }
-        />
-      ) : (
-        <Notice
-          tone="error"
-          title={gt("gate.diag.singleFailTitle")}
-          text={
-            <>
-              {formatProbeFailureSummary(testResult).message}
-              {" ("}
-              {testSummaryParts.length > 0
-                ? `${testSummaryParts.join(" · ")} · ${gt("gate.diag.latencyPrefix")}`
-                : gt("gate.diag.latencyPrefix")}
-              <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
-              {")"}
-            </>
-          }
-        />
       )}
-    </div>
+    </LightDialog>
   );
 }
 

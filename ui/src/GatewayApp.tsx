@@ -585,10 +585,8 @@ function GatewayAppInner() {
       <DeleteGatewayDrawer
         target={ctrl.deleteTarget}
         busy={ctrl.deleting}
-        error={ctrl.deleteError}
         onClose={() => {
           ctrl.setDeleteTarget(null);
-          ctrl.setDeleteError(null);
         }}
         onConfirm={() => void ctrl.handleConfirmDelete()}
       />

@@ -14,7 +14,6 @@ export interface SubscriptionAuthPanelProps {
   authStatus: GatewayAuthStatus | null;
   loading: boolean;
   busyAction: SubscriptionBusyAction;
-  warning: string | null;
   onSelectTarget: (targetId: string) => void;
   onStart: () => void;
   onCancel: () => void;
@@ -51,7 +50,6 @@ export function SubscriptionAuthPanel({
   authStatus,
   loading,
   busyAction,
-  warning,
   onSelectTarget,
   onStart,
   onCancel,
@@ -171,7 +169,6 @@ export function SubscriptionAuthPanel({
           {(isUnsupported || scopeMissing) && (
             <Notice tone="warn" text={reasonText(authStatus?.reason)} />
           )}
-          {warning && <Notice tone="warn" text={warning} />}
           <span className="sp-field-hint">{gt("gate.sub.hint")}</span>
         </div>
       )}

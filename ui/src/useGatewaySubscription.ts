@@ -42,7 +42,6 @@ export function useGatewaySubscription({
   const [authStatus, setAuthStatus] = useState<GatewayAuthStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<SubscriptionBusyAction>(null);
-  const [warning, setWarning] = useState<string | null>(null);
 
   const reqGenRef = useRef(0);
   const activeId = !creating && selected?.entryKind !== "group" && selected?.authMode === "subscription"
@@ -81,7 +80,6 @@ export function useGatewaySubscription({
   useEffect(() => {
     reqGenRef.current += 1;
     setBusyAction(null);
-    setWarning(null);
     if (!activeId) {
       setAuthStatus(null);
       setLoading(false);
@@ -115,7 +113,6 @@ export function useGatewaySubscription({
             setStatus(msg, true);
             setActionNotice({ tone: "warn", text: msg });
           } else if (authStatusIsAuthorized(status)) {
-            setWarning(null);
             setStatus(gt("gate.sub.ev.okStatus"));
             setActionNotice({ tone: "ok", text: gt("gate.sub.ev.okNotice") });
           }
@@ -156,15 +153,15 @@ export function useGatewaySubscription({
   const handleStart = useCallback(() => runAction("start", async (id) => {
     const res = await bridge!.invoke<GatewayAuthStartResult>("gateways.subscription.start", { id });
     if (activeIdRef.current !== id) return;
-    const notIsolated = res.warnings?.some((w) => w.code === "BROWSER_NOT_ISOLATED");
-    setWarning(notIsolated ? gt("gate.sub.ev.notIsolated") : null);
+    if (res.warnings?.some((w) => w.code === "BROWSER_NOT_ISOLATED")) {
+      setActionNotice({ tone: "warn", text: gt("gate.sub.ev.notIsolated") });
+    }
     setStatus(gt("gate.sub.ev.openedBrowser"));
-  }), [bridge, runAction, setStatus]);
+  }), [bridge, runAction, setActionNotice, setStatus]);
 
   const handleCancel = useCallback(() => runAction("cancel", async (id) => {
     await bridge!.invoke("gateways.subscription.cancel", { id });
     if (activeIdRef.current !== id) return;
-    setWarning(null);
     setStatus(gt("gate.sub.ev.canceled"));
   }), [bridge, runAction, setStatus]);
 
@@ -172,7 +169,6 @@ export function useGatewaySubscription({
     await bridge!.invoke("gateways.subscription.logout", { id });
     syncAuthorized(id, false);
     if (activeIdRef.current !== id) return;
-    setWarning(null);
     setStatus(gt("gate.sub.ev.loggedOutStatus"));
     setActionNotice({ tone: "ok", text: gt("gate.sub.ev.loggedOutNotice") });
   }), [bridge, runAction, setActionNotice, setStatus, syncAuthorized]);
@@ -182,14 +178,12 @@ export function useGatewaySubscription({
     setAuthStatus(null);
     setLoading(false);
     setBusyAction(null);
-    setWarning(null);
   }, []);
 
   return {
     subscriptionStatus: authStatus,
     subscriptionLoading: loading,
     subscriptionBusy: busyAction,
-    subscriptionWarning: warning,
     handleSubscriptionStart: handleStart,
     handleSubscriptionCancel: handleCancel,
     handleSubscriptionLogout: handleLogout,

@@ -4,13 +4,11 @@ import {
   Button,
   ConfigSectionCard,
   DetailBar,
-  Notice,
   PropList,
   QuotaMetricGrid,
   SaveBoundaryPill,
   StatusBadge,
   useUiLocale,
-  type NoticeTone,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type {
   GatewayDiagnosticEntry,
@@ -27,7 +25,7 @@ import {
   type ProviderAdapterInfo,
 } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
-import { DiagnosticsUsageSection, TestResultBanner, type GatewayTestResultView } from "./DiagnosticsUsageSection.js";
+import { DiagnosticsUsageSection, TestResultDialog, type GatewayTestResultView } from "./DiagnosticsUsageSection.js";
 import { GroupExportKeysSection } from "./GroupExportKeysSection.js";
 import { ProviderHealthBanner } from "./ProviderHealthBanner.js";
 import { resolveProviderQuotaView } from "../quota-adapter.js";
@@ -39,8 +37,8 @@ export interface DefaultModelGroupDetailProps {
   adapters: ProviderAdapterInfo[];
   diagnostics: GatewayDiagnosticEntry[];
   proxyStatus: GatewayRuntimeStatus;
-  actionNotice: { tone: NoticeTone; text: string } | null;
   testResult: GatewayTestResultView | null;
+  onDismissTestResult: () => void;
   testing: boolean;
   quotaRefreshing: boolean;
   inspectorRef?: RefObject<HTMLDivElement | null>;
@@ -71,8 +69,8 @@ export function DefaultModelGroupDetail({
   adapters,
   diagnostics,
   proxyStatus,
-  actionNotice,
   testResult,
+  onDismissTestResult,
   testing,
   quotaRefreshing,
   inspectorRef,
@@ -199,13 +197,6 @@ export function DefaultModelGroupDetail({
         />
       </div>
 
-      {(actionNotice || testResult) && (
-        <div className="gate-inspector-notices">
-          {actionNotice && <Notice tone={actionNotice.tone} text={actionNotice.text} />}
-          {testResult && <TestResultBanner testResult={testResult} />}
-        </div>
-      )}
-
       <div className="gate-config-stack">
         <ProviderHealthBanner
           gatewayId={provider.id}
@@ -270,6 +261,8 @@ export function DefaultModelGroupDetail({
           onOpenUsageTab={onOpenUsageTab}
         />
       </div>
+
+      <TestResultDialog testResult={testResult} onClose={onDismissTestResult} />
     </div>
   );
 }

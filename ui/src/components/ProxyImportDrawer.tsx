@@ -6,6 +6,7 @@ import {
   Notice,
   PaperSegmented,
   StatusBadge,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -136,6 +137,7 @@ export function ProxyImportDrawer({
 }: ProxyImportDrawerProps) {
   useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const idPrefix = useId();
   const [rawText, setRawText] = useState("");
   const [parsing, setParsing] = useState(false);
@@ -143,7 +145,6 @@ export function ProxyImportDrawer({
   const [parsed, setParsed] = useState<ProxyImportPreviewResult | null>(null);
   const [fourPartDefault, setFourPartDefault] = useState<"http" | "socks5">("http");
   const [rowProtocols, setRowProtocols] = useState<Record<string, "http" | "socks5">>({});
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -151,7 +152,6 @@ export function ProxyImportDrawer({
     setParsed(null);
     setFourPartDefault("http");
     setRowProtocols({});
-    setError(null);
     setParsing(false);
     setImporting(false);
   }, [open]);
@@ -180,11 +180,10 @@ export function ProxyImportDrawer({
   const handleParse = async () => {
     const text = rawText.trim();
     if (!text) {
-      setError(gt("gate.import.errEmpty"));
+      toast.push({ tone: "error", text: gt("gate.import.errEmpty") });
       return;
     }
     setParsing(true);
-    setError(null);
     try {
       let res: ProxyImportPreviewResult;
       if (bridge) {
@@ -210,10 +209,10 @@ export function ProxyImportDrawer({
         void onKernelRefresh?.();
       }
       if (res.nodes.length === 0 && res.skippedUnsupported.length === 0) {
-        setError(gt("gate.import.errNone"));
+        toast.push({ tone: "error", text: gt("gate.import.errNone") });
       }
     } catch (err) {
-      setError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setParsing(false);
     }
@@ -226,7 +225,6 @@ export function ProxyImportDrawer({
       return;
     }
     setImporting(true);
-    setError(null);
     try {
       const items = parsed.nodes.map((entry) => ({
         candidateId: entry.candidateId,
@@ -240,9 +238,9 @@ export function ProxyImportDrawer({
       onClose();
     } catch (err) {
       if (getErrorDetailCode(err) === "PROXY_IMPORT_TOKEN_EXPIRED") {
-        setError(gt("gate.import.errTokenExpired"));
+        toast.push({ tone: "error", text: gt("gate.import.errTokenExpired") });
       } else {
-        setError(errorText(err));
+        toast.push({ tone: "error", text: errorText(err) });
       }
     } finally {
       setImporting(false);
@@ -309,8 +307,6 @@ export function ProxyImportDrawer({
             {gt("gate.import.parseBtn")}
           </Button>
         </div>
-
-        {error && <Notice tone="error" text={error} />}
 
         {parsed && (
           <div className="gate-import-preview">

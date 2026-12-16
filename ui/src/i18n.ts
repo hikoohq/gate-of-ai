@@ -2318,6 +2318,29 @@ export const GATE_MESSAGES = {
     en: "This official cloud provider currently keeps a legacy keyless config. Official endpoints typically require an API Key.",
   },
   "gate.conn.legacySwitchApiKey": { "zh-CN": "切换为 API Key 鉴权", en: "Switch to API Key" },
+  "gate.diag.dialogEyebrow": { "zh-CN": "连通测试结果", en: "Connectivity Test Results" },
+  "gate.diag.dialogGroupTitle": { "zh-CN": "模型组多路线探测", en: "Model Group Route Probe" },
+  "gate.diag.dialogProtoTitle": { "zh-CN": "多协议连通测试", en: "Multi-Protocol Connectivity Test" },
+  "gate.proxyTab.toastProbeOk": {
+    "zh-CN": "代理节点「{name}」测速通过（{ms} ms）。",
+    en: "Proxy node \"{name}\" responded in {ms} ms.",
+  },
+  "gate.proxyTab.toastProbeFail": {
+    "zh-CN": "代理节点「{name}」探测失败：{err}",
+    en: "Proxy node \"{name}\" probe failed: {err}",
+  },
+  "gate.proxyTab.toastProbeAllOk": {
+    "zh-CN": "全部 {total} 个代理节点测速完成，均连通可用。",
+    en: "All {total} proxy nodes responded successfully.",
+  },
+  "gate.proxyTab.toastProbeAllPartial": {
+    "zh-CN": "代理测速完成：{ok}/{total} 个节点连通，{fail} 个异常。",
+    en: "Proxy probe finished: {ok}/{total} reachable, {fail} failed.",
+  },
+  "gate.proxyTab.toastProbeAllMissingKernel": {
+    "zh-CN": "代理测速完成：{ok}/{total} 个节点连通，{missing} 个加密节点缺少代理内核。",
+    en: "Proxy probe finished: {ok}/{total} reachable, {missing} encrypted node(s) require proxy kernel.",
+  },
 } as const satisfies MessageBundle;
 
 i18n.register(GATE_MESSAGES);

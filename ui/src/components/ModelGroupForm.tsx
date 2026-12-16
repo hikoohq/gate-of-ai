@@ -9,6 +9,7 @@ import {
   Field,
   Notice,
   QuotaPoolMatrix,
+  ResourceIdField,
   SaveBoundaryPill,
   Select,
   StatusBadge,
@@ -57,7 +58,11 @@ export interface ModelGroupFormProps {
   selected?: GatewayListItem;
   draft: GatewayDraft;
   allGateways: GatewayListItem[];
+  existingGatewayIds?: ReadonlySet<string> | readonly string[];
   adapters: readonly ProviderAdapterInfo[];
+  idFieldId?: string;
+  showIdEmptyError?: boolean;
+  idResetKey?: string | number;
   testing?: boolean;
   quotaRefreshingIds: ReadonlySet<string>;
   footHint?: ReactNode;
@@ -191,7 +196,11 @@ export function ModelGroupForm({
   selected,
   draft,
   allGateways,
+  existingGatewayIds: existingGatewayIdsProp,
   adapters,
+  idFieldId,
+  showIdEmptyError = false,
+  idResetKey,
   testing = false,
   quotaRefreshingIds,
   footHint,
@@ -234,6 +243,12 @@ export function ModelGroupForm({
   );
 
   const byId = useMemo(() => new Map(allGateways.map((g) => [g.id, g])), [allGateways]);
+  const fallbackExistingGatewayIds = useMemo(
+    () => (existingGatewayIdsProp ? undefined : new Set(allGateways.map((g) => g.id))),
+    [allGateways, existingGatewayIdsProp],
+  );
+  const existingGatewayIds = existingGatewayIdsProp ?? fallbackExistingGatewayIds;
+  const resolvedIdFieldId = idFieldId ?? `${idPrefix}-id`;
   const allProviders = useMemo(
     () => allGateways.filter((g) => g.entryKind !== "group" && g.entryKind !== "external"),
     [allGateways],
@@ -834,17 +849,6 @@ export function ModelGroupForm({
       >
         <div className="sp-form">
           <div className="sp-form-row">
-            <Field label={gt("gate.group.id.label")} htmlFor={`${idPrefix}-id`} required={creating} hint={creating ? gt("gate.conn.id.hint") : undefined}>
-              <input
-                id={`${idPrefix}-id`}
-                className="sp-input sp-input--mono"
-                name="id"
-                value={draft.id}
-                readOnly={!creating}
-                placeholder={gt("gate.group.id.ph")}
-                onChange={(event) => onDraftChange((prev) => ({ ...prev, id: event.target.value }))}
-              />
-            </Field>
             <Field label={gt("gate.conn.name.label")} htmlFor={`${idPrefix}-name`}>
               <input
                 id={`${idPrefix}-name`}
@@ -855,6 +859,23 @@ export function ModelGroupForm({
                 onChange={(event) => onDraftChange((prev) => ({ ...prev, name: event.target.value }))}
               />
             </Field>
+            <ResourceIdField
+              id={resolvedIdFieldId}
+              name="id"
+              label={gt("gate.group.id.label")}
+              value={draft.id}
+              onChange={(nextId) => onDraftChange((prev) => ({ ...prev, id: nextId }))}
+              sourceName={creating ? draft.name : undefined}
+              fallbackPrefix="group"
+              existingIds={creating ? existingGatewayIds : undefined}
+              required={creating}
+              readOnly={!creating}
+              showEmptyError={showIdEmptyError}
+              hint={creating ? gt("gate.conn.id.hint") : undefined}
+              placeholder={gt("gate.group.id.ph")}
+              resetKey={idResetKey ?? (creating ? "create-group" : (selected?.id ?? ""))}
+              reserveMessageSlot={creating ? 2 : false}
+            />
           </div>
 
           <div className="sp-form-row">
@@ -1169,21 +1190,28 @@ export function ModelGroupForm({
             </Field>
           </div>
 
-          <Field label={gt("gate.group.retryLabel")} htmlFor={`${idPrefix}-retrycodes`} hint={gt("gate.group.retryHint")}>
+          <Field
+            label={gt("gate.group.retryLabel")}
+            htmlFor={`${idPrefix}-retrycodes`}
+            hint={gt("gate.group.retryHint")}
+            error={
+              disallowedCodes.length > 0
+                ? gt("gate.group.disallowedWarn", { codes: Array.from(new Set(disallowedCodes)).join(", ") })
+                : undefined
+            }
+            messageId={`${idPrefix}-retrycodes-msg`}
+            reserveMessageSlot
+          >
             <input
               id={`${idPrefix}-retrycodes`}
               className="sp-input sp-input--mono"
               value={draft.failoverRetryableStatuses}
+              aria-invalid={disallowedCodes.length > 0 ? "true" : undefined}
+              aria-describedby={`${idPrefix}-retrycodes-msg`}
               placeholder="402, 408, 429, 500, 502, 503, 504, 529"
               onChange={(event) => onDraftChange((prev) => ({ ...prev, failoverRetryableStatuses: event.target.value }))}
             />
           </Field>
-          {disallowedCodes.length > 0 && (
-            <Notice
-              tone="warn"
-              text={gt("gate.group.disallowedWarn", { codes: Array.from(new Set(disallowedCodes)).join(", ") })}
-            />
-          )}
         </div>
       </ConfigSectionCard>
 

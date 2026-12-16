@@ -1,4 +1,4 @@
-import type { ProviderRegionalEndpoint } from "@hikoo-core/ai-law-contracts";
+import { isValidHikooId, type ProviderRegionalEndpoint } from "@hikoo-core/ai-law-contracts";
 import type {
   GatewayAuthMode,
   GatewayEntryKind,
@@ -957,18 +957,29 @@ export function generateStableSessionHeaderValue(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export function buildUniquePresetGatewayId(presetId: string, existingIds?: ReadonlySet<string>): string {
-  const base = presetId
-    .trim()
+function buildUniqueGatewayId(
+  sourceId: string,
+  fallback: string,
+  existingIds?: ReadonlySet<string>,
+  suffix = "",
+): string {
+  const stem = sourceId
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "provider";
-  if (!existingIds || !existingIds.has(base)) return base;
-  for (let n = 2; n < 1000; n += 1) {
-    const candidate = `${base}-${n}`;
-    if (!existingIds.has(candidate)) return candidate;
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "") || fallback;
+  const withSuffix = (ending: string) => stem.slice(0, 64 - ending.length).replace(/-+$/, "") + ending;
+  const base = withSuffix(suffix);
+  const validBase = isValidHikooId(base);
+  if (validBase && !existingIds?.has(base)) return base;
+
+  for (let n = validBase ? 2 : 1; ; n += 1) {
+    const candidate = withSuffix(`${suffix}-${n}`);
+    if (!existingIds?.has(candidate)) return candidate;
   }
-  return `${base}-${Date.now().toString(36)}`;
+}
+
+export function buildUniquePresetGatewayId(presetId: string, existingIds?: ReadonlySet<string>): string {
+  return buildUniqueGatewayId(presetId, "provider", existingIds);
 }
 
 function resolvePresetHeaders(
@@ -1303,8 +1314,8 @@ export function applySubscriptionTargetToDraft(
   if (fromPresetWall) {
     const curId = draft.id.trim();
     if (!curId || curId === nextMeta.lastAutoPresetId) {
-      const slug = `${target.targetId.replace(/-cli$/i, "")}-sub`;
-      const generatedId = buildUniquePresetGatewayId(slug, options?.existingIds);
+      const targetStem = target.targetId.replace(/-cli$/i, "");
+      const generatedId = buildUniqueGatewayId(targetStem, "provider", options?.existingIds, "-sub");
       nextId = generatedId;
       nextMeta.lastAutoPresetId = generatedId;
     }
@@ -1502,18 +1513,7 @@ function serializeHeaderRows(rows: readonly HeaderRow[]): Record<string, string>
 }
 
 export function suggestDerivedGroupId(providerId: string, existingIds: ReadonlySet<string>): string {
-  const baseSlug = providerId
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 52) || "model";
-  const base = `${baseSlug}-group`;
-  if (!existingIds.has(base)) return base;
-  for (let i = 2; i < 1000; i += 1) {
-    const candidate = `${base}-${i}`;
-    if (!existingIds.has(candidate)) return candidate;
-  }
-  return `${base}-${Date.now().toString(36).slice(-4)}`;
+  return buildUniqueGatewayId(providerId, "model", existingIds, "-group");
 }
 
 export function createDerivedGroupDraftFromProvider(

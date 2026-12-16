@@ -6,9 +6,11 @@ import {
   ConfigSectionCard,
   Field,
   Notice,
+  ResourceIdField,
   SaveBoundaryPill,
   Select,
   StatusBadge,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -58,11 +60,14 @@ export interface GatewayConnectionAuthFormProps {
   selected?: GatewayListItem;
   draft: GatewayDraft;
   adapters: ProviderAdapterInfo[];
+  existingGatewayIds?: ReadonlySet<string> | readonly string[];
+  idFieldId?: string;
+  showIdEmptyError?: boolean;
+  idResetKey?: string | number;
   subscriptionTargets: readonly SubscriptionTargetInfo[];
   subscriptionStatus: GatewayAuthStatus | null;
   subscriptionLoading: boolean;
   subscriptionBusy: SubscriptionBusyAction;
-  subscriptionWarning: string | null;
   footHint?: ReactNode;
   footActions?: ReactNode;
   basicFootHint?: ReactNode;
@@ -91,11 +96,14 @@ export function GatewayConnectionAuthForm({
   selected,
   draft,
   adapters,
+  existingGatewayIds,
+  idFieldId,
+  showIdEmptyError = false,
+  idResetKey,
   subscriptionTargets,
   subscriptionStatus,
   subscriptionLoading,
   subscriptionBusy,
-  subscriptionWarning,
   footHint,
   footActions,
   basicFootHint,
@@ -115,18 +123,18 @@ export function GatewayConnectionAuthForm({
 }: GatewayConnectionAuthFormProps) {
   useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const idPrefix = useId();
+  const resolvedIdFieldId = idFieldId ?? `${idPrefix}-id`;
 
   // In-memory plaintext API Key: NEVER cleared on window blur; cleared on explicit hide,
   // switching gateway/tab, saving, checking clearApiKey, switching authMode, or unmount.
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [revealingKey, setRevealingKey] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
-  const [revealKeyError, setRevealKeyError] = useState<string | null>(null);
   const [revealedMgmtKey, setRevealedMgmtKey] = useState<string | null>(null);
   const [revealingMgmtKey, setRevealingMgmtKey] = useState(false);
   const [copiedMgmtKey, setCopiedMgmtKey] = useState(false);
-  const [revealMgmtKeyError, setRevealMgmtKeyError] = useState<string | null>(null);
   const [advHeadersOpen, setAdvHeadersOpen] = useState(() => hasCustomAuthHeaderConfig(draft));
 
   const revealEpochRef = useRef(0);
@@ -141,7 +149,6 @@ export function GatewayConnectionAuthForm({
     setRevealedKey(null);
     setRevealingKey(false);
     setCopiedKey(false);
-    setRevealKeyError(null);
   };
 
   const clearRevealedMgmtKey = () => {
@@ -149,7 +156,6 @@ export function GatewayConnectionAuthForm({
     setRevealedMgmtKey(null);
     setRevealingMgmtKey(false);
     setCopiedMgmtKey(false);
-    setRevealMgmtKeyError(null);
   };
 
   useEffect(() => () => {
@@ -209,7 +215,6 @@ export function GatewayConnectionAuthForm({
     const epoch = revealEpochRef.current;
     const reqId = selected.id;
     setRevealingKey(true);
-    setRevealKeyError(null);
     try {
       const res = await bridge.invoke<RevealApiKeyResult>("gateways.secret.reveal", {
         id: reqId,
@@ -217,13 +222,13 @@ export function GatewayConnectionAuthForm({
       });
       if (epoch !== revealEpochRef.current || !activeRef.current || selectedIdRef.current !== reqId) return;
       if (!res.configured || res.value === null) {
-        setRevealKeyError(gt("gate.conn.revealEmpty"));
+        toast.push({ tone: "warn", text: gt("gate.conn.revealEmpty") });
         return;
       }
       setRevealedKey(res.value);
     } catch (err) {
       if (epoch !== revealEpochRef.current || !activeRef.current || selectedIdRef.current !== reqId) return;
-      setRevealKeyError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       if (epoch === revealEpochRef.current) setRevealingKey(false);
     }
@@ -235,7 +240,7 @@ export function GatewayConnectionAuthForm({
       setCopiedKey(true);
       window.setTimeout(() => setCopiedKey(false), 1800);
     } catch {
-      setRevealKeyError(gt("gate.common.clipboardFailed"));
+      toast.push({ tone: "error", text: gt("gate.common.clipboardFailed") });
     }
   };
 
@@ -248,7 +253,6 @@ export function GatewayConnectionAuthForm({
     const epoch = mgmtRevealEpochRef.current;
     const reqId = selected.id;
     setRevealingMgmtKey(true);
-    setRevealMgmtKeyError(null);
     try {
       const res = await bridge.invoke<RevealManagementKeyResult>("gateways.secret.reveal", {
         id: reqId,
@@ -256,13 +260,13 @@ export function GatewayConnectionAuthForm({
       });
       if (epoch !== mgmtRevealEpochRef.current || !activeRef.current || selectedIdRef.current !== reqId) return;
       if (!res.configured || res.value === null) {
-        setRevealMgmtKeyError(gt("gate.conn.mgmtKey.revealEmpty"));
+        toast.push({ tone: "warn", text: gt("gate.conn.mgmtKey.revealEmpty") });
         return;
       }
       setRevealedMgmtKey(res.value);
     } catch (err) {
       if (epoch !== mgmtRevealEpochRef.current || !activeRef.current || selectedIdRef.current !== reqId) return;
-      setRevealMgmtKeyError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       if (epoch === mgmtRevealEpochRef.current) setRevealingMgmtKey(false);
     }
@@ -274,7 +278,7 @@ export function GatewayConnectionAuthForm({
       setCopiedMgmtKey(true);
       window.setTimeout(() => setCopiedMgmtKey(false), 1800);
     } catch {
-      setRevealMgmtKeyError(gt("gate.common.clipboardFailed"));
+      toast.push({ tone: "error", text: gt("gate.common.clipboardFailed") });
     }
   };
 
@@ -491,7 +495,6 @@ export function GatewayConnectionAuthForm({
               </Button>
             </div>
           </div>
-          {revealKeyError && <Notice tone="error" text={revealKeyError} />}
           <div className="gate-secret-value sp-mono">
             {revealedKey !== null ? revealedKey : "••••••••••••••••"}
           </div>
@@ -584,7 +587,6 @@ export function GatewayConnectionAuthForm({
                   </Button>
                 </div>
               </div>
-              {revealMgmtKeyError && <Notice tone="error" text={revealMgmtKeyError} />}
               <div className="gate-secret-value sp-mono">
                 {revealedMgmtKey !== null ? revealedMgmtKey : "••••••••••••••••"}
               </div>
@@ -674,22 +676,6 @@ export function GatewayConnectionAuthForm({
           )}
 
           <div className="sp-form-row">
-            <Field
-              label={gt("gate.conn.id.label")}
-              htmlFor={`${idPrefix}-id`}
-              required={creating}
-              hint={creating ? gt("gate.conn.id.hint") : undefined}
-            >
-              <input
-                id={`${idPrefix}-id`}
-                className="sp-input sp-input--mono"
-                name="id"
-                value={draft.id}
-                readOnly={!creating}
-                placeholder={gt("gate.conn.id.placeholder")}
-                onChange={(event) => onDraftChange((prev) => ({ ...prev, id: event.target.value }))}
-              />
-            </Field>
             <Field label={gt("gate.conn.name.label")} htmlFor={`${idPrefix}-name`}>
               <input
                 id={`${idPrefix}-name`}
@@ -700,6 +686,23 @@ export function GatewayConnectionAuthForm({
                 onChange={(event) => onDraftChange((prev) => ({ ...prev, name: event.target.value }))}
               />
             </Field>
+            <ResourceIdField
+              id={resolvedIdFieldId}
+              name="id"
+              label={gt("gate.conn.id.label")}
+              value={draft.id}
+              onChange={(nextId) => onDraftChange((prev) => ({ ...prev, id: nextId }))}
+              sourceName={creating ? draft.name : undefined}
+              fallbackPrefix="provider"
+              existingIds={creating ? existingGatewayIds : undefined}
+              required={creating}
+              readOnly={!creating}
+              showEmptyError={showIdEmptyError}
+              hint={creating ? gt("gate.conn.id.hint") : undefined}
+              placeholder={gt("gate.conn.id.placeholder")}
+              resetKey={idResetKey ?? (creating ? "create" : (selected?.id ?? ""))}
+              reserveMessageSlot={creating ? 2 : false}
+            />
           </div>
 
           <div className="sp-form-row gate-conn-form-row">
@@ -927,7 +930,6 @@ export function GatewayConnectionAuthForm({
               authStatus={subscriptionStatus}
               loading={subscriptionLoading}
               busyAction={subscriptionBusy}
-              warning={subscriptionWarning}
               onSelectTarget={(targetId) => onSelectSubscriptionPreset?.(targetId)}
               onStart={onSubscriptionStart}
               onCancel={onSubscriptionCancel}

@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { AnimatedCollapse, Button, Field, Notice, StatusBadge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
+import { AnimatedCollapse, Button, Field, StatusBadge, usePaperToast, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
 import { errorText } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 import type { ProxyKernelSource, ProxyKernelStatus } from "../network-types.js";
@@ -32,10 +32,10 @@ export function ProxyKernelCard({
   onUninstall,
 }: ProxyKernelCardProps) {
   useUiLocale();
+  const toast = usePaperToast();
   const idPrefix = useId();
   const [pathOpen, setPathOpen] = useState(false);
   const [localPath, setLocalPath] = useState(status?.customBinaryPath ?? "");
-  const [localError, setLocalError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<"download" | "local" | "uninstall" | null>(null);
 
   const effectiveState = busy || actionBusy === "download" ? "installing" : (status?.state ?? "missing");
@@ -45,13 +45,12 @@ export function ProxyKernelCard({
 
   const handleDownload = async () => {
     if (isWorking) return;
-    setLocalError(null);
     setActionBusy("download");
     try {
       await onInstallDownload();
       setPathOpen(false);
     } catch (err) {
-      setLocalError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setActionBusy(null);
     }
@@ -61,16 +60,15 @@ export function ProxyKernelCard({
     if (isWorking) return;
     const trimmed = localPath.trim();
     if (!trimmed) {
-      setLocalError(gt("gate.kernel.localPathEmpty"));
+      toast.push({ tone: "error", text: gt("gate.kernel.localPathEmpty") });
       return;
     }
-    setLocalError(null);
     setActionBusy("local");
     try {
       await onBindLocalPath(trimmed);
       setPathOpen(false);
     } catch (err) {
-      setLocalError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setActionBusy(null);
     }
@@ -78,14 +76,13 @@ export function ProxyKernelCard({
 
   const handleUninstall = async () => {
     if (isWorking || !onUninstall) return;
-    setLocalError(null);
     setActionBusy("uninstall");
     try {
       await onUninstall();
       setLocalPath("");
       setPathOpen(false);
     } catch (err) {
-      setLocalError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setActionBusy(null);
     }
@@ -196,7 +193,6 @@ export function ProxyKernelCard({
             disabled={isWorking}
             aria-expanded={pathOpen}
             onClick={() => {
-              setLocalError(null);
               if (!pathOpen && !localPath && status?.customBinaryPath) {
                 setLocalPath(status.customBinaryPath);
               }
@@ -238,7 +234,6 @@ export function ProxyKernelCard({
                 placeholder={gt("gate.kernel.localPathPh")}
                 onChange={(e) => {
                   setLocalPath(e.target.value);
-                  setLocalError(null);
                 }}
               />
             </Field>
@@ -255,8 +250,6 @@ export function ProxyKernelCard({
           </div>
         </div>
       </AnimatedCollapse>
-
-      {localError && <Notice tone="error" text={localError} />}
     </div>
   );
 }
