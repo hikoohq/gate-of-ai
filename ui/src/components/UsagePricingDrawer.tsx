@@ -20,8 +20,74 @@ import type {
   GatewayDefaultPricePreset,
   GatewayPricingResponse,
 } from "../../../src/contract.js";
-import { errorText, type GatewayListItem } from "../gateway-draft.js";
+import {
+  collectProviderCatalogModels,
+  errorText,
+  readGatewayVirtualModels,
+  type GatewayListItem,
+} from "../gateway-draft.js";
 import { gt } from "../i18n.js";
+
+export interface PricingModelSuggestionsIndex {
+  all: CascadingModelOption[];
+  defaultsOnly: CascadingModelOption[];
+  byGatewayId: ReadonlyMap<string, CascadingModelOption[]>;
+}
+
+/**
+ * Pre-builds model pricing suggestions aligned with the API provider selector & pricing engine:
+ * - Excludes subscription channels (`authMode === "subscription"`) and hidden virtual models (`exposed === false`).
+ * - Uses `collectProviderCatalogModels` for non-group API providers so enabled secondary protocol models are included.
+ */
+export function buildPricingModelSuggestionsIndex(
+  gateways: readonly GatewayListItem[],
+  defaults: readonly GatewayDefaultPricePreset[],
+): PricingModelSuggestionsIndex {
+  const collectFor = (
+    targets: readonly GatewayListItem[],
+    scoped: boolean,
+  ): CascadingModelOption[] => {
+    const byId = new Map<string, CascadingModelOption>();
+    const add = (id: string | undefined, contextLength?: number, providerName?: string) => {
+      const trimmed = id?.trim() ?? "";
+      if (!trimmed || byId.has(trimmed)) return;
+      const group = !scoped ? providerName?.trim() : undefined;
+      byId.set(trimmed, {
+        id: trimmed,
+        ...(group ? { group } : {}),
+        ...(contextLength ? { contextLength } : {}),
+      });
+    };
+
+    for (const gw of targets) {
+      if (gw.authMode === "subscription") continue;
+      if (gw.entryKind === "group") {
+        for (const vm of readGatewayVirtualModels(gw)) {
+          if (vm.exposed === false) continue;
+          add(vm.id);
+        }
+        continue;
+      }
+      const providerName = gw.name;
+      for (const m of collectProviderCatalogModels(gw)) {
+        add(m.id, m.contextLength, providerName);
+        if (m.requestModel) add(m.requestModel, m.contextLength, providerName);
+      }
+      if (gw.defaultModel) add(gw.defaultModel, undefined, providerName);
+    }
+
+    for (const d of defaults) add(d.pattern);
+    return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
+  };
+
+  const all = collectFor(gateways, false);
+  const defaultsOnly = collectFor([], true);
+  const byGatewayId = new Map<string, CascadingModelOption[]>();
+  for (const gw of gateways) {
+    byGatewayId.set(gw.id, collectFor([gw], true));
+  }
+  return { all, defaultsOnly, byGatewayId };
+}
 
 export interface UsagePricingDrawerProps {
   open: boolean;
@@ -153,27 +219,10 @@ export function UsagePricingDrawer({
     ];
   }, [gateways, locale, rules]);
 
-  const modelSuggestions = useMemo<CascadingModelOption[]>(() => {
-    const byId = new Map<string, CascadingModelOption>();
-    const add = (id: string, contextLength?: number) => {
-      const trimmed = id.trim();
-      if (!trimmed || byId.has(trimmed)) return;
-      byId.set(trimmed, {
-        id: trimmed,
-        ...(contextLength ? { contextLength } : {}),
-      });
-    };
-    for (const d of defaults) add(d.pattern);
-    for (const gw of gateways) {
-      if (gw.defaultModel) add(gw.defaultModel);
-      for (const m of gw.models ?? []) {
-        add(m.id, m.contextLength);
-        if (m.requestModel) add(m.requestModel, m.contextLength);
-      }
-      for (const vm of gw.virtualModels ?? []) add(vm.id);
-    }
-    return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
-  }, [defaults, gateways]);
+  const modelSuggestionsIndex = useMemo(
+    () => buildPricingModelSuggestionsIndex(gateways, defaults),
+    [defaults, gateways],
+  );
 
   const appendRule = useCallback((preset?: Partial<DraftRule>, fromPresetLabel?: string) => {
     const nextSeq = ++seqRef.current;
@@ -378,7 +427,13 @@ export function UsagePricingDrawer({
                       id={`${idPrefix}-model-${idx}`}
                       ariaLabel={gt("gate.pricing.ariaModel", { n: idx + 1 })}
                       value={rule.model}
-                      options={modelSuggestions}
+                      options={
+                        rule.gatewayId.trim()
+                          ? (modelSuggestionsIndex.byGatewayId.get(rule.gatewayId.trim()) ??
+                            modelSuggestionsIndex.defaultsOnly)
+                          : modelSuggestionsIndex.all
+                      }
+                      grouping={rule.gatewayId.trim() ? "none" : "provider"}
                       mono
                       clearable
                       placeholder={gt("gate.pricing.modelPh")}

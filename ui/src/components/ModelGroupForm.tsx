@@ -110,6 +110,71 @@ function buildRouteModelOptions(
   return Array.from(byUpstream.values());
 }
 
+/**
+ * Builds public routable model options for a model group's `defaultModel` field.
+ * - Virtual model mode: exposed virtual models only (matches `collectGroupModelIds` / `buildGatewayPayload`).
+ * - Legacy routes mode: pinned `route.model` or target provider's public catalog `m.id` (NEVER upstream `requestModel`),
+ *   matching `collectGroupModels` and `canRunModel`.
+ */
+export function buildGroupDefaultModelOptions(input: {
+  virtualModels: readonly VirtualModelDraft[];
+  routes: readonly RouteRow[];
+  defaultModel: string;
+  byId: ReadonlyMap<string, GatewayListItem>;
+}): CascadingModelOption[] {
+  const { virtualModels, routes, defaultModel, byId } = input;
+  const currentDefault = defaultModel.trim();
+  const byModelId = new Map<string, CascadingModelOption>();
+
+  if (virtualModels.length > 0) {
+    for (const vm of virtualModels) {
+      const vmId = vm.id.trim();
+      if (!vm.exposed || !vmId || byModelId.has(vmId)) continue;
+      const primaryRoute = vm.routes.find((r) => r.enabled && r.gatewayId);
+      const providerName = primaryRoute ? byId.get(primaryRoute.gatewayId)?.name?.trim() : undefined;
+      byModelId.set(vmId, {
+        id: vmId,
+        ...(vm.displayName.trim() && vm.displayName.trim() !== vmId ? { label: vm.displayName.trim() } : {}),
+        ...(providerName ? { group: providerName } : {}),
+        ...(currentDefault === vmId ? { isDefault: true } : {}),
+      });
+    }
+    return Array.from(byModelId.values());
+  }
+
+  for (const route of routes) {
+    if (!route.enabled || !route.gatewayId) continue;
+    const target = byId.get(route.gatewayId);
+    if (!target || target.entryKind === "group" || target.entryKind === "external") continue;
+    const providerName = target.name?.trim();
+    const pinned = route.model.trim();
+    if (pinned) {
+      if (byModelId.has(pinned)) continue;
+      const match = collectProviderCatalogModels(target).find(
+        (m) => m.id === pinned || m.requestModel === pinned,
+      );
+      byModelId.set(pinned, {
+        id: pinned,
+        ...(providerName ? { group: providerName } : {}),
+        ...(match?.contextLength ? { contextLength: match.contextLength } : {}),
+        ...(currentDefault === pinned ? { isDefault: true } : {}),
+      });
+      continue;
+    }
+    for (const m of collectProviderCatalogModels(target)) {
+      const id = m.id.trim();
+      if (!id || byModelId.has(id)) continue;
+      byModelId.set(id, {
+        id,
+        ...(providerName ? { group: providerName } : {}),
+        ...(m.contextLength ? { contextLength: m.contextLength } : {}),
+        ...(currentDefault === id ? { isDefault: true } : {}),
+      });
+    }
+  }
+  return Array.from(byModelId.values());
+}
+
 function summarizeVmRoutes(vm: VirtualModelDraft, byId: ReadonlyMap<string, GatewayListItem>): string {
   const active = vm.routes.filter((r) => r.enabled && r.gatewayId);
   if (active.length === 0) return gt("gate.group.route.noneSummary");
@@ -282,6 +347,18 @@ export function ModelGroupForm({
   const existingVmIds = useMemo(
     () => new Set(draft.virtualModels.map((vm) => vm.id.trim()).filter(Boolean)),
     [draft.virtualModels],
+  );
+
+  const isVirtualMode = draft.virtualModels.length > 0;
+  const groupDefaultOptions = useMemo(
+    () =>
+      buildGroupDefaultModelOptions({
+        virtualModels: draft.virtualModels,
+        routes: draft.routes,
+        defaultModel: draft.defaultModel,
+        byId,
+      }),
+    [draft.virtualModels, draft.routes, draft.defaultModel, byId],
   );
 
   const reconcileGroupDefault = (
@@ -667,6 +744,7 @@ export function ModelGroupForm({
                   ariaLabel={gt("gate.group.route.modelAria", { n: idx + 1 })}
                   value={route.model}
                   options={modelOptions}
+                  grouping="none"
                   mono
                   clearable
                   placeholder={gt("gate.group.route.modelPh")}
@@ -807,13 +885,18 @@ export function ModelGroupForm({
 
           <div className="sp-form-row">
             <Field label={gt("gate.group.defModel.label")} htmlFor={`${idPrefix}-defmodel`} hint={gt("gate.group.defModel.hint")}>
-              <input
+              <CascadingModelSelect
                 id={`${idPrefix}-defmodel`}
-                className="sp-input sp-input--mono"
                 name="defaultModel"
                 value={draft.defaultModel}
+                options={groupDefaultOptions}
+                grouping="provider"
+                allowCustom={!isVirtualMode}
+                mono
+                clearable
                 placeholder={gt("gate.group.defModel.ph")}
-                onChange={(event) => onDraftChange((prev) => ({ ...prev, defaultModel: event.target.value }), { invalidateTest: true })}
+                ariaLabel={gt("gate.group.defModel.label")}
+                onChange={(value) => onDraftChange((prev) => ({ ...prev, defaultModel: value }), { invalidateTest: true })}
               />
             </Field>
             <Field label={gt("gate.conn.desc.label")} htmlFor={`${idPrefix}-desc`}>

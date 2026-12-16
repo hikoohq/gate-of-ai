@@ -391,6 +391,7 @@ export function ProtocolEndpointsCard({
                       name={`defaultModel-${effectiveProto}`}
                       value={endpoint.defaultModel}
                       options={defaultModelOptions}
+                      grouping="none"
                       placeholder={gt("gate.models.defaultPh")}
                       ariaLabel={
                         isSubscription
