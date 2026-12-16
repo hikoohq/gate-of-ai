@@ -7,7 +7,6 @@ import {
   EmptyState,
   LightDialog,
   Notice,
-  SaveBoundaryPill,
   StatusBadge,
   useUiLocale,
   type DataTableColumn,
@@ -459,7 +458,6 @@ export function DiagnosticsUsageSection({
       title={gt("gate.diag.sectionTitle")}
       subtitle={gt("gate.diag.sectionSub")}
       count={visibleDiagnostics.length}
-      badge={<SaveBoundaryPill state="locked" label={gt("gate.detail.pill.readonly")} />}
       actions={
         onOpenUsageTab ? (
           <Button size="small" onClick={() => onOpenUsageTab(selectedId)}>

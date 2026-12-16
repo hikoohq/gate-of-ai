@@ -320,7 +320,6 @@ function GatewayAppInner() {
           nodeTags={ctrl.listState.nodeTags ?? {}}
           onProxyStatusChange={ctrl.handleProxyStatusUpdated}
           onRoutingSaved={ctrl.handleNetworkRoutingSaved}
-          onSaveNodeTags={ctrl.handleSaveNodeUserTags}
           onJumpProvider={handleJumpProviderFromProxy}
           onDirtyChange={setProxyDirty}
         />

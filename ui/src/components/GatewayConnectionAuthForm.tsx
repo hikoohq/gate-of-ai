@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { GatewayAuthStatus } from "@hikoo-core/ai-law-contracts";
 import type { GatewayAuthMode, GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
@@ -7,7 +7,6 @@ import {
   Field,
   Notice,
   ResourceIdField,
-  SaveBoundaryPill,
   Select,
   StatusBadge,
   usePaperToast,
@@ -68,12 +67,6 @@ export interface GatewayConnectionAuthFormProps {
   subscriptionStatus: GatewayAuthStatus | null;
   subscriptionLoading: boolean;
   subscriptionBusy: SubscriptionBusyAction;
-  footHint?: ReactNode;
-  footActions?: ReactNode;
-  basicFootHint?: ReactNode;
-  basicFootActions?: ReactNode;
-  authFootHint?: ReactNode;
-  authFootActions?: ReactNode;
   onSubscriptionStart: () => void;
   onSubscriptionCancel: () => void;
   onSubscriptionLogout: () => void;
@@ -104,12 +97,6 @@ export function GatewayConnectionAuthForm({
   subscriptionStatus,
   subscriptionLoading,
   subscriptionBusy,
-  footHint,
-  footActions,
-  basicFootHint,
-  basicFootActions,
-  authFootHint,
-  authFootActions,
   onSubscriptionStart,
   onSubscriptionCancel,
   onSubscriptionLogout,
@@ -340,13 +327,6 @@ export function GatewayConnectionAuthForm({
   const defaultPrefix = defaultHeader === "Authorization" ? "Bearer " : "";
   const isBasicDirty = basicDirty ?? dirty;
   const isAuthDirty = authDirty ?? dirty;
-
-  const basicBadge = (
-    <SaveBoundaryPill state={creating ? "pending" : isBasicDirty ? "dirty" : "active"} />
-  );
-  const authBadge = (
-    <SaveBoundaryPill state={creating ? "pending" : isAuthDirty ? "dirty" : "active"} />
-  );
 
   const customAuthHeadersFields = (
     <div className="sp-form-row">
@@ -638,11 +618,8 @@ export function GatewayConnectionAuthForm({
       <ConfigSectionCard
         title={gt("gate.conn.card1.title")}
         subtitle={gt("gate.conn.card1.sub")}
-        badge={basicBadge}
         tone={creating ? "highlight" : "default"}
         dirty={isBasicDirty}
-        footHint={basicFootHint}
-        footActions={basicFootActions}
       >
         <div className="sp-form">
           {!creating && (subscriptionTargets.length > 0 || isSubscription) && (
@@ -910,10 +887,7 @@ export function GatewayConnectionAuthForm({
       <ConfigSectionCard
         title={gt("gate.conn.card2.title")}
         subtitle={gt("gate.conn.card2.sub")}
-        badge={authBadge}
         dirty={isAuthDirty}
-        footHint={authFootHint ?? footHint}
-        footActions={authFootActions ?? footActions}
       >
         <div className="sp-form" data-auth-profile={authProfile}>
           {willPreserveSubscription && <Notice tone="info" text={gt("gate.conn.warnRevokeSub")} />}

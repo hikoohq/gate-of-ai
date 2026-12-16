@@ -10,7 +10,6 @@ import {
   Notice,
   QuotaPoolMatrix,
   ResourceIdField,
-  SaveBoundaryPill,
   Select,
   StatusBadge,
   formatVortexError,
@@ -65,14 +64,6 @@ export interface ModelGroupFormProps {
   idResetKey?: string | number;
   testing?: boolean;
   quotaRefreshingIds: ReadonlySet<string>;
-  footHint?: ReactNode;
-  footActions?: ReactNode;
-  basicFootHint?: ReactNode;
-  basicFootActions?: ReactNode;
-  routesFootHint?: ReactNode;
-  routesFootActions?: ReactNode;
-  failoverFootHint?: ReactNode;
-  failoverFootActions?: ReactNode;
   onDraftChange: DraftUpdater;
   onRefreshProviderQuota: (providerId: string) => void | Promise<unknown>;
   onRefreshPoolProviders: (providerIds: readonly string[]) => void | Promise<unknown>;
@@ -203,14 +194,6 @@ export function ModelGroupForm({
   idResetKey,
   testing = false,
   quotaRefreshingIds,
-  footHint,
-  footActions,
-  basicFootHint,
-  basicFootActions,
-  routesFootHint,
-  routesFootActions,
-  failoverFootHint,
-  failoverFootActions,
   onDraftChange,
   onRefreshProviderQuota,
   onRefreshPoolProviders,
@@ -775,15 +758,6 @@ export function ModelGroupForm({
   };
 
   const hasLegacyOnly = draft.virtualModels.length === 0 && draft.routes.length > 0;
-  const basicBadge = (
-    <SaveBoundaryPill state={creating ? "pending" : isBasicDirty ? "dirty" : "active"} />
-  );
-  const routesBadge = (
-    <SaveBoundaryPill state={creating ? "pending" : isRoutesDirty ? "dirty" : "active"} />
-  );
-  const failoverBadge = (
-    <SaveBoundaryPill state={creating ? "pending" : isFailoverDirty ? "dirty" : "active"} />
-  );
 
   return (
     <>
@@ -841,11 +815,8 @@ export function ModelGroupForm({
       <ConfigSectionCard
         title={gt("gate.group.card1.title")}
         subtitle={gt("gate.group.card1.sub")}
-        badge={basicBadge}
         tone={creating ? "highlight" : "default"}
         dirty={isBasicDirty}
-        footHint={basicFootHint}
-        footActions={basicFootActions}
       >
         <div className="sp-form">
           <div className="sp-form-row">
@@ -940,10 +911,7 @@ export function ModelGroupForm({
         title={gt("gate.group.card2.title")}
         subtitle={gt("gate.group.card2.sub")}
         count={draft.virtualModels.length || draft.routes.length}
-        badge={routesBadge}
         dirty={isRoutesDirty}
-        footHint={routesFootHint}
-        footActions={routesFootActions}
       >
         <div className="sp-form">
           {allProviders.length === 0 && (
@@ -1155,10 +1123,7 @@ export function ModelGroupForm({
       <ConfigSectionCard
         title={gt("gate.group.card3.title")}
         subtitle={gt("gate.group.card3.sub")}
-        badge={failoverBadge}
         dirty={isFailoverDirty}
-        footHint={failoverFootHint ?? footHint}
-        footActions={failoverFootActions ?? footActions}
       >
         <div className="sp-form">
           <div className="sp-form-row">

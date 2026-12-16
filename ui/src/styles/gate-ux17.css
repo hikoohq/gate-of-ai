@@ -2441,25 +2441,26 @@ body:has(#gate-page) .sp-toast-viewport {
   transform: none;
 }
 
-/* Narrow-card zero-jitter guard: prevent SaveBoundaryPill (Active <-> Save to apply) and
-   footer hint (savedHint <-> dirtyHint) from changing line count when entering dirty state. */
-@container (max-width: 620px) {
-  #gate-page .gate-config-stack .spc-card-title-row {
-    align-items: flex-start;
-  }
+/* Full-page scroll shell with sticky bottom PageSaveBar (HEX_COUNT = 0, 0 transition:all) */
+.gate-page-scroll--savebar {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
 
-  #gate-page .gate-config-stack .spc-card-title-row > .spc-card-title {
-    flex: 1 0 100%;
-  }
+.gate-page-scroll--savebar > .gate-page-inner {
+  flex: 1 0 auto;
+  padding: 16px 20px 24px;
+}
 
-  #gate-page .gate-config-stack .spc-card-foot {
-    flex-direction: column;
-    align-items: stretch;
+@media (max-width: 639px) {
+  .gate-page-scroll--savebar > .gate-page-inner {
+    padding: 12px 10px 20px;
   }
+}
 
-  #gate-page .gate-config-stack .spc-card-foot-hint {
-    display: block;
-    line-height: 1.4;
-    min-height: 2.8em;
+@media (max-width: 520px) {
+  .gate-page-scroll--savebar > .gate-page-inner {
+    padding: 10px 8px 16px;
   }
 }

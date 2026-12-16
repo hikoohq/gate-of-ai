@@ -23,11 +23,15 @@ const { outputFiles } = await build({
 });
 const draftModuleUrl = `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`;
 const {
+  GROUP_SECTIONS,
+  PROVIDER_SECTIONS,
   applySubscriptionTargetToDraft,
   buildUniquePresetGatewayId,
+  copyGatewaySection,
   createDraftFromGateway,
   createInitialAutoPresetMeta,
   errorText,
+  isGatewaySectionDirty,
   suggestDerivedGroupId,
 } = await import(draftModuleUrl);
 
@@ -109,4 +113,30 @@ test("local adapter ID errors explain the ID rules in both locales", (t) => {
     assert.ok(!message.includes(raw));
     assert.equal(errorText(rpcError), message);
   }
+});
+
+test("gateway userTags participate in unified section dirty tracking and section copy", () => {
+  assert.ok(PROVIDER_SECTIONS.includes("tags"));
+  assert.ok(GROUP_SECTIONS.includes("tags"));
+
+  const base = createDraftFromGateway({
+    id: "gw-1",
+    name: "Gateway",
+    entryKind: "provider",
+    protocol: "openai-chat",
+    upstreamUrl: "https://api.example.com/v1",
+    authMode: "api-key",
+    apiKeyConfigured: true,
+    userTags: ["prod", "primary"],
+    document: { specVersion: "1", name: "Gateway", protocol: "openai-chat", upstreamUrl: "https://api.example.com/v1" },
+  });
+  assert.equal(isGatewaySectionDirty("tags", base, base), false);
+  assert.equal(isGatewaySectionDirty("tags", { ...base, draftUserTags: [" prod ", "primary", "prod"] }, base), false);
+  assert.equal(isGatewaySectionDirty("tags", { ...base, draftUserTags: ["prod"] }, base), true);
+  assert.equal(isGatewaySectionDirty("tags", { ...base, draftUserTags: [] }, base), true);
+
+  const edited = { ...base, draftUserTags: ["staging"] };
+  const copied = copyGatewaySection(base, edited, "tags");
+  assert.deepEqual(copied.draftUserTags, ["staging"]);
+  assert.notEqual(copied.draftUserTags, edited.draftUserTags);
 });

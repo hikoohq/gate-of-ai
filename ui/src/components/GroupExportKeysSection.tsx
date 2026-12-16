@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, ConfigSectionCard, ConfirmDialog, Notice, PaperSegmented, SaveBoundaryPill, StatusBadge, usePaperToast, useUiBridge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
+import { Button, ConfigSectionCard, ConfirmDialog, Notice, PaperSegmented, StatusBadge, usePaperToast, useUiBridge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayProtocol } from "@hikoo-core/ai-law-contracts";
 import type { GatewayExportKey, GatewayRuntimeStatus } from "../../../src/contract.js";
 import { buildExportSnippet, type SnippetKind } from "../export-snippet.js";
@@ -180,7 +180,6 @@ export function GroupExportKeysSection({
       title={gt("gate.export.title")}
       subtitle={gt("gate.export.sub")}
       count={keys.length}
-      badge={<SaveBoundaryPill state="instant" label={gt("gate.export.instantPill")} />}
     >
       <div className="gate-export-wrap" data-gate-export-section="">
         {proxyStatus.portFallback && (

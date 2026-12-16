@@ -1,9 +1,8 @@
-import { useCallback, useId, useMemo, type ReactNode } from "react";
+import { useCallback, useId, useMemo } from "react";
 import {
   Button,
   ConfigSectionCard,
   Field,
-  SaveBoundaryPill,
   Select,
   useUiBridge,
   useUiLocale,
@@ -32,8 +31,6 @@ export interface GatewayProxySectionProps {
   selected?: GatewayListItem;
   draft: GatewayDraft;
   routing: NetworkRoutingConfig;
-  footHint?: ReactNode;
-  footActions?: ReactNode;
   onDraftChange: DraftUpdater;
   onOpenGlobalProxy: () => void;
 }
@@ -51,8 +48,6 @@ export function GatewayProxySection({
   selected,
   draft,
   routing,
-  footHint,
-  footActions,
   onDraftChange,
   onOpenGlobalProxy,
 }: GatewayProxySectionProps) {
@@ -148,10 +143,7 @@ export function GatewayProxySection({
     <ConfigSectionCard
       title={gt("gate.proxySec.title")}
       subtitle={gt("gate.proxySec.sub")}
-      badge={<SaveBoundaryPill state={creating ? "pending" : dirty ? "dirty" : "active"} />}
       dirty={dirty}
-      footHint={footHint}
-      footActions={footActions}
     >
       <div className="sp-form">
         <Field

@@ -5,7 +5,6 @@ import {
   ActionMenu,
   Avatar,
   Button,
-  CardSaveBar,
   ConfigSectionCard,
   ConfigSubTabPanel,
   ConfigSubTabs,
@@ -14,10 +13,10 @@ import {
   LockedPreviewGrid,
   MarketCategoryList,
   Notice,
+  PageSaveBar,
   PropList,
   QuotaInlineBadge,
   QuotaMetricGrid,
-  SaveBoundaryPill,
   StatusBadge,
   UserTagEditor,
   focusFormField,
@@ -26,6 +25,7 @@ import {
   validateHikooIdInput,
   type ConfigSubTabItem,
   type LockedPreviewItem,
+  type PageSaveBarDirtySection,
   type StatusTone,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type {
@@ -42,7 +42,6 @@ import {
   getDraftEnabledProtocols,
   marketSourceLabel,
   readGatewayMarketCategories,
-  readGatewayUserTags,
   resolveGroupModelNativeProtocols,
   summarizeGroupRoutes,
   type GatewayDraft,
@@ -83,7 +82,6 @@ export interface GatewayDetailProps {
   draft: GatewayDraft;
   dirty: boolean;
   sectionDirty: Record<GatewaySection, boolean>;
-  savingSection: GatewaySection | "create" | null;
   draftChangeToken: number;
   routing: NetworkRoutingConfig;
   adapters: ProviderAdapterInfo[];
@@ -115,11 +113,8 @@ export interface GatewayDetailProps {
   onBack?: () => void;
   onCancelCreate?: () => void;
   onReset?: () => void;
-  onResetSection: (section: GatewaySection) => void;
   onTest: (protocol?: GatewayProtocol) => void;
   onSave: () => void;
-  onSaveSection: (section: GatewaySection) => void;
-  onSaveUserTags: (id: string, tags: string[]) => Promise<void>;
   onOpenPublish?: () => void;
   onDelete: () => void;
   onDraftChange: DraftUpdater;
@@ -143,11 +138,11 @@ export interface GatewayDetailProps {
 export function GatewayDetail(props: GatewayDetailProps) {
   const {
     active, secretResetTick, editorKey, creating, createExiting = false, justCreated = false, selected, allGateways, allUserTags, draft, dirty,
-    sectionDirty, savingSection, draftChangeToken, routing,
+    sectionDirty, draftChangeToken, routing,
     adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
     diagnostics, proxyStatus, testResult, onDismissTestResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, apiKeyEditSeq, proxyCredEditSeq, presetResetTick = 0, inspectorRef,
-    onOpenGlobalProxy, onOpenUsageTab, onBack, onCancelCreate, onResetSection, onTest, onSave, onSaveSection, onSaveUserTags, onOpenPublish,
+    onOpenGlobalProxy, onOpenUsageTab, onBack, onCancelCreate, onReset, onTest, onSave, onOpenPublish,
     onDelete, onDraftChange, onAdapterChange, onSelectPreset, onSelectSubscriptionPreset, onSwitchSourceMode, onOpenAdapterLibrary, collectRemoteDraft, onModelsFetched, onPickDefault,
     onPickMapping, onViewDefaultGroup, onDeriveCustomGroup, onStatus, onHealthResetDone, onCooldownExpired, onHealthError,
   } = props;
@@ -216,14 +211,15 @@ export function GatewayDetail(props: GatewayDetailProps) {
 
   const connDirty = !creating && (sectionDirty.connBasic || sectionDirty.connAuth || sectionDirty.models);
   const routingDirty = !creating && (sectionDirty.proxy || sectionDirty.headers);
+  const metaDirty = !creating && sectionDirty.tags;
 
   const providerSubTabs = useMemo<readonly ConfigSubTabItem<ProviderSubTab>[]>(
     () => [
       { id: "conn", label: gt("gate.detail.subtab.conn"), dirty: connDirty },
       { id: "routing", label: gt("gate.proto.subtabRouting"), dirty: routingDirty },
-      { id: "meta", label: gt("gate.detail.subtab.meta") },
+      { id: "meta", label: gt("gate.detail.subtab.meta"), dirty: metaDirty },
     ],
-    [connDirty, locale, routingDirty],
+    [connDirty, locale, metaDirty, routingDirty],
   );
 
   const lockedItems = useMemo<readonly LockedPreviewItem[]>(
@@ -427,81 +423,62 @@ export function GatewayDetail(props: GatewayDetailProps) {
     return gt("gate.group.externalBlockedNotice", { list });
   }, [externalRouteRefs, groupExternalBlocked, locale]);
 
-  const createFootActions = (
-    <CardSaveBar
-      mode="create"
-      dirty={dirty}
-      saving={saving}
-      canSave={!groupExternalBlocked}
-      saveLabel={gt("gate.common.saveAndCreate")}
-      onSave={handleCreateSave}
-      onCancel={onCancelCreate}
-    />
-  );
-
-  const createFootHint = groupExternalBlocked ? groupExternalBlockedMessage : gt("gate.detail.foot.createHint");
-
-  const sectionFoot = (section: GatewaySection) => {
-    const isDirty = sectionDirty[section];
-    return {
-      hint: groupExternalBlocked
-        ? groupExternalBlockedMessage
-        : isDirty
-          ? gt("gate.detail.foot.dirtyHint")
-          : gt("gate.detail.foot.savedHint"),
-      actions: (
-        <CardSaveBar
-          dirty={isDirty}
-          saving={savingSection === section}
-          canSave={!groupExternalBlocked && (savingSection === null || savingSection === section)}
-          onSave={() => onSaveSection(section)}
-          onReset={() => onResetSection(section)}
-          changeToken={draftChangeToken}
-        />
-      ),
-    };
-  };
+  const dirtySections = useMemo<PageSaveBarDirtySection[]>(() => {
+    void locale;
+    if (creating) return [];
+    const out: PageSaveBarDirtySection[] = [];
+    if (isGroup) {
+      if (sectionDirty.groupBasic) out.push({ id: "groupBasic", label: gt("gate.group.card1.title") });
+      if (sectionDirty.groupRoutes) out.push({ id: "groupRoutes", label: gt("gate.group.card2.title") });
+      if (sectionDirty.groupFailover) out.push({ id: "groupFailover", label: gt("gate.group.card3.title") });
+      if (sectionDirty.tags) out.push({ id: "tags", label: gt("gate.detail.tags.title") });
+      return out;
+    }
+    if (sectionDirty.connBasic) {
+      out.push({ id: "connBasic", label: gt("gate.conn.card1.title"), onJump: () => setSubTab("conn") });
+    }
+    if (sectionDirty.connAuth) {
+      out.push({ id: "connAuth", label: gt("gate.conn.card2.title"), onJump: () => setSubTab("conn") });
+    }
+    if (sectionDirty.models) {
+      out.push({
+        id: "models",
+        label: draft.authMode === "subscription" ? gt("gate.models.card.title") : gt("gate.proto.cardTitle"),
+        onJump: () => setSubTab("conn"),
+      });
+    }
+    if (sectionDirty.proxy) {
+      out.push({ id: "proxy", label: gt("gate.proxySec.title"), onJump: () => setSubTab("routing") });
+    }
+    if (sectionDirty.headers) {
+      out.push({ id: "headers", label: gt("gate.proto.sharedHeadersTitle"), onJump: () => setSubTab("routing") });
+    }
+    if (sectionDirty.tags) {
+      out.push({ id: "tags", label: gt("gate.detail.tags.title"), onJump: () => setSubTab("meta") });
+    }
+    return out;
+  }, [creating, draft.authMode, isGroup, locale, sectionDirty]);
 
   const tagsCard = (
     <ConfigSectionCard
       className={justCreated ? "spc-unlock-enter" : undefined}
       title={gt("gate.detail.tags.title")}
       subtitle={creating ? gt("gate.detail.tags.subCreate") : gt("gate.detail.tags.subEdit")}
-      badge={
-        creating ? (
-          <SaveBoundaryPill state="pending" label={gt("gate.detail.pill.withMainSave")} />
-        ) : (
-          <SaveBoundaryPill state="instant" label={gt("gate.detail.pill.localInstant")} />
-        )
-      }
-      dirty={creating && draft.draftUserTags.length > 0}
+      dirty={creating ? draft.draftUserTags.length > 0 : sectionDirty.tags}
     >
       <div className="sp-form">
-        {creating || !selected ? (
-          <UserTagEditor
-            itemKey={editorKey}
-            userTags={draft.draftUserTags}
-            suggestions={allUserTags}
-            hint={gt("gate.detail.tags.hintCreate")}
-            onChange={(draftUserTags) => onDraftChange((prev) => ({ ...prev, draftUserTags }))}
+        <UserTagEditor
+          itemKey={creating || !selected ? editorKey : `gateway:${selected.id}`}
+          userTags={draft.draftUserTags}
+          suggestions={allUserTags}
+          onChange={(draftUserTags) => onDraftChange((prev) => ({ ...prev, draftUserTags }))}
+        />
+        {!creating && selected && fromMarket && (
+          <MarketCategoryList
+            categories={readGatewayMarketCategories(selected)}
+            sourceLabel={marketSourceLabel()}
+            hideWhenEmpty
           />
-        ) : (
-          <>
-            <UserTagEditor
-              itemKey={`gateway:${selected.id}`}
-              userTags={readGatewayUserTags(selected)}
-              suggestions={allUserTags}
-              hint={gt("gate.detail.tags.hintEdit")}
-              onSave={(next) => onSaveUserTags(selected.id, next)}
-            />
-            {fromMarket && (
-              <MarketCategoryList
-                categories={readGatewayMarketCategories(selected)}
-                sourceLabel={marketSourceLabel()}
-                hideWhenEmpty
-              />
-            )}
-          </>
         )}
       </div>
     </ConfigSectionCard>
@@ -546,26 +523,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
         title={displayName}
         subtitle={subtitleText}
         onBack={onBack}
-        meta={
-          creating ? (
-            <SaveBoundaryPill state="pending" label={gt("gate.detail.pill.draft")} />
-          ) : (
-            <SaveBoundaryPill state={dirty ? "dirty" : "active"} />
-          )
-        }
         actions={
           <>
-            {creating && onCancelCreate && (
-              <Button
-                size="small"
-                variant="quiet"
-                data-action="cancel-create"
-                disabled={saving}
-                onClick={onCancelCreate}
-              >
-                {gt("gate.common.cancel")}
-              </Button>
-            )}
             {!isGroup && !creating && selected && selected.entryKind !== "external" && onViewDefaultGroup && (
               <Button
                 size="small"
@@ -599,18 +558,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                     : gt("gate.detail.btn.testConn")}
               </span>
             </Button>
-            {creating ? (
-              <Button
-                size="small"
-                variant="primary"
-                data-action="save"
-                busy={saving}
-                disabled={groupExternalBlocked}
-                onClick={handleCreateSave}
-              >
-                {gt("gate.common.saveAndCreate")}
-              </Button>
-            ) : (
+            {!creating && (
               <ActionMenu
                 ariaLabel={gt("gate.common.moreActions")}
                 items={[
@@ -707,73 +655,58 @@ export function GatewayDetail(props: GatewayDetailProps) {
         )}
 
         {isGroup ? (
-          (() => {
-            const gBasicFoot = creating ? undefined : sectionFoot("groupBasic");
-            const gRoutesFoot = creating ? undefined : sectionFoot("groupRoutes");
-            const gFailoverFoot = creating ? undefined : sectionFoot("groupFailover");
-            return (
-              <>
-                <ModelGroupForm
-                  key={editorKey}
-                  creating={creating}
-                  dirty={dirty}
-                  basicDirty={creating ? dirty : sectionDirty.groupBasic}
-                  routesDirty={creating ? dirty : sectionDirty.groupRoutes}
-                  failoverDirty={creating ? dirty : sectionDirty.groupFailover}
-                  selected={selected}
-                  draft={draft}
-                  allGateways={allGateways}
-                  existingGatewayIds={existingGatewayIds}
-                  adapters={adapters}
-                  idFieldId={creating ? idFieldId : undefined}
-                  showIdEmptyError={submitAttempted}
-                  idResetKey={creating ? `${editorKey}:${presetResetTick}` : editorKey}
-                  testing={testing}
-                  quotaRefreshingIds={quotaRefreshingIds}
-                  onRefreshProviderQuota={onRefreshProviderQuota}
-                  onRefreshPoolProviders={onRefreshPoolProviders}
-                  footHint={creating ? createFootHint : undefined}
-                  footActions={creating ? createFootActions : undefined}
-                  basicFootHint={gBasicFoot?.hint}
-                  basicFootActions={gBasicFoot?.actions}
-                  routesFootHint={gRoutesFoot?.hint}
-                  routesFootActions={gRoutesFoot?.actions}
-                  failoverFootHint={gFailoverFoot?.hint}
-                  failoverFootActions={gFailoverFoot?.actions}
-                  onDraftChange={onDraftChange}
-                  onHealthResetDone={onHealthResetDone}
-                  onHealthError={onHealthError}
+          <>
+            <ModelGroupForm
+              key={editorKey}
+              creating={creating}
+              dirty={dirty}
+              basicDirty={creating ? dirty : sectionDirty.groupBasic}
+              routesDirty={creating ? dirty : sectionDirty.groupRoutes}
+              failoverDirty={creating ? dirty : sectionDirty.groupFailover}
+              selected={selected}
+              draft={draft}
+              allGateways={allGateways}
+              existingGatewayIds={existingGatewayIds}
+              adapters={adapters}
+              idFieldId={creating ? idFieldId : undefined}
+              showIdEmptyError={submitAttempted}
+              idResetKey={creating ? `${editorKey}:${presetResetTick}` : editorKey}
+              testing={testing}
+              quotaRefreshingIds={quotaRefreshingIds}
+              onRefreshProviderQuota={onRefreshProviderQuota}
+              onRefreshPoolProviders={onRefreshPoolProviders}
+              onDraftChange={onDraftChange}
+              onHealthResetDone={onHealthResetDone}
+              onHealthError={onHealthError}
+            />
+            {!creating && selected && (() => {
+              const groupAvailableModels = collectGroupModelIds(selected, allGateways);
+              const preferredDefault =
+                selected.defaultModel && groupAvailableModels.includes(selected.defaultModel)
+                  ? selected.defaultModel
+                  : (groupAvailableModels[0] ?? selected.defaultModel);
+              const defaultModelNativeProtos = resolveGroupModelNativeProtocols(
+                selected,
+                allGateways,
+                preferredDefault,
+              );
+              return (
+                <GroupExportKeysSection
+                  groupId={selected.id}
+                  groupName={selected.name}
+                  routeNativeProtocols={defaultModelNativeProtos}
+                  defaultModel={preferredDefault}
+                  availableModels={groupAvailableModels}
+                  active={active}
+                  proxyStatus={proxyStatus}
+                  onJumpPortConfig={onOpenGlobalProxy}
+                  onStatus={onStatus}
                 />
-                {!creating && selected && (() => {
-                  const groupAvailableModels = collectGroupModelIds(selected, allGateways);
-                  const preferredDefault =
-                    selected.defaultModel && groupAvailableModels.includes(selected.defaultModel)
-                      ? selected.defaultModel
-                      : (groupAvailableModels[0] ?? selected.defaultModel);
-                  const defaultModelNativeProtos = resolveGroupModelNativeProtocols(
-                    selected,
-                    allGateways,
-                    preferredDefault,
-                  );
-                  return (
-                    <GroupExportKeysSection
-                      groupId={selected.id}
-                      groupName={selected.name}
-                      routeNativeProtocols={defaultModelNativeProtos}
-                      defaultModel={preferredDefault}
-                      availableModels={groupAvailableModels}
-                      active={active}
-                      proxyStatus={proxyStatus}
-                      onJumpPortConfig={onOpenGlobalProxy}
-                      onStatus={onStatus}
-                    />
-                  );
-                })()}
-                {tagsCard}
-                {diagnosticsCard}
-              </>
-            );
-          })()
+              );
+            })()}
+            {tagsCard}
+            {diagnosticsCard}
+          </>
         ) : creating ? (
           <>
             <ProviderPresetWall
@@ -862,144 +795,123 @@ export function GatewayDetail(props: GatewayDetailProps) {
               creating={creating}
               dirty={dirty}
               draft={draft}
-              footHint={createFootHint}
-              footActions={createFootActions}
               onDraftChange={onDraftChange}
             />
             {tagsCard}
           </>
         ) : (
-          (() => {
-            const connBasicFoot = sectionFoot("connBasic");
-            const connAuthFoot = sectionFoot("connAuth");
-            const proxyFoot = sectionFoot("proxy");
-            const modelsFoot = sectionFoot("models");
-            const headersFoot = sectionFoot("headers");
-            return (
-              <>
-                <ProviderHealthBanner
-                  gatewayId={selected?.id}
-                  providerName={selected?.name}
-                  health={selected?.health}
-                  quota={selected?.quota}
-                  onResetDone={onHealthResetDone}
-                  onCooldownExpired={onCooldownExpired}
-                  onError={onHealthError}
-                />
+          <>
+            <ProviderHealthBanner
+              gatewayId={selected?.id}
+              providerName={selected?.name}
+              health={selected?.health}
+              quota={selected?.quota}
+              onResetDone={onHealthResetDone}
+              onCooldownExpired={onCooldownExpired}
+              onError={onHealthError}
+            />
 
-                <ConfigSubTabPanel
-                  id="conn"
-                  activeValue={subTab}
-                  idPrefix={subtabPrefix}
-                  keepMounted
-                  className="gate-subtab-panel"
-                >
-                  <GatewayConnectionAuthForm
-                    active={active && subTab === "conn"}
-                    secretResetTick={secretResetTick}
-                    creating={false}
-                    dirty={sectionDirty.connBasic || sectionDirty.connAuth}
-                    basicDirty={sectionDirty.connBasic}
-                    authDirty={sectionDirty.connAuth}
-                    selected={selected}
-                    draft={draft}
-                    adapters={adapters}
-                    subscriptionTargets={subscriptionTargets}
-                    subscriptionStatus={subscriptionStatus}
-                    subscriptionLoading={subscriptionLoading}
-                    subscriptionBusy={subscriptionBusy}
-                    basicFootHint={connBasicFoot.hint}
-                    basicFootActions={connBasicFoot.actions}
-                    authFootHint={connAuthFoot.hint}
-                    authFootActions={connAuthFoot.actions}
-                    onSubscriptionStart={onSubscriptionStart}
-                    onSubscriptionCancel={onSubscriptionCancel}
-                    onSubscriptionLogout={onSubscriptionLogout}
-                    onDraftChange={onDraftChange}
-                    onAdapterChange={onAdapterChange}
-                    onSwitchSourceMode={onSwitchSourceMode}
-                    onSelectSubscriptionPreset={onSelectSubscriptionPreset}
-                    onCreateLocalAdapter={
-                      onOpenAdapterLibrary
-                        ? () => onOpenAdapterLibrary({ view: "create", onCreatedApply: "select" })
-                        : undefined
-                    }
-                    onManageLocalAdapters={
-                      onOpenAdapterLibrary ? () => onOpenAdapterLibrary({ view: "list" }) : undefined
-                    }
-                    onEditLocalAdapter={
-                      onOpenAdapterLibrary
-                        ? (adapterId) => onOpenAdapterLibrary({ view: "edit", adapterId })
-                        : undefined
-                    }
-                  />
-                  <ProtocolEndpointsCard
-                    key={editorKey}
-                    creating={false}
-                    dirty={sectionDirty.models}
-                    selected={selected}
-                    draft={draft}
-                    adapters={adapters}
-                    testingProtocol={testingProtocol}
-                    testingAll={testing}
-                    apiKeyEditSeq={apiKeyEditSeq}
-                    proxyCredEditSeq={proxyCredEditSeq}
-                    footHint={modelsFoot.hint}
-                    footActions={modelsFoot.actions}
-                    onDraftChange={onDraftChange}
-                    onTestProtocol={(proto) => onTest(proto)}
-                    collectRemoteDraft={collectRemoteDraft}
-                    onModelsFetched={onModelsFetched}
-                    onPickDefault={onPickDefault}
-                    onPickMapping={onPickMapping}
-                    onStatus={onStatus}
-                  />
-                </ConfigSubTabPanel>
+            <ConfigSubTabPanel
+              id="conn"
+              activeValue={subTab}
+              idPrefix={subtabPrefix}
+              keepMounted
+              className="gate-subtab-panel"
+            >
+              <GatewayConnectionAuthForm
+                active={active && subTab === "conn"}
+                secretResetTick={secretResetTick}
+                creating={false}
+                dirty={sectionDirty.connBasic || sectionDirty.connAuth}
+                basicDirty={sectionDirty.connBasic}
+                authDirty={sectionDirty.connAuth}
+                selected={selected}
+                draft={draft}
+                adapters={adapters}
+                subscriptionTargets={subscriptionTargets}
+                subscriptionStatus={subscriptionStatus}
+                subscriptionLoading={subscriptionLoading}
+                subscriptionBusy={subscriptionBusy}
+                onSubscriptionStart={onSubscriptionStart}
+                onSubscriptionCancel={onSubscriptionCancel}
+                onSubscriptionLogout={onSubscriptionLogout}
+                onDraftChange={onDraftChange}
+                onAdapterChange={onAdapterChange}
+                onSwitchSourceMode={onSwitchSourceMode}
+                onSelectSubscriptionPreset={onSelectSubscriptionPreset}
+                onCreateLocalAdapter={
+                  onOpenAdapterLibrary
+                    ? () => onOpenAdapterLibrary({ view: "create", onCreatedApply: "select" })
+                    : undefined
+                }
+                onManageLocalAdapters={
+                  onOpenAdapterLibrary ? () => onOpenAdapterLibrary({ view: "list" }) : undefined
+                }
+                onEditLocalAdapter={
+                  onOpenAdapterLibrary
+                    ? (adapterId) => onOpenAdapterLibrary({ view: "edit", adapterId })
+                    : undefined
+                }
+              />
+              <ProtocolEndpointsCard
+                key={editorKey}
+                creating={false}
+                dirty={sectionDirty.models}
+                selected={selected}
+                draft={draft}
+                adapters={adapters}
+                testingProtocol={testingProtocol}
+                testingAll={testing}
+                apiKeyEditSeq={apiKeyEditSeq}
+                proxyCredEditSeq={proxyCredEditSeq}
+                onDraftChange={onDraftChange}
+                onTestProtocol={(proto) => onTest(proto)}
+                collectRemoteDraft={collectRemoteDraft}
+                onModelsFetched={onModelsFetched}
+                onPickDefault={onPickDefault}
+                onPickMapping={onPickMapping}
+                onStatus={onStatus}
+              />
+            </ConfigSubTabPanel>
 
-                <ConfigSubTabPanel
-                  id="routing"
-                  activeValue={subTab}
-                  idPrefix={subtabPrefix}
-                  keepMounted
-                  className="gate-subtab-panel"
-                >
-                  <GatewayProxySection
-                    active={active && subTab === "routing"}
-                    secretResetTick={secretResetTick}
-                    creating={false}
-                    dirty={sectionDirty.proxy}
-                    selected={selected}
-                    draft={draft}
-                    routing={routing}
-                    footHint={proxyFoot.hint}
-                    footActions={proxyFoot.actions}
-                    onDraftChange={onDraftChange}
-                    onOpenGlobalProxy={onOpenGlobalProxy}
-                  />
-                  <GatewayHeadersModelsForm
-                    creating={false}
-                    dirty={sectionDirty.headers}
-                    headersDirty={sectionDirty.headers}
-                    draft={draft}
-                    headersFootHint={headersFoot.hint}
-                    headersFootActions={headersFoot.actions}
-                    onDraftChange={onDraftChange}
-                  />
-                </ConfigSubTabPanel>
+            <ConfigSubTabPanel
+              id="routing"
+              activeValue={subTab}
+              idPrefix={subtabPrefix}
+              keepMounted
+              className="gate-subtab-panel"
+            >
+              <GatewayProxySection
+                active={active && subTab === "routing"}
+                secretResetTick={secretResetTick}
+                creating={false}
+                dirty={sectionDirty.proxy}
+                selected={selected}
+                draft={draft}
+                routing={routing}
+                onDraftChange={onDraftChange}
+                onOpenGlobalProxy={onOpenGlobalProxy}
+              />
+              <GatewayHeadersModelsForm
+                creating={false}
+                dirty={sectionDirty.headers}
+                headersDirty={sectionDirty.headers}
+                draft={draft}
+                onDraftChange={onDraftChange}
+              />
+            </ConfigSubTabPanel>
 
-                <ConfigSubTabPanel
-                  id="meta"
-                  activeValue={subTab}
-                  idPrefix={subtabPrefix}
-                  keepMounted
-                  className="gate-subtab-panel"
-                >
-                  {tagsCard}
-                  {diagnosticsCard}
-                </ConfigSubTabPanel>
-              </>
-            );
-          })()
+            <ConfigSubTabPanel
+              id="meta"
+              activeValue={subTab}
+              idPrefix={subtabPrefix}
+              keepMounted
+              className="gate-subtab-panel"
+            >
+              {tagsCard}
+              {diagnosticsCard}
+            </ConfigSubTabPanel>
+          </>
         )}
 
         {creating && (
@@ -1010,6 +922,21 @@ export function GatewayDetail(props: GatewayDetailProps) {
           />
         )}
       </div>
+
+      <PageSaveBar
+        mode={creating ? "create" : "edit"}
+        dirty={dirty}
+        saving={saving}
+        canSave={!groupExternalBlocked}
+        dirtySections={dirtySections}
+        errorText={groupExternalBlocked ? groupExternalBlockedMessage : undefined}
+        changeToken={draftChangeToken}
+        saveLabel={creating ? gt("gate.common.saveAndCreate") : undefined}
+        cancelLabel={creating ? gt("gate.common.cancel") : undefined}
+        onCancel={creating ? onCancelCreate : undefined}
+        onReset={!creating ? onReset : undefined}
+        onSave={creating ? handleCreateSave : onSave}
+      />
 
       <TestResultDialog testResult={testResult} onClose={onDismissTestResult} />
     </div>

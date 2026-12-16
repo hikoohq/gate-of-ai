@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   Button,
@@ -7,7 +7,6 @@ import {
   Field,
   Notice,
   PaperCombobox,
-  SaveBoundaryPill,
   StatusBadge,
   useUiLocale,
   type CascadingModelOption,
@@ -111,8 +110,6 @@ export interface ProtocolEndpointsCardProps {
   testingAll: boolean;
   apiKeyEditSeq: number;
   proxyCredEditSeq: number;
-  footHint?: ReactNode;
-  footActions?: ReactNode;
   onDraftChange: DraftUpdater;
   onTestProtocol: (protocol: GatewayProtocol) => void;
   collectRemoteDraft: () => DraftGatewayPayload;
@@ -132,8 +129,6 @@ export function ProtocolEndpointsCard({
   testingAll,
   apiKeyEditSeq,
   proxyCredEditSeq,
-  footHint,
-  footActions,
   onDraftChange,
   onTestProtocol,
   collectRemoteDraft,
@@ -192,16 +187,11 @@ export function ProtocolEndpointsCard({
     selected?.cachedModelsByProtocol?.[effectiveProto] ??
     (effectiveProto === selected?.protocol ? selected?.cachedModels : undefined);
 
-  const cardBadge = (
-    <span className="gate-proto-badges-row">
-      {!isSubscription && (
-        <StatusBadge tone="ok">
-          {gt("gate.proto.enabledCount", { count: enabledProtocols.length })}
-        </StatusBadge>
-      )}
-      <SaveBoundaryPill state={creating ? "pending" : dirty ? "dirty" : "active"} />
-    </span>
-  );
+  const cardBadge = !isSubscription ? (
+    <StatusBadge tone="ok">
+      {gt("gate.proto.enabledCount", { count: enabledProtocols.length })}
+    </StatusBadge>
+  ) : undefined;
 
   return (
     <ConfigSectionCard
@@ -209,8 +199,6 @@ export function ProtocolEndpointsCard({
       subtitle={isSubscription ? gt("gate.models.card.sub") : gt("gate.proto.cardSub")}
       badge={cardBadge}
       dirty={dirty}
-      footHint={footHint}
-      footActions={footActions}
     >
       <div className="sp-form">
         {!isSubscription && (

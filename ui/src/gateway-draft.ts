@@ -182,6 +182,7 @@ export type GatewaySection =
   | "proxy"
   | "models"
   | "headers"
+  | "tags"
   | "groupBasic"
   | "groupRoutes"
   | "groupFailover";
@@ -192,13 +193,27 @@ export const PROVIDER_SECTIONS: readonly GatewaySection[] = [
   "proxy",
   "models",
   "headers",
+  "tags",
 ];
 
 export const GROUP_SECTIONS: readonly GatewaySection[] = [
   "groupBasic",
   "groupRoutes",
   "groupFailover",
+  "tags",
 ];
+
+function normalizeDraftTagsForCompare(tags: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
 
 export function createEmptyEndpointDraft(enabled = false): ProtocolEndpointDraft {
   return { enabled, upstreamUrl: "", defaultModel: "", models: [], headers: [] };
@@ -364,6 +379,11 @@ export function isGatewaySectionDirty(
       );
     case "headers":
       return JSON.stringify(draft.headers) !== JSON.stringify(base.headers);
+    case "tags": {
+      const a = normalizeDraftTagsForCompare(draft.draftUserTags);
+      const b = normalizeDraftTagsForCompare(base.draftUserTags);
+      return a.length !== b.length || a.some((tag, index) => tag !== b[index]);
+    }
     case "groupBasic":
       return (
         draft.name !== base.name ||
@@ -489,6 +509,11 @@ export function copyGatewaySection(
       return {
         ...target,
         headers: source.headers,
+      };
+    case "tags":
+      return {
+        ...target,
+        draftUserTags: [...source.draftUserTags],
       };
     case "groupBasic":
       return {

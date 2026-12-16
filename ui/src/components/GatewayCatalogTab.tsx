@@ -683,7 +683,6 @@ export function GatewayCatalogTab({
                 draft={ctrl.draft}
                 dirty={ctrl.dirty}
                 sectionDirty={ctrl.sectionDirty}
-                savingSection={ctrl.savingSection}
                 draftChangeToken={ctrl.draftChangeToken}
                 routing={ctrl.networkRouting}
                 adapters={ctrl.adapters}
@@ -728,11 +727,8 @@ export function GatewayCatalogTab({
                 }
                 onCancelCreate={isCreatingHere ? requestCancelCreate : undefined}
                 onReset={ctrl.handleResetDraft}
-                onResetSection={ctrl.handleResetSection}
                 onTest={(proto) => void ctrl.handleTest(proto)}
                 onSave={handleSaveDetail}
-                onSaveSection={(section) => void ctrl.handleSaveSection(section)}
-                onSaveUserTags={ctrl.handleSaveGatewayUserTags}
                 onOpenPublish={
                   onOpenPublish && effectiveSelected && effectiveSelected.entryKind !== "external"
                     ? () => onOpenPublish(effectiveSelected)

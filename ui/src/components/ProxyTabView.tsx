@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Button,
-  CardSaveBar,
   ConfigSectionCard,
   ConfirmDialog,
   EmptyState,
   Field,
   LightDialog,
   Notice,
+  PageSaveBar,
   PaperSegmented,
-  SaveBoundaryPill,
   Select,
   StatusBadge,
   UserTagEditor,
@@ -17,6 +16,7 @@ import {
   usePaperToast,
   useUiBridge,
   useUiLocale,
+  type PageSaveBarDirtySection,
   type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { errorText, type GatewayListItem } from "../gateway-draft.js";
@@ -60,11 +60,12 @@ export interface ProxyTabViewProps {
   gateways: GatewayListItem[];
   nodeTags: Record<string, string[]>;
   onProxyStatusChange: (next: GatewayRuntimeStatus) => void;
-  onRoutingSaved: (next: NetworkRoutingConfig) => void;
-  onSaveNodeTags: (nodeId: string, tags: string[]) => Promise<void>;
+  onRoutingSaved: (next: NetworkRoutingConfig, nextNodeTags?: Record<string, string[]>) => void;
   onJumpProvider: (gw: GatewayListItem) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
+
+type PendingNodeAuthEntry = { username?: string; password?: string; uuid?: string } | null;
 
 interface NodeEditorDraft {
   editingId: string | null;
@@ -79,6 +80,7 @@ interface NodeEditorDraft {
   hasAuth: boolean;
   fourPartDetected: boolean;
   fourPartProtocol: "http" | "socks5";
+  userTags: string[];
   xray?: ProxyNodeXrayOptions;
 }
 
@@ -95,6 +97,7 @@ const EMPTY_NODE_DRAFT: NodeEditorDraft = {
   hasAuth: false,
   fourPartDetected: false,
   fourPartProtocol: "http",
+  userTags: [],
 };
 
 const FOUR_PART_PROTO_OPTIONS = [
@@ -136,12 +139,35 @@ function allocateUniqueNodeId(
   return candidate;
 }
 
+function normalizeTagList(tags?: readonly string[]): string[] {
+  if (!tags || tags.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function sameTagList(a?: readonly string[], b?: readonly string[]): boolean {
+  const na = normalizeTagList(a);
+  const nb = normalizeTagList(b);
+  return na.length === nb.length && na.every((tag, idx) => tag === nb[idx]);
+}
+
 function sameRoutingEditable(a: NetworkRoutingConfig, b: NetworkRoutingConfig): boolean {
   return (
     a.defaultNodeId === b.defaultNodeId &&
     Boolean(a.harnessLockdown) === Boolean(b.harnessLockdown) &&
     JSON.stringify(a.rules) === JSON.stringify(b.rules)
   );
+}
+
+function sameNodes(a: readonly ProxyNode[], b: readonly ProxyNode[]): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 export function ProxyTabView({
@@ -155,7 +181,6 @@ export function ProxyTabView({
   nodeTags,
   onProxyStatusChange,
   onRoutingSaved,
-  onSaveNodeTags,
   onJumpProvider,
   onDirtyChange,
 }: ProxyTabViewProps) {
@@ -166,8 +191,12 @@ export function ProxyTabView({
   const [draft, setDraft] = useState<NetworkRoutingConfig>(routing);
   const draftRef = useRef<NetworkRoutingConfig>(draft);
   draftRef.current = draft;
-  const baselineRef = useRef<NetworkRoutingConfig>(routing);
-  const [dirty, setDirty] = useState(false);
+  const [pendingNodeAuth, setPendingNodeAuth] = useState<Record<string, PendingNodeAuthEntry>>({});
+  const pendingNodeAuthRef = useRef<Record<string, PendingNodeAuthEntry>>(pendingNodeAuth);
+  pendingNodeAuthRef.current = pendingNodeAuth;
+  const [draftNodeTags, setDraftNodeTags] = useState<Record<string, string[]>>(nodeTags);
+  const draftNodeTagsRef = useRef<Record<string, string[]>>(draftNodeTags);
+  draftNodeTagsRef.current = draftNodeTags;
   const [saving, setSaving] = useState(false);
   const [probes, setProbes] = useState<
     Record<string, { busy: boolean; result?: ProxyNodeProbeResult; missingKernel?: boolean }>
@@ -181,7 +210,7 @@ export function ProxyTabView({
   const restoreOpenerFocusRef = useRef(false);
   const [nodeUrlError, setNodeUrlError] = useState<string | null>(null);
   const [nodeDiscardOpen, setNodeDiscardOpen] = useState(false);
-  const [rulesChangeToken, setRulesChangeToken] = useState(0);
+  const [changeToken, setChangeToken] = useState(0);
   const [nodeTagFilter, setNodeTagFilter] = useState("");
   const [importOpen, setImportOpen] = useState(false);
   const [expandedRuleDomains, setExpandedRuleDomains] = useState<Record<string, boolean>>({});
@@ -193,15 +222,72 @@ export function ProxyTabView({
   const [presetToAdd, setPresetToAdd] = useState("");
   const [dragRuleIdx, setDragRuleIdx] = useState<number | null>(null);
 
+  const actualPort = proxyStatus.actualPort ?? proxyStatus.port;
+  const configuredPort = proxyStatus.configuredPort ?? (actualPort || 18321);
+  const [portInput, setPortInput] = useState(String(configuredPort));
+  const portInputRef = useRef(portInput);
+  portInputRef.current = portInput;
+  const prevConfiguredPortRef = useRef(configuredPort);
+  const [portFieldError, setPortFieldError] = useState<string | null>(null);
+
+  const portDirty = portInput.trim() !== String(configuredPort);
+  const rulesDirty = !sameRoutingEditable(draft, routing);
+  const nodeTagsDirty = useMemo(
+    () => draft.nodes.some((n) => !sameTagList(draftNodeTags[n.id], nodeTags[n.id])),
+    [draft.nodes, draftNodeTags, nodeTags],
+  );
+  const nodesDirty = !sameNodes(draft.nodes, routing.nodes) || Object.keys(pendingNodeAuth).length > 0 || nodeTagsDirty;
+  const dirty = portDirty || nodesDirty || rulesDirty;
+
   useEffect(() => {
-    if (!dirty) {
-      setDraft(routing);
-      baselineRef.current = routing;
-    } else {
-      // Keep pool nodes in sync with external changes even while rules are dirty.
-      setDraft((prev) => ({ ...prev, nodes: routing.nodes }));
+    if (prevConfiguredPortRef.current !== configuredPort) {
+      const wasClean = portInputRef.current.trim() === String(prevConfiguredPortRef.current);
+      prevConfiguredPortRef.current = configuredPort;
+      if (wasClean) {
+        setPortInput(String(configuredPort));
+        setPortFieldError(null);
+      }
     }
-  }, [dirty, routing]);
+  }, [configuredPort]);
+
+  const prevRoutingRef = useRef(routing);
+  useEffect(() => {
+    const prevRouting = prevRoutingRef.current;
+    prevRoutingRef.current = routing;
+    if (prevRouting === routing) return;
+    setDraft((prev) => {
+      const keepRules = !sameRoutingEditable(prev, prevRouting);
+      const keepNodes = !sameNodes(prev.nodes, prevRouting.nodes) || Object.keys(pendingNodeAuthRef.current).length > 0;
+      if (!keepRules && !keepNodes) return routing;
+      return {
+        ...routing,
+        ...(keepNodes ? { nodes: prev.nodes } : {}),
+        ...(keepRules
+          ? {
+              rules: prev.rules,
+              defaultNodeId: prev.defaultNodeId,
+              harnessLockdown: prev.harnessLockdown,
+            }
+          : {}),
+      };
+    });
+  }, [routing]);
+
+  const prevNodeTagsRef = useRef(nodeTags);
+  useEffect(() => {
+    const prevTags = prevNodeTagsRef.current;
+    prevNodeTagsRef.current = nodeTags;
+    if (prevTags === nodeTags) return;
+    setDraftNodeTags((prev) => {
+      const next: Record<string, string[]> = { ...nodeTags };
+      for (const [id, tags] of Object.entries(prev)) {
+        if (!sameTagList(tags, prevTags[id])) {
+          next[id] = tags;
+        }
+      }
+      return next;
+    });
+  }, [nodeTags]);
 
   useEffect(() => {
     onDirtyChange?.(active && dirty);
@@ -316,129 +402,166 @@ export function ProxyTabView({
   ], [draft.nodes, locale]);
 
   const existingNodeIds = useMemo(() => new Set(draft.nodes.map((n) => n.id)), [draft.nodes]);
+  const savedNodeIds = useMemo(() => new Set(routing.nodes.map((n) => n.id)), [routing.nodes]);
 
   const allNodeTags = useMemo(() => {
     const set = new Set<string>();
     for (const node of draft.nodes) {
-      for (const t of nodeTags[node.id] ?? []) set.add(t);
+      for (const t of draftNodeTags[node.id] ?? []) set.add(t);
     }
     return Array.from(set).sort();
-  }, [draft.nodes, nodeTags]);
+  }, [draft.nodes, draftNodeTags]);
 
   const activeNodeTagFilter = nodeTagFilter && allNodeTags.includes(nodeTagFilter) ? nodeTagFilter : "";
   const visibleNodes = useMemo(
-    () => (activeNodeTagFilter ? draft.nodes.filter((n) => (nodeTags[n.id] ?? []).includes(activeNodeTagFilter)) : draft.nodes),
-    [activeNodeTagFilter, draft.nodes, nodeTags],
+    () => (activeNodeTagFilter ? draft.nodes.filter((n) => (draftNodeTags[n.id] ?? []).includes(activeNodeTagFilter)) : draft.nodes),
+    [activeNodeTagFilter, draft.nodes, draftNodeTags],
   );
 
-  const fetchLatestRouting = useCallback(async (): Promise<NetworkRoutingConfig> => {
-    if (!bridge) return routing;
-    return bridge.invoke<NetworkRoutingConfig>("gateway.network.routing.get");
-  }, [bridge, routing]);
+  const handleResetAll = useCallback(() => {
+    draftRef.current = routing;
+    setDraft(routing);
+    pendingNodeAuthRef.current = {};
+    setPendingNodeAuth({});
+    draftNodeTagsRef.current = nodeTags;
+    setDraftNodeTags(nodeTags);
+    portInputRef.current = String(configuredPort);
+    setPortInput(String(configuredPort));
+    setPortFieldError(null);
+    setChangeToken((n) => n + 1);
+  }, [configuredPort, nodeTags, routing]);
 
-  const syncAfterNodeSave = useCallback((saved: NetworkRoutingConfig) => {
-    onRoutingSaved(saved);
-    if (!dirty) {
-      setDraft(saved);
-      baselineRef.current = saved;
-    } else {
-      setDraft((prev) => ({ ...prev, nodes: saved.nodes }));
-      baselineRef.current = { ...baselineRef.current, nodes: saved.nodes };
-    }
-  }, [dirty, onRoutingSaved]);
-
-  const persistRouting = useCallback(async (next: NetworkRoutingConfig, successMsg?: string): Promise<NetworkRoutingConfig | null> => {
-    const submitted = next;
-    if (!bridge) {
-      draftRef.current = next;
-      setDraft(next);
-      baselineRef.current = next;
-      setDirty(false);
-      onRoutingSaved(next);
-      if (successMsg) toast.push({ tone: "ok", text: successMsg });
-      return next;
-    }
-    setSaving(true);
-    try {
-      const saved = await bridge.invoke<NetworkRoutingConfig>("gateway.network.routing.save", { config: next });
-      baselineRef.current = saved;
-      if (sameRoutingEditable(draftRef.current, submitted)) {
-        draftRef.current = saved;
-        setDraft(saved);
-        setDirty(false);
-      } else {
-        const keep = { ...draftRef.current, nodes: saved.nodes };
-        draftRef.current = keep;
-        setDraft(keep);
-        setDirty(!sameRoutingEditable(keep, saved));
+  const handleSaveAll = useCallback(async () => {
+    if (saving || !dirty) return;
+    let parsedPort: number | undefined;
+    if (portDirty) {
+      const raw = portInputRef.current.trim();
+      const parsed = Number.parseInt(raw, 10);
+      if (!/^\d+$/.test(raw) || parsed < 1024 || parsed > 65535) {
+        const msg = gt("gate.port.invalidErr");
+        setPortFieldError(msg);
+        toast.push({ tone: "error", text: msg });
+        focusFormField("gate-listen-port");
+        return;
       }
-      onRoutingSaved(saved);
-      toast.push({ tone: "ok", text: successMsg ?? gt("gate.proxyTab.ok.savedAll") });
-      return saved;
-    } catch (err) {
-      toast.push({ tone: "error", text: errorText(err) });
-      return null;
-    } finally {
-      setSaving(false);
+      parsedPort = parsed;
     }
-  }, [bridge, onRoutingSaved, toast]);
 
-  const handleSaveRoutingRules = useCallback(async () => {
-    const submitted = draftRef.current;
+    const submittedDraft = draftRef.current;
+    const submittedAuth = pendingNodeAuthRef.current;
+    const submittedTags = draftNodeTagsRef.current;
+    const candidateNodeIds = new Set(submittedDraft.nodes.map((n) => n.id));
+    const validNodeIds = new Set<string>([PROXY_NODE_DIRECT, PROXY_NODE_SYSTEM, ...candidateNodeIds]);
+
+    const config: NetworkRoutingConfig = {
+      specVersion: "1",
+      nodes: submittedDraft.nodes,
+      rules: submittedDraft.rules.map((r) => (validNodeIds.has(r.nodeId) ? r : { ...r, nodeId: PROXY_NODE_SYSTEM })),
+      defaultNodeId: validNodeIds.has(submittedDraft.defaultNodeId)
+        ? submittedDraft.defaultNodeId
+        : PROXY_NODE_SYSTEM,
+      harnessLockdown: Boolean(submittedDraft.harnessLockdown),
+    };
+
+    const filteredNodeAuth: Record<string, PendingNodeAuthEntry> = {};
+    for (const [id, entry] of Object.entries(submittedAuth)) {
+      if (candidateNodeIds.has(id)) filteredNodeAuth[id] = entry;
+    }
+
+    const changedNodeUserTags: Record<string, string[]> = {};
+    for (const node of submittedDraft.nodes) {
+      const nextList = normalizeTagList(submittedTags[node.id]);
+      const prevList = normalizeTagList(nodeTags[node.id]);
+      if (!sameTagList(nextList, prevList)) {
+        changedNodeUserTags[node.id] = nextList;
+      }
+    }
+
     if (!bridge) {
-      await persistRouting(submitted);
+      const nextTagsMap: Record<string, string[]> = {};
+      for (const node of config.nodes) {
+        const list = normalizeTagList(submittedTags[node.id]);
+        if (list.length > 0) nextTagsMap[node.id] = list;
+      }
+      draftRef.current = config;
+      setDraft(config);
+      pendingNodeAuthRef.current = {};
+      setPendingNodeAuth({});
+      draftNodeTagsRef.current = nextTagsMap;
+      setDraftNodeTags(nextTagsMap);
+      setPortFieldError(null);
+      setChangeToken((n) => n + 1);
+      onRoutingSaved(config, nextTagsMap);
+      toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedAll") });
       return;
     }
+
     setSaving(true);
+    setPortFieldError(null);
     try {
-      const latest = await fetchLatestRouting();
-      const base = baselineRef.current;
-      const validNodeIds = new Set<string>([PROXY_NODE_DIRECT, PROXY_NODE_SYSTEM, ...latest.nodes.map((n) => n.id)]);
-      const baseNodeIds = new Set(base.nodes.map((n) => n.id));
-      const remoteAddedNodes = latest.nodes.some((n) => !baseNodeIds.has(n.id));
-
-      const baseRuleIds = new Set(base.rules.map((r) => r.id));
-      const draftRuleIds = new Set(submitted.rules.map((r) => r.id));
-      const remoteAddedRules = latest.rules.filter((r) => !baseRuleIds.has(r.id) && !draftRuleIds.has(r.id));
-
-      const mergedRules: VendorRouteRule[] = [
-        ...submitted.rules.map((r) => (validNodeIds.has(r.nodeId) ? r : { ...r, nodeId: PROXY_NODE_SYSTEM })),
-        ...remoteAddedRules,
-      ];
-      const defaultChanged = submitted.defaultNodeId !== base.defaultNodeId;
-      const rawDefault = defaultChanged ? submitted.defaultNodeId : latest.defaultNodeId;
-      const mergedDefault = validNodeIds.has(rawDefault) ? rawDefault : PROXY_NODE_SYSTEM;
-      const lockdownChanged = Boolean(submitted.harnessLockdown) !== Boolean(base.harnessLockdown);
-      const mergedLockdown = lockdownChanged ? Boolean(submitted.harnessLockdown) : Boolean(latest.harnessLockdown);
-
-      const merged: NetworkRoutingConfig = {
-        specVersion: "1",
-        nodes: latest.nodes,
-        rules: mergedRules,
-        defaultNodeId: mergedDefault,
-        harnessLockdown: mergedLockdown,
+      const savedRaw = await bridge.invoke<
+        NetworkRoutingConfig & { nodeUserTags?: Record<string, string[]>; listenPort?: number }
+      >("gateway.network.routing.save", {
+        config,
+        ...(Object.keys(filteredNodeAuth).length > 0 ? { nodeAuth: filteredNodeAuth } : {}),
+        ...(Object.keys(changedNodeUserTags).length > 0 ? { nodeUserTags: changedNodeUserTags } : {}),
+        ...(parsedPort !== undefined ? { listenPort: parsedPort } : {}),
+      });
+      const savedConfig: NetworkRoutingConfig = {
+        specVersion: savedRaw.specVersion ?? "1",
+        nodes: savedRaw.nodes,
+        rules: savedRaw.rules,
+        defaultNodeId: savedRaw.defaultNodeId,
+        harnessLockdown: Boolean(savedRaw.harnessLockdown),
       };
-      const saved = await bridge.invoke<NetworkRoutingConfig>("gateway.network.routing.save", { config: merged });
-      baselineRef.current = saved;
-      if (sameRoutingEditable(draftRef.current, submitted)) {
-        draftRef.current = saved;
-        setDraft(saved);
-        setDirty(false);
-      } else {
-        const keep = { ...draftRef.current, nodes: saved.nodes };
-        draftRef.current = keep;
-        setDraft(keep);
-        setDirty(!sameRoutingEditable(keep, saved));
+      const savedIds = new Set(savedConfig.nodes.map((n) => n.id));
+      const nextTagsMap: Record<string, string[]> = {};
+      for (const [id, tags] of Object.entries(nodeTags)) {
+        if (savedIds.has(id) || id === PROXY_NODE_DIRECT || id === PROXY_NODE_SYSTEM) {
+          const clean = normalizeTagList(tags);
+          if (clean.length > 0) nextTagsMap[id] = clean;
+        }
       }
-      onRoutingSaved(saved);
-      const suffix = remoteAddedNodes || remoteAddedRules.length > 0 ? gt("gate.proxyTab.ok.mergedOther") : "";
-      toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedRules", { suffix }) });
+      const appliedTags = savedRaw.nodeUserTags ?? changedNodeUserTags;
+      for (const [id, tags] of Object.entries(appliedTags)) {
+        const clean = normalizeTagList(tags);
+        if (clean.length > 0) nextTagsMap[id] = clean;
+        else delete nextTagsMap[id];
+      }
+
+      prevRoutingRef.current = savedConfig;
+      prevNodeTagsRef.current = nextTagsMap;
+      draftRef.current = savedConfig;
+      setDraft(savedConfig);
+      pendingNodeAuthRef.current = {};
+      setPendingNodeAuth({});
+      draftNodeTagsRef.current = nextTagsMap;
+      setDraftNodeTags(nextTagsMap);
+      setChangeToken((n) => n + 1);
+
+      if (parsedPort !== undefined) {
+        const nextStatus = await bridge.invoke<GatewayRuntimeStatus>("gateway.status").catch(() => null);
+        if (nextStatus) {
+          const nextConfigured = nextStatus.configuredPort ?? nextStatus.actualPort ?? parsedPort;
+          prevConfiguredPortRef.current = nextConfigured;
+          portInputRef.current = String(nextConfigured);
+          setPortInput(String(nextConfigured));
+          onProxyStatusChange(nextStatus);
+        } else {
+          prevConfiguredPortRef.current = parsedPort;
+          portInputRef.current = String(parsedPort);
+          setPortInput(String(parsedPort));
+        }
+      }
+
+      onRoutingSaved(savedConfig, nextTagsMap);
+      toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedAll") });
     } catch (err) {
       toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setSaving(false);
     }
-  }, [bridge, fetchLatestRouting, onRoutingSaved, persistRouting, toast]);
+  }, [bridge, dirty, nodeTags, onProxyStatusChange, onRoutingSaved, portDirty, saving, toast]);
 
   const probeOneNode = useCallback(async (
     nodeId: string,
@@ -508,8 +631,8 @@ export function ProxyTabView({
   }, [bridge, refreshKernelStatus, toast]);
 
   const probeAllNodes = async () => {
-    if (!bridge || draft.nodes.length === 0) return;
-    const targets = [...draft.nodes];
+    const targets = draft.nodes.filter((n) => savedNodeIds.has(n.id));
+    if (!bridge || targets.length === 0) return;
     const outcomes = await Promise.all(targets.map((n) => probeOneNode(n.id, { silent: true })));
     const ok = outcomes.filter((o) => o === "ok").length;
     const missing = outcomes.filter((o) => o === "missing-kernel").length;
@@ -551,6 +674,8 @@ export function ProxyTabView({
     nodeEditorOpenerRef.current =
       opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     restoreOpenerFocusRef.current = false;
+    const stagedAuth = pendingNodeAuthRef.current[node.id];
+    const serverNode = routing.nodes.find((n) => n.id === node.id);
     const initial: NodeEditorDraft = {
       editingId: node.id,
       name: node.name,
@@ -558,12 +683,18 @@ export function ProxyTabView({
       protocol: node.protocol,
       host: node.host,
       port: String(node.port),
-      proxyUsername: "",
-      proxyPassword: "",
-      clearProxyAuth: false,
-      hasAuth: Boolean(node.hasAuth),
+      proxyUsername: stagedAuth && typeof stagedAuth.username === "string" ? stagedAuth.username : "",
+      proxyPassword:
+        stagedAuth && typeof stagedAuth.uuid === "string"
+          ? stagedAuth.uuid
+          : stagedAuth && typeof stagedAuth.password === "string"
+            ? stagedAuth.password
+            : "",
+      clearProxyAuth: stagedAuth === null,
+      hasAuth: Boolean(serverNode?.hasAuth || node.hasAuth),
       fourPartDetected: false,
       fourPartProtocol: node.protocol === "socks5" ? "socks5" : "http",
+      userTags: [...(draftNodeTagsRef.current[node.id] ?? [])],
       ...(node.xray ? { xray: node.xray } : {}),
     };
     nodeEditorBaselineRef.current = initial;
@@ -579,7 +710,8 @@ export function ProxyTabView({
         nodeEditor.url !== nodeEditorBaselineRef.current.url ||
         nodeEditor.proxyUsername !== nodeEditorBaselineRef.current.proxyUsername ||
         nodeEditor.proxyPassword !== nodeEditorBaselineRef.current.proxyPassword ||
-        nodeEditor.clearProxyAuth !== nodeEditorBaselineRef.current.clearProxyAuth),
+        nodeEditor.clearProxyAuth !== nodeEditorBaselineRef.current.clearProxyAuth ||
+        !sameTagList(nodeEditor.userTags, nodeEditorBaselineRef.current.userTags)),
   );
 
   const closeNodeEditorNow = (restoreOpener = false) => {
@@ -612,66 +744,53 @@ export function ProxyTabView({
     closeNodeEditorNow();
   };
 
-  const handleSaveNode = async () => {
+  const handleConfirmNodeEditor = async () => {
     if (!nodeEditor || saving) return;
 
     if (nodeEditor.editingId && isEncryptedProxyProtocol(nodeEditor.protocol)) {
       const nodeId = nodeEditor.editingId;
+      const existing = draftRef.current.nodes.find((n) => n.id === nodeId);
+      if (!existing) {
+        toast.push({ tone: "error", text: gt("gate.proxyTab.err.invalidUrl") });
+        return;
+      }
       const name = nodeEditor.name.trim() || formatProxyHostPort(nodeEditor.host, Number(nodeEditor.port) || 443);
       const usesUuid = nodeEditor.protocol === "vless" || nodeEditor.protocol === "vmess";
       const newSecret = usesUuid ? nodeEditor.proxyPassword.trim() : nodeEditor.proxyPassword;
-      setSaving(true);
-      setNodeUrlError(null);
-      let step1Done = false;
-      try {
-        const latest = await fetchLatestRouting();
-        const existing = latest.nodes.find((n) => n.id === nodeId);
-        if (!existing) throw new Error(gt("gate.proxyTab.err.invalidUrl"));
-        // Preserve node.xray, protocol, host, and port intact when editing an encrypted node.
-        const nextNode: ProxyNode = {
-          ...existing,
-          name,
-          hasAuth: nodeEditor.clearProxyAuth ? false : Boolean(newSecret) || nodeEditor.hasAuth,
-        };
-        const nextConfig: NetworkRoutingConfig = {
-          ...latest,
-          nodes: latest.nodes.map((n) => (n.id === nodeId ? nextNode : n)),
-        };
-
-        if (!bridge) {
-          syncAfterNodeSave(nextConfig);
-          closeNodeEditorNow();
-          toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
-          return;
-        }
-
-        const saved = await bridge.invoke<NetworkRoutingConfig>("gateway.network.routing.save", { config: nextConfig });
-        step1Done = true;
-        syncAfterNodeSave(saved);
-
+      const serverHasAuth = Boolean(routing.nodes.find((n) => n.id === nodeId)?.hasAuth);
+      const nextNode: ProxyNode = {
+        ...existing,
+        name,
+        hasAuth: nodeEditor.clearProxyAuth ? false : Boolean(newSecret) || serverHasAuth,
+      };
+      const nextDraft: NetworkRoutingConfig = {
+        ...draftRef.current,
+        nodes: draftRef.current.nodes.map((n) => (n.id === nodeId ? nextNode : n)),
+      };
+      draftRef.current = nextDraft;
+      setDraft(nextDraft);
+      setPendingNodeAuth((prev) => {
+        const next = { ...prev };
         if (nodeEditor.clearProxyAuth) {
-          await bridge.invoke("gateway.network.nodes.clearAuth", { nodeId });
+          next[nodeId] = null;
         } else if (newSecret) {
-          await bridge.invoke(
-            "gateway.network.nodes.setAuth",
-            usesUuid ? { nodeId, uuid: newSecret } : { nodeId, password: newSecret },
-          );
+          next[nodeId] = usesUuid ? { uuid: newSecret } : { password: newSecret };
+        } else if (next[nodeId] === null) {
+          delete next[nodeId];
         }
-
-        const refreshed = await fetchLatestRouting();
-        syncAfterNodeSave(refreshed);
-        closeNodeEditorNow();
-        toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
-      } catch (err) {
-        toast.push({
-          tone: "error",
-          text: step1Done
-            ? gt("gate.proxyTab.err.vaultPartial", { name, err: errorText(err) })
-            : errorText(err),
-        });
-      } finally {
-        setSaving(false);
-      }
+        pendingNodeAuthRef.current = next;
+        return next;
+      });
+      setDraftNodeTags((prev) => {
+        const next = { ...prev };
+        const clean = normalizeTagList(nodeEditor.userTags);
+        if (clean.length > 0) next[nodeId] = clean;
+        else delete next[nodeId];
+        draftNodeTagsRef.current = next;
+        return next;
+      });
+      setChangeToken((n) => n + 1);
+      closeNodeEditorNow(true);
       return;
     }
 
@@ -691,99 +810,83 @@ export function ProxyTabView({
     const inputPass = nodeEditor.proxyPassword || pastedPass;
     const hasNewAuth = Boolean(inputUser || inputPass);
 
-    setSaving(true);
     setNodeUrlError(null);
-    let nodeId = nodeEditor.editingId ?? "";
-    let step1Done = false;
-    try {
-      const latest = await fetchLatestRouting();
-      const takenIds = new Set(latest.nodes.map((n) => n.id));
-      nodeId = nodeEditor.editingId ?? allocateUniqueNodeId(name, host, port, takenIds);
+    const takenIds = new Set([...draftRef.current.nodes.map((n) => n.id), ...routing.nodes.map((n) => n.id)]);
+    const nodeId = nodeEditor.editingId ?? allocateUniqueNodeId(name, host, port, takenIds);
 
-      let finalUsername = inputUser;
-      let finalPassword = inputPass;
-      if (
-        bridge &&
-        nodeEditor.editingId &&
-        nodeEditor.hasAuth &&
-        !nodeEditor.clearProxyAuth &&
-        hasNewAuth &&
-        !(pastedUser && pastedPass) &&
-        (!inputUser || !inputPass)
-      ) {
-        const prev = await revealNodeSecret(nodeId);
-        if (!prev.configured) {
-          toast.push({ tone: "error", text: gt("gate.proxyTab.err.readPrevCred") });
+    let finalUsername = inputUser;
+    let finalPassword = inputPass;
+    const existingStagedAuth = pendingNodeAuthRef.current[nodeId];
+    if (
+      nodeEditor.editingId &&
+      nodeEditor.hasAuth &&
+      !nodeEditor.clearProxyAuth &&
+      hasNewAuth &&
+      !(pastedUser && pastedPass) &&
+      (!inputUser || !inputPass)
+    ) {
+      if (existingStagedAuth) {
+        if (!finalUsername) finalUsername = existingStagedAuth.username ?? "";
+        if (!finalPassword) finalPassword = existingStagedAuth.password ?? "";
+      } else if (bridge && savedNodeIds.has(nodeId)) {
+        try {
+          const prev = await revealNodeSecret(nodeId);
+          if (!prev.configured) {
+            toast.push({ tone: "error", text: gt("gate.proxyTab.err.readPrevCred") });
+            return;
+          }
+          if (!finalUsername) finalUsername = prev.username ?? "";
+          if (!finalPassword) finalPassword = prev.password ?? "";
+        } catch (err) {
+          toast.push({ tone: "error", text: errorText(err) });
           return;
         }
-        if (!finalUsername) finalUsername = prev.username ?? "";
-        if (!finalPassword) finalPassword = prev.password ?? "";
       }
-
-      const nextNode: ProxyNode = {
-        id: nodeId,
-        name,
-        protocol,
-        host,
-        port,
-        hasAuth: nodeEditor.clearProxyAuth ? false : hasNewAuth || nodeEditor.hasAuth,
-        enabled: true,
-      };
-      const isEditingExisting = Boolean(nodeEditor.editingId && latest.nodes.some((n) => n.id === nodeId));
-      const nextNodes = isEditingExisting
-        ? latest.nodes.map((n) => (n.id === nodeId ? nextNode : n))
-        : [...latest.nodes, nextNode];
-      const nextConfig: NetworkRoutingConfig = { ...latest, nodes: nextNodes };
-
-      if (!bridge) {
-        syncAfterNodeSave(nextConfig);
-        closeNodeEditorNow();
-        toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
-        return;
-      }
-
-      const saved = await bridge.invoke<NetworkRoutingConfig>("gateway.network.routing.save", { config: nextConfig });
-      step1Done = true;
-      syncAfterNodeSave(saved);
-
-      if (nodeEditor.clearProxyAuth) {
-        await bridge.invoke("gateway.network.nodes.clearAuth", { nodeId });
-      } else if (hasNewAuth) {
-        await bridge.invoke("gateway.network.nodes.setAuth", {
-          nodeId,
-          username: finalUsername,
-          password: finalPassword,
-        });
-      }
-
-      const refreshed = await fetchLatestRouting();
-      syncAfterNodeSave(refreshed);
-      closeNodeEditorNow();
-      toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.savedNode", { name }) });
-    } catch (err) {
-      if (step1Done && nodeId) {
-        setNodeEditor((prev) =>
-          prev
-            ? {
-                ...prev,
-                editingId: nodeId,
-                url: formatProxyNodeAddress({ protocol, host, port }),
-                protocol,
-                host,
-                port: String(port),
-              }
-            : prev,
-        );
-        toast.push({ tone: "error", text: gt("gate.proxyTab.err.vaultPartial", { name, err: errorText(err) }) });
-      } else {
-        toast.push({ tone: "error", text: errorText(err) });
-      }
-    } finally {
-      setSaving(false);
     }
+
+    const serverHasAuth = Boolean(routing.nodes.find((n) => n.id === nodeId)?.hasAuth);
+    const nextNode: ProxyNode = {
+      id: nodeId,
+      name,
+      protocol,
+      host,
+      port,
+      hasAuth: nodeEditor.clearProxyAuth ? false : hasNewAuth || serverHasAuth,
+      enabled: true,
+    };
+    const isEditingExisting = Boolean(nodeEditor.editingId && draftRef.current.nodes.some((n) => n.id === nodeId));
+    const nextNodes = isEditingExisting
+      ? draftRef.current.nodes.map((n) => (n.id === nodeId ? nextNode : n))
+      : [...draftRef.current.nodes, nextNode];
+    const nextDraft: NetworkRoutingConfig = { ...draftRef.current, nodes: nextNodes };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+
+    setPendingNodeAuth((prev) => {
+      const next = { ...prev };
+      if (nodeEditor.clearProxyAuth) {
+        next[nodeId] = null;
+      } else if (hasNewAuth) {
+        next[nodeId] = { username: finalUsername, password: finalPassword };
+      } else if (next[nodeId] === null) {
+        delete next[nodeId];
+      }
+      pendingNodeAuthRef.current = next;
+      return next;
+    });
+    setDraftNodeTags((prev) => {
+      const next = { ...prev };
+      const clean = normalizeTagList(nodeEditor.userTags);
+      if (clean.length > 0) next[nodeId] = clean;
+      else delete next[nodeId];
+      draftNodeTagsRef.current = next;
+      return next;
+    });
+    setChangeToken((n) => n + 1);
+    closeNodeEditorNow(true);
   };
 
-  const handleDeleteNode = async (node: ProxyNode) => {
+  const handleDeleteNode = (node: ProxyNode) => {
     const pinnedProviders = gateways.filter(
       (g) => g.entryKind !== "group" && g.entryKind !== "external" && g.proxy?.mode === "node" && g.proxy.nodeId === node.id,
     );
@@ -798,50 +901,56 @@ export function ProxyTabView({
       return;
     }
 
-    setSaving(true);
-    try {
-      const latest = await fetchLatestRouting();
-      const nextNodes = latest.nodes.filter((n) => n.id !== node.id);
-      const nextRules = latest.rules.map((r) => (r.nodeId === node.id ? { ...r, nodeId: PROXY_NODE_SYSTEM } : r));
-      const nextDefault = latest.defaultNodeId === node.id ? PROXY_NODE_SYSTEM : latest.defaultNodeId;
-      const nextConfig: NetworkRoutingConfig = {
-        ...latest,
-        nodes: nextNodes,
-        rules: nextRules,
-        defaultNodeId: nextDefault,
-      };
-      if (bridge) {
-        const saved = await bridge.invoke<NetworkRoutingConfig>("gateway.network.routing.save", { config: nextConfig });
-        syncAfterNodeSave(saved);
-        if ((nodeTags[node.id] ?? []).length > 0) {
-          await onSaveNodeTags(node.id, []).catch(() => undefined);
-        }
-      } else {
-        syncAfterNodeSave(nextConfig);
-      }
-      if (nodeEditor?.editingId === node.id) closeNodeEditorNow();
-      toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.deletedNode", { name: node.name }) });
-    } catch (err) {
-      toast.push({ tone: "error", text: errorText(err) });
-    } finally {
-      setSaving(false);
-    }
+    const prev = draftRef.current;
+    const nextNodes = prev.nodes.filter((n) => n.id !== node.id);
+    const nextRules = prev.rules.map((r) => (r.nodeId === node.id ? { ...r, nodeId: PROXY_NODE_SYSTEM } : r));
+    const nextDefault = prev.defaultNodeId === node.id ? PROXY_NODE_SYSTEM : prev.defaultNodeId;
+    const nextDraft: NetworkRoutingConfig = {
+      ...prev,
+      nodes: nextNodes,
+      rules: nextRules,
+      defaultNodeId: nextDefault,
+    };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+    setPendingNodeAuth((cur) => {
+      if (!(node.id in cur)) return cur;
+      const next = { ...cur };
+      delete next[node.id];
+      pendingNodeAuthRef.current = next;
+      return next;
+    });
+    setDraftNodeTags((cur) => {
+      if (!(node.id in cur)) return cur;
+      const next = { ...cur };
+      delete next[node.id];
+      draftNodeTagsRef.current = next;
+      return next;
+    });
+    setChangeToken((n) => n + 1);
+    if (nodeEditor?.editingId === node.id) closeNodeEditorNow();
   };
 
   const handleImportCommitted = useCallback((result: ProxyImportCommitResult) => {
-    syncAfterNodeSave(result.config);
+    onRoutingSaved(result.config);
+    setDraft((prev) => {
+      const existing = new Set(prev.nodes.map((n) => n.id));
+      const added = result.config.nodes.filter((n) => !existing.has(n.id));
+      const next = added.length > 0 ? { ...prev, nodes: [...prev.nodes, ...added] } : prev;
+      draftRef.current = next;
+      return next;
+    });
     if (result.config.nodes.some((n) => isEncryptedProxyProtocol(n.protocol))) {
       void refreshKernelStatus();
     }
     toast.push({ tone: "ok", text: gt("gate.proxyTab.ok.imported", { count: result.importedIds.length }) });
-  }, [refreshKernelStatus, syncAfterNodeSave, toast]);
+  }, [onRoutingSaved, refreshKernelStatus, toast]);
 
   const updateDraftRouting = (updater: (prev: NetworkRoutingConfig) => NetworkRoutingConfig) => {
     const next = updater(draftRef.current);
     draftRef.current = next;
     setDraft(next);
-    setDirty(true);
-    setRulesChangeToken((n) => n + 1);
+    setChangeToken((n) => n + 1);
   };
 
   const moveRule = (idx: number, delta: -1 | 1) => {
@@ -935,38 +1044,24 @@ export function ProxyTabView({
   };
 
   const providers = useMemo(() => gateways.filter((g) => g.entryKind !== "group" && g.entryKind !== "external"), [gateways]);
-  const actualPort = proxyStatus.actualPort ?? proxyStatus.port;
-  const configuredPort = proxyStatus.configuredPort ?? (actualPort || 18321);
-  const [portInput, setPortInput] = useState(String(configuredPort));
-  const [portSaving, setPortSaving] = useState(false);
-  const [portFieldError, setPortFieldError] = useState<string | null>(null);
-  useEffect(() => { setPortInput(String(configuredPort)); setPortFieldError(null); }, [configuredPort]);
+  const hasSavedNodes = useMemo(() => draft.nodes.some((n) => savedNodeIds.has(n.id)), [draft.nodes, savedNodeIds]);
 
-  const handleApplyPort = async () => {
-    if (!bridge || portSaving) return;
-    const raw = portInput.trim(), parsed = Number.parseInt(raw, 10);
-    if (!/^\d+$/.test(raw) || parsed < 1024 || parsed > 65535) {
-      const msg = gt("gate.port.invalidErr");
-      setPortFieldError(msg);
-      toast.push({ tone: "error", text: msg });
-      focusFormField("gate-listen-port");
-      return;
-    }
-    setPortSaving(true); setPortFieldError(null);
-    try {
-      const next = await bridge.invoke<GatewayRuntimeStatus>("gateway.port.set", { port: parsed });
-      onProxyStatusChange(next);
-      toast.push({ tone: "ok", text: gt("gate.port.switchedOk", { port: next.actualPort ?? next.port }) });
-    } catch (err) { toast.push({ tone: "error", text: errorText(err) }); }
-    finally { setPortSaving(false); }
-  };
+  const dirtySections = useMemo<PageSaveBarDirtySection[]>(() => {
+    void locale;
+    const out: PageSaveBarDirtySection[] = [];
+    if (portDirty) out.push({ id: "port", label: gt("gate.port.title") });
+    if (nodesDirty) out.push({ id: "nodes", label: gt("gate.proxyTab.card1.title") });
+    if (rulesDirty) out.push({ id: "rules", label: gt("gate.proxyTab.card2.title") });
+    return out;
+  }, [locale, nodesDirty, portDirty, rulesDirty]);
 
   return (
-    <div className="paper-scroll-body gate-page-scroll">
+    <div className="paper-scroll-body gate-page-scroll gate-page-scroll--savebar">
       <div className="gate-page-inner">
         <ConfigSectionCard
           title={gt("gate.port.title")}
           subtitle={gt("gate.port.sub")}
+          dirty={portDirty}
           badge={
             <StatusBadge tone={proxyStatus.portFallback ? "waiting" : proxyStatus.running ? "ok" : "idle"}>
               {proxyStatus.portFallback
@@ -996,17 +1091,16 @@ export function ProxyTabView({
                   max={65535}
                   className="sp-input sp-mono gate-port-input"
                   value={portInput}
-                  disabled={portSaving}
+                  disabled={saving}
                   aria-invalid={portFieldError ? "true" : undefined}
                   onChange={(e) => {
+                    portInputRef.current = e.target.value;
                     setPortInput(e.target.value);
+                    setChangeToken((n) => n + 1);
                     if (portFieldError) setPortFieldError(null);
                   }}
                 />
               </Field>
-              <Button size="small" variant="primary" busy={portSaving} onClick={() => void handleApplyPort()}>
-                {gt("gate.port.applyBtn")}
-              </Button>
             </div>
           </div>
         </ConfigSectionCard>
@@ -1037,7 +1131,7 @@ export function ProxyTabView({
           title={gt("gate.proxyTab.card1.title")}
           subtitle={gt("gate.proxyTab.card1.sub")}
           count={draft.nodes.length + 2}
-          badge={<SaveBoundaryPill state="instant" label={gt("gate.proxyTab.card1.pill")} />}
+          dirty={nodesDirty}
         >
           <ProxyKernelCard
             variant="bar"
@@ -1062,7 +1156,7 @@ export function ProxyTabView({
               size="small"
               variant="quiet"
               data-action="probe-all-nodes"
-              disabled={draft.nodes.length === 0}
+              disabled={!hasSavedNodes}
               onClick={() => void probeAllNodes()}
             >
               {gt("gate.proxyTab.probeAll")}
@@ -1115,9 +1209,10 @@ export function ProxyTabView({
             )}
 
             {visibleNodes.map((node) => {
-              const tags = nodeTags[node.id] ?? [];
+              const tags = draftNodeTags[node.id] ?? [];
               const protoBadge = formatProxyProtocolBadge(node);
               const xraySummary = formatProxyXraySummary(node);
+              const isSavedNode = savedNodeIds.has(node.id);
               return (
                 <div className="gate-node-row" key={node.id}>
                   <div className="gate-node-main">
@@ -1142,13 +1237,19 @@ export function ProxyTabView({
                     )}
                   </div>
                   <div className="gate-node-actions">
-                    <Button size="small" variant="quiet" onClick={() => void probeOneNode(node.id)}>
+                    <Button
+                      size="small"
+                      variant="quiet"
+                      disabled={!isSavedNode}
+                      title={!isSavedNode ? gt("gate.proxyTab.rulesFootDirty") : undefined}
+                      onClick={() => void probeOneNode(node.id)}
+                    >
                       {gt("gate.proxyTab.probeBtn")}
                     </Button>
                     <Button size="small" variant="quiet" onClick={(e) => openEditNode(node, e.currentTarget)}>
                       {gt("gate.common.edit")}
                     </Button>
-                    <Button size="small" variant="danger" onClick={() => void handleDeleteNode(node)}>
+                    <Button size="small" variant="danger" onClick={() => handleDeleteNode(node)}>
                       {gt("gate.common.delete")}
                     </Button>
                   </div>
@@ -1162,24 +1263,7 @@ export function ProxyTabView({
           title={gt("gate.proxyTab.card2.title")}
           subtitle={gt("gate.proxyTab.card2.sub")}
           count={draft.rules.length}
-          badge={<SaveBoundaryPill state={dirty ? "dirty" : "active"} />}
-          dirty={dirty}
-          footHint={dirty ? gt("gate.proxyTab.rulesFootDirty") : gt("gate.proxyTab.rulesFootClean")}
-          footActions={
-            <CardSaveBar
-              dirty={dirty}
-              saving={saving}
-              onSave={handleSaveRoutingRules}
-              onReset={() => {
-                draftRef.current = routing;
-                setDraft(routing);
-                baselineRef.current = routing;
-                setDirty(false);
-                setRulesChangeToken((n) => n + 1);
-              }}
-              changeToken={rulesChangeToken}
-            />
-          }
+          dirty={rulesDirty}
         >
           <div className="sp-form">
             <div className="gate-section-toolbar">
@@ -1384,7 +1468,6 @@ export function ProxyTabView({
           title={gt("gate.proxyTab.card3.title")}
           subtitle={gt("gate.proxyTab.card3.sub")}
           count={providers.length}
-          badge={<SaveBoundaryPill state="locked" label={gt("gate.detail.pill.readonly")} />}
         >
           {providers.length === 0 ? (
             <EmptyState inline text={gt("gate.proxyTab.noProviders")} />
@@ -1420,6 +1503,17 @@ export function ProxyTabView({
         </ConfigSectionCard>
       </div>
 
+      <PageSaveBar
+        mode="edit"
+        dirty={dirty}
+        saving={saving}
+        dirtySections={dirtySections}
+        errorText={portFieldError || undefined}
+        changeToken={changeToken}
+        onSave={() => void handleSaveAll()}
+        onReset={handleResetAll}
+      />
+
       <LightDialog
         open={Boolean(nodeEditor)}
         onClose={requestCloseNodeEditor}
@@ -1443,7 +1537,7 @@ export function ProxyTabView({
                 variant="primary"
                 data-action="save-proxy-node"
                 busy={saving}
-                onClick={() => void handleSaveNode()}
+                onClick={() => void handleConfirmNodeEditor()}
               >
                 {nodeEditor.editingId ? gt("gate.proxyTab.saveNodeEdit") : gt("gate.proxyTab.saveNodeAdd")}
               </Button>
@@ -1591,21 +1685,23 @@ export function ProxyTabView({
                   active={revealActive && Boolean(nodeEditor)}
                   resetTick={secretResetTick}
                   revealKey={nodeEditor.editingId ?? "new-node"}
-                  onReveal={nodeEditor.editingId ? () => revealNodeSecret(nodeEditor.editingId!) : undefined}
+                  onReveal={
+                    nodeEditor.editingId && savedNodeIds.has(nodeEditor.editingId)
+                      ? () => revealNodeSecret(nodeEditor.editingId!)
+                      : undefined
+                  }
                   value={nodeEditor}
                   onChange={(changes) => setNodeEditor((prev) => (prev ? { ...prev, ...changes } : prev))}
                 />
               </>
             )}
 
-            {nodeEditor.editingId && (
-              <UserTagEditor
-                itemKey={`proxy-node:${nodeEditor.editingId}`}
-                userTags={nodeTags[nodeEditor.editingId] ?? []}
-                suggestions={allNodeTags}
-                onSave={(tags) => onSaveNodeTags(nodeEditor.editingId!, tags)}
-              />
-            )}
+            <UserTagEditor
+              itemKey={nodeEditor.editingId ? `proxy-node:${nodeEditor.editingId}` : "proxy-node:new"}
+              userTags={nodeEditor.userTags}
+              suggestions={allNodeTags}
+              onChange={(userTags) => setNodeEditor((prev) => (prev ? { ...prev, userTags } : prev))}
+            />
           </div>
         )}
       </LightDialog>

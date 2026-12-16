@@ -5,7 +5,6 @@ import {
   DataTable,
   EmptyState,
   Field,
-  SaveBoundaryPill,
   Select,
   StatusBadge,
   useUiLocale,
@@ -118,7 +117,6 @@ export function UsageDiagnosticsTabView({
         <ConfigSectionCard
           title={gt("gate.usage.obsCardTitle")}
           subtitle={gt("gate.usage.obsCardSub")}
-          badge={<SaveBoundaryPill state="locked" label={gt("gate.detail.pill.readonly")} />}
         >
           <UsagePanel
             gateways={gateways}
@@ -137,7 +135,6 @@ export function UsageDiagnosticsTabView({
           title={gt("gate.usage.diagCardTitle")}
           subtitle={gt("gate.usage.diagCardSub")}
           count={visibleDiagnostics.length}
-          badge={<SaveBoundaryPill state="locked" label={gt("gate.detail.pill.readonly")} />}
         >
           <DataTable
             columns={diagColumns}

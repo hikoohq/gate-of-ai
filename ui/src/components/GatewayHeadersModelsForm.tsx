@@ -1,8 +1,6 @@
-import type { ReactNode } from "react";
 import {
   Button,
   ConfigSectionCard,
-  SaveBoundaryPill,
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayDraft } from "../gateway-draft.js";
@@ -14,40 +12,25 @@ export interface GatewayHeadersModelsFormProps {
   dirty?: boolean;
   headersDirty?: boolean;
   draft: GatewayDraft;
-  footHint?: ReactNode;
-  footActions?: ReactNode;
-  headersFootHint?: ReactNode;
-  headersFootActions?: ReactNode;
   onDraftChange: DraftUpdater;
 }
 
 export function GatewayHeadersModelsForm({
-  creating,
   dirty = false,
   headersDirty,
   draft,
-  footHint,
-  footActions,
-  headersFootHint,
-  headersFootActions,
   onDraftChange,
 }: GatewayHeadersModelsFormProps) {
   useUiLocale();
 
   const isHeadersDirty = headersDirty ?? dirty;
-  const headersBadge = (
-    <SaveBoundaryPill state={creating ? "pending" : isHeadersDirty ? "dirty" : "active"} />
-  );
 
   return (
     <ConfigSectionCard
       title={gt("gate.proto.sharedHeadersTitle")}
       subtitle={gt("gate.proto.sharedHeadersSub")}
       count={draft.headers.length}
-      badge={headersBadge}
       dirty={isHeadersDirty}
-      footHint={headersFootHint ?? footHint}
-      footActions={headersFootActions ?? footActions}
     >
       <div className="sp-form">
         <div className="gate-kv-list">

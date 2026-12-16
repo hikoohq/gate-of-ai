@@ -6,7 +6,6 @@ import {
   DetailBar,
   PropList,
   QuotaMetricGrid,
-  SaveBoundaryPill,
   StatusBadge,
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -151,7 +150,6 @@ export function DefaultModelGroupDetail({
         title={provider.name || provider.id}
         subtitle={subtitleText}
         onBack={onBack}
-        meta={<SaveBoundaryPill state="locked" label={gt("gate.defaultGroup.readonlyPill")} />}
         actions={
           <>
             <Button
@@ -212,7 +210,6 @@ export function DefaultModelGroupDetail({
           title={gt("gate.defaultGroup.modelsCardTitle")}
           subtitle={gt("gate.defaultGroup.modelsCardSub")}
           count={models.length}
-          badge={<SaveBoundaryPill state="locked" label={gt("gate.detail.pill.readonly")} />}
         >
           {models.length === 0 ? (
             <p className="sp-field-hint" style={{ margin: 0 }}>

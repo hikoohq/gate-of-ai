@@ -5,7 +5,7 @@ import {
   Button,
   ConfigSectionCard,
   PaperSegmented,
-  SaveBoundaryPill,
+  StatusBadge,
   useUiLocale,
   type PaperSegmentedOption,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -146,15 +146,11 @@ export function ProviderPresetWall({
       badge={
         isSubscriptionMode ? (
           selectedSub ? (
-            <SaveBoundaryPill state="active" label={selectedSub.displayName} />
-          ) : (
-            <SaveBoundaryPill state="instant" label={gt("gate.source.subPill")} />
-          )
+            <StatusBadge tone="ok" plain>{selectedSub.displayName}</StatusBadge>
+          ) : undefined
         ) : selected ? (
-          <SaveBoundaryPill state="active" label={selected.name} />
-        ) : (
-          <SaveBoundaryPill state="instant" label={gt("gate.presetWall.pill")} />
-        )
+          <StatusBadge tone="ok" plain>{selected.name}</StatusBadge>
+        ) : undefined
       }
     >
       {showSourceSwitch && onSelectSourceMode && (
