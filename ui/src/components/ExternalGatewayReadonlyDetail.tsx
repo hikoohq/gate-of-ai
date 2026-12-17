@@ -16,9 +16,11 @@ import {
 } from "@hikoo-core/ai-weaver-ui/react";
 import {
   PROTOCOL_SHORT,
+  formatGatewayOptionLabel,
   gatewayEndpointUrl,
   gatewaySecretRef,
   readGatewayUserTags,
+  shortUpstreamHost,
   type GatewayListItem,
 } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
@@ -111,6 +113,10 @@ export function ExternalGatewayReadonlyDetail({
     }
   };
 
+  const hostSummary = shortUpstreamHost(endpoint);
+  const subtitleText = [protoShort, hostSummary].filter(Boolean).join(" · ");
+  const gatewayLabel = formatGatewayOptionLabel(gateway);
+
   const propItems = [
     {
       label: gt("gate.detail.prop.type"),
@@ -119,6 +125,11 @@ export function ExternalGatewayReadonlyDetail({
     {
       label: gt("gate.detail.prop.proto"),
       value: gateway.protocol,
+      mono: true,
+    },
+    {
+      label: gt("gate.detail.prop.id"),
+      value: gateway.id,
       mono: true,
     },
     {
@@ -142,14 +153,14 @@ export function ExternalGatewayReadonlyDetail({
       <DetailBar
         leading={
           <Avatar
-            name={gateway.name || gateway.id}
+            name={gatewayLabel}
             size="m"
             tone="ink"
             status="info"
           />
         }
-        title={gateway.name || gateway.id}
-        subtitle={`${gateway.id} · ${protoShort}`}
+        title={gatewayLabel}
+        subtitle={subtitleText}
         onBack={onBack}
         meta={<StatusBadge tone="info">{gt("gate.external.readonlyBadge")}</StatusBadge>}
         actions={

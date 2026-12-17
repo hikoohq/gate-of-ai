@@ -15,6 +15,8 @@ import {
 import {
   PROTOCOL_SHORT,
   collectProviderCachedModels,
+  formatGatewayOptionLabel,
+  gatewayNameIsDuplicate,
   collectProviderCatalogModels,
   findCatalogModelByIdOrRequest,
   formatGatewayProtocolsShort,
@@ -223,8 +225,8 @@ export function BatchImportModelsDialog({
         const subTag = p.authMode === "subscription" ? gt("gate.group.route.subTag") : "";
         return {
           value: p.id,
-          label: p.name || p.id,
-          description: [p.id, subTag, protoText].filter(Boolean).join(" · "),
+          label: gatewayNameIsDuplicate(providers, p) ? formatGatewayOptionLabel(p, true) : formatGatewayOptionLabel(p),
+          description: [subTag, protoText].filter(Boolean).join(" · "),
         };
       }),
     [providers],
@@ -400,12 +402,18 @@ export function BatchImportModelsDialog({
                     onChange={() => toggleId(c.id)}
                   />
                   <span className="gate-batch-import-main">
-                    <span className="gate-batch-import-id sp-mono" title={c.id}>
-                      {c.id}
-                    </span>
-                    {c.displayName && (
-                      <span className="gate-batch-import-alias" title={c.displayName}>
-                        {c.displayName}
+                    {c.displayName ? (
+                      <>
+                        <span className="gate-batch-import-id" title={c.displayName}>
+                          {c.displayName}
+                        </span>
+                        <span className="gate-batch-import-alias sp-mono" title={c.id}>
+                          {c.id}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="gate-batch-import-id sp-mono" title={c.id}>
+                        {c.id}
                       </span>
                     )}
                   </span>

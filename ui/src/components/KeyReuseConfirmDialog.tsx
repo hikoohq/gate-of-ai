@@ -3,6 +3,9 @@ import { ConfirmDialog, Notice, useUiLocale } from "@hikoo-core/ai-weaver-ui/rea
 import {
   GATEWAY_PROTOCOL_ORDER,
   PROTOCOL_SHORT,
+  formatOptionLabel,
+  resolveReadableName,
+  shortGatewayId,
   type GatewayDestinationChangedField,
   type GatewayKeyDestinationChangedDetails,
   type ProviderAdapterInfo,
@@ -33,7 +36,12 @@ function formatAdapterDisplay(
   const id = adapterId?.trim();
   if (!id) return gt("gate.adapter.autoLabel");
   const found = adapters.find((a) => a.id === id);
-  return found ? `${found.name} (${found.id})` : id;
+  if (!found) return id;
+  // Keep the readable adapter name; only append the ID when two adapters share the same name.
+  const duplicate = adapters.some((a) => a.id !== found.id && resolveReadableName(a.name, a.id) === resolveReadableName(found.name, ""));
+  return duplicate
+    ? formatOptionLabel(found.name, found.id, shortGatewayId(found.id))
+    : resolveReadableName(found.name, found.id);
 }
 
 export function KeyReuseConfirmDialog({

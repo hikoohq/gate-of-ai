@@ -146,6 +146,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const clearTestResult = useCallback(() => setTestResult(null), []);
 
   const [refreshing, setRefreshing] = useState(false);
+  const [loadedOnce, setLoadedOnce] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testingProtocol, setTestingProtocol] = useState<GatewayProtocol | null>(null);
@@ -510,6 +511,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       ]);
       markObservedIds(listRes.gateways.map((g) => g.id));
       setListState(listRes);
+      setLoadedOnce(true);
       setMergeCandidates(Array.isArray(mergePreviewRes?.candidates) ? mergePreviewRes.candidates : []);
       const missing = expectedGatewayIds?.find(id => !listRes.gateways.some(gateway => gateway.id === id));
       if (missing) throw new Error(gt("gate.market.localMissing", { id: missing }));
@@ -1476,7 +1478,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     desktopMode, setDesktopMode, mobileView, setMobileView,
     usageRefreshSeq, setUsageRefreshSeq, secretResetTick, bumpSecretResetTick,
     lastSync, statusMessage, statusIsError, setStatus, setActionNotice, testResult, clearTestResult,
-    refreshing, saving, testing, testingProtocol, mergeCandidates, quotaRefreshing, quotaRefreshingIds, subscriptionStatus, subscriptionLoading, subscriptionBusy,
+    refreshing, loadedOnce, saving, testing, testingProtocol, mergeCandidates, quotaRefreshing, quotaRefreshingIds, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     deleteTarget, setDeleteTarget, deleting,
     pendingDiscard, setPendingDiscard, requestDiscard, confirmDiscard,
     pendingKeyReuseConfirm, handleConfirmKeyReuse, handleCancelKeyReuse,

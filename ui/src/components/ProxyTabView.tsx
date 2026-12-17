@@ -70,6 +70,8 @@ export interface ProxyTabViewProps {
   onRetryRouting?: () => void;
   egressPresets: readonly EgressPreset[];
   gateways: GatewayListItem[];
+  /** True while the initial provider list is still loading (refreshing before first list response). */
+  gatewaysLoading?: boolean;
   nodeTags: Record<string, string[]>;
   onProxyStatusChange: (next: GatewayRuntimeStatus) => void;
   onRoutingSaved: (next: NetworkRoutingConfig, nextNodeTags?: Record<string, string[]>) => void;
@@ -192,6 +194,7 @@ export function ProxyTabView({
   onRetryRouting,
   egressPresets,
   gateways,
+  gatewaysLoading = false,
   nodeTags,
   onProxyStatusChange,
   onRoutingSaved,
@@ -1508,7 +1511,11 @@ export function ProxyTabView({
           count={providers.length}
         >
           {providers.length === 0 ? (
-            <EmptyState inline text={gt("gate.proxyTab.noProviders")} />
+            gatewaysLoading ? (
+              <EmptyState inline loading loadingText={gt("gate.proxyTab.loadingProviders")} />
+            ) : (
+              <EmptyState inline text={gt("gate.proxyTab.noProviders")} />
+            )
           ) : (
             <div className="sp-list">
               {providers.map((gw) => {

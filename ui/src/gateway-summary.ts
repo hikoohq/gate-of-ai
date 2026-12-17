@@ -66,6 +66,78 @@ export function isExternalGatewayItem(gw?: Pick<GatewayListItem, "entryKind"> | 
   return gw?.entryKind === "external";
 }
 
+/** First trimmed non-empty string, else empty string. */
+function nonEmptyName(name: string | null | undefined): string {
+  return typeof name === "string" ? name.trim() : "";
+}
+
+/**
+ * Formats an option label without appending raw IDs unless the caller supplies an explicit
+ * disambiguator (e.g. a short ID suffix for duplicate display names).
+ */
+export function formatOptionLabel(
+  name: string | null | undefined,
+  fallback: string,
+  disambiguator?: string | null,
+): string {
+  const base = nonEmptyName(name) || fallback;
+  const extra = typeof disambiguator === "string" ? disambiguator.trim() : "";
+  return extra && extra !== base ? `${base} (${extra})` : base;
+}
+
+/** Single-value readable name with an explicit fallback (never a raw machine ID). */
+export function resolveReadableName(name: string | null | undefined, fallback: string): string {
+  return nonEmptyName(name) || fallback;
+}
+
+/** Shortens a machine gateway ID for secondary/fallback display (first 8 chars). */
+export function shortGatewayId(id: string | null | undefined): string {
+  const raw = typeof id === "string" ? id.trim() : "";
+  if (!raw) return "";
+  return raw.length <= 10 ? raw : raw.slice(0, 8);
+}
+
+/** Returns the host portion (host[:port]) of an upstream URL for readable summaries. */
+export function shortUpstreamHost(url?: string): string {
+  const raw = url?.trim();
+  if (!raw) return "";
+  try {
+    return new URL(raw).host;
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Formats a gateway label for cards/dropdowns: uses its display name, appends a short ID
+ * suffix only when asked (`disambiguate`, e.g. duplicate names), and never falls back to a bare raw ID.
+ */
+export function formatGatewayOptionLabel(
+  gw: { id: string; name?: string | null },
+  disambiguate = false,
+): string {
+  const unnamed = gt("gate.common.unnamedGateway");
+  const hasName = Boolean(resolveReadableName(gw.name, ""));
+  const short = shortGatewayId(gw.id);
+  if (!hasName) return short ? `${unnamed} · ${short}` : unnamed;
+  return formatOptionLabel(gw.name, unnamed, disambiguate ? short : null);
+}
+
+/** Human-readable gateway/provider/group label, falling back to "未命名网关 · <short id>". */
+export function gatewayDisplayName(gw: { id: string; name?: string | null }): string {
+  return formatGatewayOptionLabel(gw, false);
+}
+
+/** True when another gateway in the list shares the same non-empty display name. */
+export function gatewayNameIsDuplicate(
+  gateways: readonly { id: string; name?: string | null }[],
+  gw: { id: string; name?: string | null },
+): boolean {
+  const name = resolveReadableName(gw.name, "");
+  if (!name) return false;
+  return gateways.some((other) => other.id !== gw.id && resolveReadableName(other.name, "") === name);
+}
+
 export function gatewayEndpointUrl(
   gw?: Pick<GatewayListItem, "endpoint" | "upstreamUrl" | "document"> | null,
 ): string {

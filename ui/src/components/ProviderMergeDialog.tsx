@@ -16,6 +16,9 @@ import {
 import {
   PROTOCOL_SHORT,
   errorText,
+  formatGatewayOptionLabel,
+  gatewayNameIsDuplicate,
+  shortGatewayId,
   type GatewayListItem,
   type GatewayMergeCandidateGroup,
   type GatewayMergeCommitResult,
@@ -118,7 +121,15 @@ export function ProviderMergeDialog({
         const proto = gw?.protocol ? (PROTOCOL_SHORT[gw.protocol] ?? gw.protocol) : "";
         return {
           value: id,
-          label: gw ? `${gw.name} (${id})` : id,
+          // Never show "name (raw id)": duplicate names disambiguate with a short ID suffix; unknown falls back to the short ID.
+          label: gw
+            ? gatewayNameIsDuplicate(
+                memberIds.map((mid) => byId.get(mid)).filter((g): g is GatewayListItem => Boolean(g)),
+                gw,
+              )
+              ? formatGatewayOptionLabel(gw, true)
+              : formatGatewayOptionLabel(gw)
+            : shortGatewayId(id) || id,
           ...(proto ? { description: proto } : {}),
         };
       }),

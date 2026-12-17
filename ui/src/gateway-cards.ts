@@ -17,6 +17,7 @@ import {
   collectGroupNativeProtocols,
   collectProviderCatalogModels,
   formatGatewayProtocolsShort,
+  gatewayDisplayName,
   gatewayEndpointUrl,
   gatewayNeedsAttention,
   gatewaySecretRef,
@@ -373,10 +374,10 @@ export function buildDefaultModelGroupCardProps(
   const quotaView = resolveProviderQuotaView(gw, adapters, { locale });
 
   return {
-    title: gw.name,
+    title: gatewayDisplayName(gw),
     meta: `${gt("gate.defaultGroup.cardMeta")} · ${protoCombined}`,
     leading: createElement(Avatar, {
-      name: gw.name || gw.id,
+      name: gatewayDisplayName(gw),
       size: "m",
       tone: "gold",
       status: tone,
@@ -395,7 +396,7 @@ export function buildDefaultModelGroupCardProps(
         mode: "single",
         snapshot: quotaView.snapshot,
         emptyLabel: quotaView.emptyLabel,
-        hoverSummaryTitle: gw.name || gw.id,
+        hoverSummaryTitle: gatewayDisplayName(gw),
         showHoverCard: true,
         onClick: onSelectQuota,
       }),
@@ -440,7 +441,7 @@ export function buildGatewayCardProps(
       nativeProtos.length > 0 ? formatGatewayProtocolsShort(nativeProtos) : gt("gate.group.anyProtoShort");
     const poolItems = buildGroupPoolInlineItems(gw, allGateways, adapters, { locale });
     return {
-      title: gw.name,
+      title: gatewayDisplayName(gw),
       meta: vms.length > 0
         ? gt("gate.card.meta.groupVm", {
             proto: groupProtoLabel,
@@ -456,7 +457,7 @@ export function buildGatewayCardProps(
             enabled: s.enabledCount,
           }),
       leading: createElement(Avatar, {
-        name: gw.name || gw.id,
+        name: gatewayDisplayName(gw),
         size: "m",
         tone: "seal",
         status: tone,
@@ -477,7 +478,7 @@ export function buildGatewayCardProps(
           mode: "pool",
           items: poolItems,
           emptyLabel: gt("gate.card.group.noRoutes"),
-          hoverSummaryTitle: gw.name || gw.id,
+          hoverSummaryTitle: gatewayDisplayName(gw),
           showHoverCard: true,
           onClick: onSelectQuota,
         }),
@@ -500,16 +501,16 @@ export function buildGatewayCardProps(
 
   if (gw.entryKind === "external") {
     const endpoint = gatewayEndpointUrl(gw);
-    const host = shortUpstreamHost(endpoint) || gw.id;
+    const host = shortUpstreamHost(endpoint);
     const secretRef = gatewaySecretRef(gw);
     const models = Array.isArray(gw.models) ? gw.models : [];
     const keyStatusTag = secretRef ? gt("gate.external.cardKeyShell") : gt("gate.external.noKey");
     const extQuotaView = resolveProviderQuotaView(gw, adapters, { locale });
     return {
-      title: gw.name,
-      meta: `${protoShort} · ${host}`,
+      title: gatewayDisplayName(gw),
+      meta: [protoShort, host].filter(Boolean).join(" · "),
       leading: createElement(Avatar, {
-        name: gw.name || gw.id,
+        name: gatewayDisplayName(gw),
         size: "m",
         tone: "ink",
         status: "info",
@@ -517,7 +518,7 @@ export function buildGatewayCardProps(
       // D1-7: Keep only one compact kind pill in the single-line card head so gateway names stay readable
       // across EN/ZH × 1120px/390px; key-management status moves to body tags (removing duplicate kind tag).
       badge: gt("gate.filter.kindExternal"),
-      summary: gw.description || endpoint || gw.id,
+      summary: gw.description || endpoint || gatewayDisplayName(gw),
       composition: createElement(
         "div",
         { className: "gate-card-quota" },
@@ -525,7 +526,7 @@ export function buildGatewayCardProps(
           mode: "single",
           snapshot: extQuotaView.snapshot,
           emptyLabel: extQuotaView.emptyLabel,
-          hoverSummaryTitle: gw.name || gw.id,
+          hoverSummaryTitle: gatewayDisplayName(gw),
           showHoverCard: true,
           onClick: onSelectQuota,
         }),
@@ -549,23 +550,23 @@ export function buildGatewayCardProps(
   const enabledProtos = getProviderEnabledProtocols(gw);
   const protoLabels = enabledProtos.map((p) => PROTOCOL_SHORT[p] ?? p);
   const protoCombined = enabledProtos.length > 1 ? formatGatewayProtocolsShort(enabledProtos) : protoShort;
-  const host = shortUpstreamHost(gw.upstreamUrl) || gw.id;
+  const host = shortUpstreamHost(gw.upstreamUrl);
   const authText = authLabel(gw.authMode);
   const egressText = providerEgressLabel(gw, routing);
   const quotaView = resolveProviderQuotaView(gw, adapters, { locale });
 
   return {
-    title: gw.name,
-    meta: `${protoCombined} · ${host}`,
+    title: gatewayDisplayName(gw),
+    meta: [protoCombined, host].filter(Boolean).join(" · "),
     leading: createElement(Avatar, {
-      name: gw.name || gw.id,
+      name: gatewayDisplayName(gw),
       size: "m",
       tone: "gold",
       status: tone,
     }),
     status: { tone, label: providerStatusLabel(gw) },
     badge: originBadgeLabel({ fromMarket: gw.fromMarket }),
-    summary: gw.description || `${gw.upstreamUrl || gw.id} · ${egressText}`,
+    summary: gw.description || [gw.upstreamUrl || gatewayDisplayName(gw), egressText].filter(Boolean).join(" · "),
     composition: createElement(
       "div",
       { className: "gate-card-quota" },
@@ -573,7 +574,7 @@ export function buildGatewayCardProps(
         mode: "single",
         snapshot: quotaView.snapshot,
         emptyLabel: quotaView.emptyLabel,
-        hoverSummaryTitle: gw.name || gw.id,
+        hoverSummaryTitle: gatewayDisplayName(gw),
         showHoverCard: true,
         onClick: onSelectQuota,
       }),

@@ -25,6 +25,7 @@ import {
   filterAndSortGateways,
   getCatalogSorts,
 } from "../gateway-cards.js";
+import { gatewayDisplayName } from "../gateway-draft.js";
 import { PROTOCOL_SHORT, type GatewayListItem } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 import { isReducedMotionActive, type GatewayController } from "../useGatewayController.js";
@@ -268,11 +269,12 @@ export function GatewayCatalogTab({
             : saved.protocol
               ? (PROTOCOL_SHORT[saved.protocol] ?? saved.protocol)
               : "";
+        const savedLabel = gatewayDisplayName(saved);
         if (!isReducedMotionActive() && sourceRect && sourceRect.width > 0) {
           pendingFlipRef.current = {
             id: saved.id,
-            name: saved.name || saved.id,
-            meta: protoShort ? `${protoShort} · ${saved.id}` : saved.id,
+            name: savedLabel,
+            meta: protoShort ? `${protoShort} · ${savedLabel}` : savedLabel,
             from: {
               left: sourceRect.left,
               top: sourceRect.top,
@@ -294,7 +296,7 @@ export function GatewayCatalogTab({
         toast.push({
           tone: "ok",
           title: saved.entryKind === "group" ? gt("gate.catalog.createdGroupTitle") : gt("gate.catalog.createdProviderTitle"),
-          text: gt("gate.catalog.createdText", { name: saved.name || saved.id }),
+          text: gt("gate.catalog.createdText", { name: savedLabel }),
           sound: false,
         });
       },
@@ -359,6 +361,9 @@ export function GatewayCatalogTab({
   const isDefaultGroupSelected = Boolean(
     !isCreatingHere && entryKind === "group" && effectiveSelected && effectiveSelected.entryKind !== "group",
   );
+  // C1/C2: first `gateways.list` response not yet received — show skeletons instead of empty-state flashes.
+  const initialLoading = ctrl.refreshing && !ctrl.loadedOnce;
+  const initialLoadingText = gt("gate.catalog.loading", { title: meta.title });
 
   return (
     <div className="paper-scroll-body gate-panel-body gate-panel-body--workbench">
@@ -376,6 +381,10 @@ export function GatewayCatalogTab({
           mode={ctrl.desktopMode}
           onModeChange={ctrl.setDesktopMode}
           mobileView={showDetail ? ctrl.mobileView : "list"}
+          listLoading={initialLoading}
+          detailLoading={initialLoading}
+          listLoadingLabel={initialLoadingText}
+          detailLoadingLabel={initialLoadingText}
           detailSwapKey={
             isCreatingHere
               ? `new-${ctrl.draft.entryKind}`
@@ -675,6 +684,7 @@ export function GatewayCatalogTab({
                   onDismissTestResult={ctrl.clearTestResult}
                   testing={ctrl.testing}
                   quotaRefreshing={ctrl.quotaRefreshing}
+                  diagnosticsLoading={initialLoading}
                   inspectorRef={inspectorRef}
                   onBack={tier === "mobile" ? () => ctrl.setMobileView("list") : undefined}
                   onTest={() => void ctrl.handleTest()}
@@ -730,6 +740,7 @@ export function GatewayCatalogTab({
                 testingProtocol={ctrl.testingProtocol}
                 quotaRefreshing={ctrl.quotaRefreshing}
                 quotaRefreshingIds={ctrl.quotaRefreshingIds}
+                diagnosticsLoading={initialLoading}
                 onRefreshQuota={() => ctrl.handleRefreshQuota()}
                 onRefreshProviderQuota={(providerId) => ctrl.handleRefreshProviderQuota(providerId)}
                 onRefreshPoolProviders={(providerIds) => ctrl.handleRefreshPoolProviders(providerIds)}

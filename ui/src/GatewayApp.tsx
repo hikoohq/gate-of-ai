@@ -347,6 +347,7 @@ function GatewayAppInner() {
           onRetryRouting={() => void ctrl.refreshNetworkRouting()}
           egressPresets={ctrl.egressPresets}
           gateways={ctrl.listState.gateways}
+          gatewaysLoading={ctrl.refreshing && !ctrl.loadedOnce}
           nodeTags={ctrl.listState.nodeTags ?? {}}
           onProxyStatusChange={ctrl.handleProxyStatusUpdated}
           onRoutingSaved={ctrl.handleNetworkRoutingSaved}
@@ -370,6 +371,7 @@ function GatewayAppInner() {
           jumpSeq={usageJump.seq}
           usageRefreshSeq={ctrl.usageRefreshSeq}
           refreshing={ctrl.refreshing}
+          initialLoading={ctrl.refreshing && !ctrl.loadedOnce}
           onRefresh={() => void ctrl.refresh(false)}
           onStatus={ctrl.setStatus}
         />

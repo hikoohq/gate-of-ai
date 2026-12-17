@@ -26,6 +26,8 @@ export interface UsageDiagnosticsTabViewProps {
   jumpSeq?: number;
   usageRefreshSeq: number;
   refreshing: boolean;
+  /** True until the initial gateway list response arrives; renders skeleton rows instead of empty states. */
+  initialLoading?: boolean;
   onRefresh: () => void;
   onStatus: (text: string, isError?: boolean) => void;
 }
@@ -40,6 +42,7 @@ export function UsageDiagnosticsTabView({
   jumpSeq = 0,
   usageRefreshSeq,
   refreshing,
+  initialLoading = false,
   onRefresh,
   onStatus,
 }: UsageDiagnosticsTabViewProps) {
@@ -52,7 +55,7 @@ export function UsageDiagnosticsTabView({
     setScopedId(initialGatewayId ?? "__all__");
   }, [initialGatewayId, jumpSeq]);
 
-  const diagColumns = useMemo(() => getDiagColumns(), [locale]);
+  const diagColumns = useMemo(() => getDiagColumns(gateways), [gateways, locale]);
 
   const options = useMemo(
     () => [
@@ -140,6 +143,7 @@ export function UsageDiagnosticsTabView({
             columns={diagColumns}
             rows={visibleDiagnostics}
             rowKey={(entry, idx) => `${entry.ts}-${entry.gatewayId}-${idx}`}
+            loading={initialLoading || refreshing}
             empty={
               <EmptyState
                 inline

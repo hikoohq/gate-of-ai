@@ -18,6 +18,7 @@ import {
   collectProviderCatalogModels,
   formatGatewayProtocolsShort,
   gatewayTone,
+  gatewayDisplayName,
   getProviderEnabledProtocols,
   resolveGroupModelNativeProtocols,
   type GatewayListItem,
@@ -40,6 +41,8 @@ export interface DefaultModelGroupDetailProps {
   onDismissTestResult: () => void;
   testing: boolean;
   quotaRefreshing: boolean;
+  /** True while the initial gateway list is still loading; renders skeleton rows in diagnostics. */
+  diagnosticsLoading?: boolean;
   inspectorRef?: RefObject<HTMLDivElement | null>;
   onBack?: () => void;
   onTest: () => void;
@@ -72,6 +75,7 @@ export function DefaultModelGroupDetail({
   onDismissTestResult,
   testing,
   quotaRefreshing,
+  diagnosticsLoading = false,
   inspectorRef,
   onBack,
   onTest,
@@ -100,7 +104,7 @@ export function DefaultModelGroupDetail({
   );
   const avatarStatus = gatewayTone(provider, allGateways);
   const protoSummary = nativeProtocols.length > 0 ? formatGatewayProtocolsShort(nativeProtocols) : gt("gate.group.anyProtoShort");
-  const subtitleText = `${provider.id} · ${gt("gate.defaultGroup.subtitleTag")} · ${protoSummary}`;
+  const subtitleText = `${gt("gate.defaultGroup.subtitleTag")} · ${protoSummary}`;
 
   const propItems = [
     {
@@ -125,6 +129,11 @@ export function DefaultModelGroupDetail({
       ),
     },
     {
+      label: gt("gate.detail.prop.id"),
+      value: provider.id,
+      mono: true,
+    },
+    {
       label: gt("gate.detail.prop.credIso"),
       value:
         provider.authMode === "none" ? (
@@ -146,8 +155,8 @@ export function DefaultModelGroupDetail({
   return (
     <div ref={inspectorRef} className="sp-inspector" id="default-model-group-detail" data-default-model-group="">
       <DetailBar
-        leading={<Avatar name={provider.name || provider.id} size="m" tone="gold" status={avatarStatus} />}
-        title={provider.name || provider.id}
+        leading={<Avatar name={gatewayDisplayName(provider)} size="m" tone="gold" status={avatarStatus} />}
+        title={gatewayDisplayName(provider)}
         subtitle={subtitleText}
         onBack={onBack}
         actions={
@@ -255,6 +264,8 @@ export function DefaultModelGroupDetail({
         <DiagnosticsUsageSection
           selectedId={provider.id}
           diagnostics={diagnostics}
+          gateways={allGateways}
+          loading={diagnosticsLoading}
           onOpenUsageTab={onOpenUsageTab}
         />
       </div>

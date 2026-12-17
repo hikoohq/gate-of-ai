@@ -39,6 +39,7 @@ import {
   findExternalRouteGateways,
   formatGatewayProtocolsShort,
   gatewayTone,
+  shortUpstreamHost,
   getDraftEnabledProtocols,
   marketSourceLabel,
   readGatewayMarketCategories,
@@ -102,6 +103,8 @@ export interface GatewayDetailProps {
   testingProtocol: GatewayProtocol | null;
   quotaRefreshing: boolean;
   quotaRefreshingIds: ReadonlySet<string>;
+  /** True while the initial gateway list is still loading; renders skeleton rows in diagnostics. */
+  diagnosticsLoading?: boolean;
   onRefreshQuota: () => void | Promise<unknown>;
   onRefreshProviderQuota: (providerId: string) => void | Promise<unknown>;
   onRefreshPoolProviders: (providerIds: readonly string[]) => void | Promise<unknown>;
@@ -143,7 +146,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
     sectionDirty, draftChangeToken, routing,
     adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
-    diagnostics, proxyStatus, testResult, onDismissTestResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, apiKeyEditSeq, proxyCredEditSeq, presetResetTick = 0, inspectorRef,
+    diagnostics, proxyStatus, testResult, onDismissTestResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, diagnosticsLoading = false, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, apiKeyEditSeq, proxyCredEditSeq, presetResetTick = 0, inspectorRef,
     onOpenGlobalProxy, onOpenUsageTab, onBack, onCancelCreate, onReset, onTest, onSave, onOpenPublish,
     onDelete, onDraftChange, onAdapterChange, onSelectPreset, onSelectSubscriptionPreset, onSwitchSourceMode, onOpenAdapterLibrary, collectRemoteDraft, onModelsFetched, onPickDefault,
     onPickMapping, onAutoAssignModels, onViewDefaultGroup, onDeriveCustomGroup, onStatus, onHealthResetDone, onCooldownExpired, onHealthError,
@@ -246,9 +249,14 @@ export function GatewayDetail(props: GatewayDetailProps) {
     : enabledProtos.length > 1
       ? formatGatewayProtocolsShort(enabledProtos)
       : (PROTOCOL_SHORT[draft.protocol] ?? draft.protocol);
+  // Subtitle summarises protocol + upstream host instead of leading with the raw machine ID.
+  const subtitleHost = shortUpstreamHost(creating ? draft.upstreamUrl : (selected?.upstreamUrl ?? draft.upstreamUrl));
   const subtitleText = creating
-    ? `${draft.id.trim() || (isGroup ? gt("gate.detail.pendingGroupId") : gt("gate.detail.pendingProviderId"))} · ${protoShort}`
-    : `${selected?.id ?? draft.id} · ${protoShort}`;
+    ? [protoShort, subtitleHost, draft.id.trim() || (isGroup ? gt("gate.detail.pendingGroupId") : gt("gate.detail.pendingProviderId"))]
+        .filter(Boolean)
+        .join(" · ")
+    : (subtitleHost ? `${protoShort} · ${subtitleHost}` : protoShort);
+  const detailId = creating ? draft.id : (selected?.id ?? draft.id);
   const avatarStatus: StatusTone | "" = creating || !selected ? "" : gatewayTone(selected, allGateways);
   const groupSummary = isGroup && selected ? summarizeGroupRoutes(selected, allGateways) : undefined;
 
@@ -410,6 +418,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
           ),
         },
         groupQuotaItem,
+        { label: gt("gate.detail.prop.id"), value: detailId, mono: true },
         { label: gt("gate.detail.prop.entry"), value: gt("gate.detail.prop.entryVal") },
       ]
     : [
@@ -448,6 +457,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
             <StatusBadge tone="waiting">{gt("gate.detail.prop.keyPending")}</StatusBadge>
           ),
         },
+        { label: gt("gate.detail.prop.id"), value: detailId, mono: true },
         { label: gt("gate.detail.prop.entry"), value: gt("gate.detail.prop.entryVal") },
       ];
 
@@ -532,6 +542,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
       className={justCreated ? "spc-unlock-enter" : undefined}
       selectedId={selected.id}
       diagnostics={diagnostics}
+      gateways={allGateways}
+      loading={diagnosticsLoading}
       onOpenUsageTab={onOpenUsageTab}
     />
   ) : null;

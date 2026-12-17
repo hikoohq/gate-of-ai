@@ -6,6 +6,7 @@ import {
   EmptyState,
   Field,
   fmtRate,
+  formatOptionLabel,
   LightDialog,
   Notice,
   Select,
@@ -24,7 +25,10 @@ import type {
 import {
   collectProviderCatalogModels,
   errorText,
+  gatewayDisplayName,
+  gatewayNameIsDuplicate,
   readGatewayVirtualModels,
+  shortGatewayId,
   type GatewayListItem,
 } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
@@ -203,7 +207,10 @@ export function UsagePricingDrawer({
       { value: "", label: gt("gate.pricing.allApiProviders") },
       ...providers.map((p) => ({
         value: p.id,
-        label: `${p.name} (${p.id})`,
+        // Readable name only; duplicate names get a short ID suffix, no unconditional "(id)".
+        label: gatewayNameIsDuplicate(providers, p)
+          ? formatOptionLabel(p.name, gatewayDisplayName(p), shortGatewayId(p.id))
+          : gatewayDisplayName(p),
       })),
       ...missing.map((id) => {
         const sub = subById.get(id);

@@ -18,7 +18,7 @@ import type {
   GatewayRouteTestResult,
   GatewayTestResult,
 } from "../../../src/contract.js";
-import { PROTOCOL_SHORT } from "../gateway-draft.js";
+import { PROTOCOL_SHORT, gatewayDisplayName, shortGatewayId, type GatewayListItem } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 
 export type GatewayTestResultView = GatewayTestResult & {
@@ -135,14 +135,21 @@ function diagProxyModeLabel(mode?: string): string | undefined {
   return undefined;
 }
 
-export function getDiagColumns(): readonly DataTableColumn<GatewayDiagnosticEntry>[] {
+export function getDiagColumns(
+  gateways: readonly Pick<GatewayListItem, "id" | "name">[] = [],
+): readonly DataTableColumn<GatewayDiagnosticEntry>[] {
+  const labelById = new Map(gateways.map((gw) => [gw.id, gatewayDisplayName(gw)]));
+  const gatewayLabel = (id: string): string => labelById.get(id) ?? (shortGatewayId(id) || id);
   return [
     { key: "ts", header: gt("gate.diag.col.time"), cellClassName: "mono", render: (e) => new Date(e.ts).toLocaleTimeString() },
     {
       key: "gw",
       header: gt("gate.diag.col.gw"),
       cellClassName: "mono",
-      render: (e) => (e.targetGatewayId && e.targetGatewayId !== e.gatewayId ? `${e.gatewayId} → ${e.targetGatewayId}` : e.gatewayId),
+      render: (e) =>
+        e.targetGatewayId && e.targetGatewayId !== e.gatewayId
+          ? `${gatewayLabel(e.gatewayId)} → ${gatewayLabel(e.targetGatewayId)}`
+          : gatewayLabel(e.gatewayId),
     },
     {
       key: "model",
@@ -432,6 +439,10 @@ export interface DiagnosticsUsageSectionProps {
   className?: string;
   selectedId?: string;
   diagnostics: GatewayDiagnosticEntry[];
+  /** Known gateways used to map raw gateway IDs to readable display names. */
+  gateways?: readonly Pick<GatewayListItem, "id" | "name">[];
+  /** True while the hosting view has not received its initial data yet; renders skeleton rows. */
+  loading?: boolean;
   onOpenUsageTab?: (gatewayId?: string) => void;
 }
 
@@ -439,10 +450,12 @@ export function DiagnosticsUsageSection({
   className,
   selectedId,
   diagnostics,
+  gateways = [],
+  loading = false,
   onOpenUsageTab,
 }: DiagnosticsUsageSectionProps) {
   const locale = useUiLocale();
-  const columns = useMemo(() => getDiagColumns(), [locale]);
+  const columns = useMemo(() => getDiagColumns(gateways), [gateways, locale]);
 
   const visibleDiagnostics = (
     selectedId
@@ -470,6 +483,8 @@ export function DiagnosticsUsageSection({
         columns={columns}
         rows={visibleDiagnostics}
         rowKey={(entry, idx) => `${entry.ts}-${entry.gatewayId}-${idx}`}
+        loading={loading}
+        loadingRows={3}
         empty={<EmptyState inline text={gt("gate.diag.empty")} />}
       />
     </ConfigSectionCard>
