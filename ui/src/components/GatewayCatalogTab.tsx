@@ -365,8 +365,14 @@ export function GatewayCatalogTab({
       <div className="sp-instrument gate-instrument">
         <ListDetailLayout
           workbench
+          className={
+            entryKind === "provider"
+              ? "gate-catalog-layout gate-catalog-layout--provider"
+              : "gate-catalog-layout"
+          }
           persistKey={`hikoo.split.gate.${entryKind}`}
           splitShare={tier === "tablet" ? 41 : 34}
+          compactBreakpoint={entryKind === "provider" ? 560 : 380}
           mode={ctrl.desktopMode}
           onModeChange={ctrl.setDesktopMode}
           mobileView={showDetail ? ctrl.mobileView : "list"}
@@ -387,19 +393,24 @@ export function GatewayCatalogTab({
             <>
               <Button
                 size="small"
-                variant="quiet"
-                iconOnly
-                data-action="refresh"
-                aria-label={gt("gate.catalog.refreshTip")}
-                title={gt("gate.catalog.refreshTip")}
-                busy={ctrl.refreshing}
+                variant="primary"
+                data-action={meta.createAction}
                 onClick={() => {
-                  ctrl.bumpSecretResetTick();
-                  void ctrl.refresh(true);
+                  setJustCreatedId(null);
+                  onStartNew(entryKind);
                 }}
               >
-                <svg className="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
+                {meta.createLabel}
               </Button>
+              {entryKind === "provider" && onOpenMarket && (
+                <Button
+                  size="small"
+                  data-action="open-provider-market"
+                  onClick={onOpenMarket}
+                >
+                  <span>{gt("gate.market.installFromMarket")}</span>
+                </Button>
+              )}
               {entryKind === "provider" && onOpenAdapterLibrary && (
                 <Button
                   size="small"
@@ -420,25 +431,20 @@ export function GatewayCatalogTab({
                   )}
                 </Button>
               )}
-              {entryKind === "provider" && onOpenMarket && (
-                <Button
-                  size="small"
-                  data-action="open-provider-market"
-                  onClick={onOpenMarket}
-                >
-                  <span>{gt("gate.market.installFromMarket")}</span>
-                </Button>
-              )}
               <Button
                 size="small"
-                variant="primary"
-                data-action={meta.createAction}
+                variant="quiet"
+                iconOnly
+                data-action="refresh"
+                aria-label={gt("gate.catalog.refreshTip")}
+                title={gt("gate.catalog.refreshTip")}
+                busy={ctrl.refreshing}
                 onClick={() => {
-                  setJustCreatedId(null);
-                  onStartNew(entryKind);
+                  ctrl.bumpSecretResetTick();
+                  void ctrl.refresh(true);
                 }}
               >
-                {meta.createLabel}
+                <svg className="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
               </Button>
             </>
           }

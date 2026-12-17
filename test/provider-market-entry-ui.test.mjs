@@ -169,6 +169,8 @@ test("GatewayCatalogTab renders persistent provider market button in 0-item and 
 
   const emptyProviderHtml = renderTab("provider", []);
   assert.match(emptyProviderHtml, /data-action="open-provider-market"/);
+  assert.match(emptyProviderHtml, /gate-catalog-layout--provider/);
+  assert.match(emptyProviderHtml, /data-sld-custom-compact="true"/);
 
   const populatedProviderHtml = renderTab("provider", [
     {
@@ -184,9 +186,11 @@ test("GatewayCatalogTab renders persistent provider market button in 0-item and 
     },
   ]);
   assert.match(populatedProviderHtml, /data-action="open-provider-market"/);
+  assert.match(populatedProviderHtml, /gate-catalog-layout--provider/);
 
   const groupHtml = renderTab("group", [], false);
   assert.doesNotMatch(groupHtml, /data-action="open-provider-market"/);
+  assert.doesNotMatch(groupHtml, /gate-catalog-layout--provider/);
 
   const prev = i18n.get();
   try {
