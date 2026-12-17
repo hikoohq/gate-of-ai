@@ -473,9 +473,13 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     }
   }, [bridge]);
 
-  const refresh = useCallback(async (keepSelection = true, expectedGatewayIds?: readonly string[]) => {
+  const refresh = useCallback(async (
+    keepSelection = true,
+    expectedGatewayIds?: readonly string[],
+    options?: { throwOnError?: boolean },
+  ) => {
     if (!bridge) {
-      if (expectedGatewayIds) throw new Error(gt("gate.host.unavailableText"));
+      if (expectedGatewayIds || options?.throwOnError) throw new Error(gt("gate.host.unavailableText"));
       return;
     }
     const gen = editorGenRef.current;
@@ -553,7 +557,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       const message = errorText(error);
       setStatus(message, true);
       setActionNotice({ tone: "error", text: message });
-      if (expectedGatewayIds) throw error;
+      if (expectedGatewayIds || options?.throwOnError) throw error;
     } finally {
       setRefreshing(false);
     }

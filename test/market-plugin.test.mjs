@@ -14,8 +14,8 @@ const marketCaller = { callerKind: "plugin", callerId: "hikoo.market", callerPri
 const pathPlugin = { callerKind: "plugin", callerId: "hikoo.path-of-ai", callerPrivileges: ["identity-auth"] };
 const otherPlugin = { callerKind: "plugin", callerId: "hikoo.other" };
 
-function openGate(t) {
-  return setup(t, undefined, undefined, context => spawnProcessPlugin({ manifest, baseDir, context }));
+function openGate(t, extra) {
+  return setup(t, undefined, extra, context => spawnProcessPlugin({ manifest, baseDir, context }));
 }
 
 test("the packaged gateway admits Market privilege adoption without overwriting gateways", async t => {
@@ -30,6 +30,38 @@ test("the packaged gateway admits Market privilege adoption without overwriting 
   const secretPath = `plugins/${manifest.id}/${id}`;
   await assert.rejects(app.call("market.gateways.create", input, marketCaller), { code: "ALREADY_EXISTS" });
   assert.equal(app.secrets.get(secretPath), apiKey);
+});
+
+test("gateway deletion keeps model group references and cleans receipts only for native requests", async t => {
+  const receipts = [];
+  const app = await openGate(t, {
+    subscriptionAuthorized: () => false,
+    handle(capability, method, params) {
+      receipts.push({ capability, method, params });
+      throw new Error("Market receipt cleanup failed.");
+    },
+  });
+  const id = "adopted", groupId = "using-adopted";
+  const document = provider("https://example.test/v1", { authMode: "none" });
+  await app.call("market.gateways.create", { id, document }, marketCaller);
+  await app.save(groupId, group([id]));
+  await assert.rejects(app.call("market.gateways.delete", { id }, otherPlugin), { code: "FORBIDDEN" });
+  await assert.rejects(app.call("market.gateways.delete", { id }, ui), { code: "FORBIDDEN" });
+  for (const [method, caller] of [["market.gateways.delete", marketCaller], ["gateways.delete", ui]]) {
+    await assert.rejects(app.call(method, { id }, caller), {
+      code: "FAILED_PRECONDITION", details: { code: "GATEWAY_IN_USE", referencedBy: [groupId] },
+    });
+  }
+  assert.equal((await app.get(id)).id, id);
+  await app.call("market.gateways.delete", { id: groupId }, marketCaller);
+  assert.deepEqual(await app.call("market.gateways.delete", { id }, marketCaller), { removed: true });
+  await assert.rejects(app.get(id), { code: "NOT_FOUND" });
+  assert.deepEqual(receipts, []);
+
+  await app.save(id, document);
+  assert.deepEqual(await app.call("gateways.delete", { id }, ui), { removed: true });
+  assert.deepEqual(receipts, [{ capability: "market", method: "market.adopted.forget", params: { type: "provider_preset", localId: id } }]);
+  await assert.rejects(app.get(id), { code: "NOT_FOUND" });
 });
 
 test("Market resolves model compatibility locally and validates secondary protocols", async t => {

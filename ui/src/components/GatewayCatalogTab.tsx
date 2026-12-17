@@ -56,6 +56,7 @@ export interface GatewayCatalogTabProps {
   active: boolean;
   ctrl: GatewayController;
   onStartNew: (kind: GatewayEntryKind) => void;
+  onOpenMarket?: () => void;
   onOpenProxyTab: () => void;
   onOpenUsageTab: (gatewayId?: string) => void;
   onOpenPublish?: (gw: GatewayListItem) => void;
@@ -70,6 +71,7 @@ export function GatewayCatalogTab({
   active,
   ctrl,
   onStartNew,
+  onOpenMarket,
   onOpenProxyTab,
   onOpenUsageTab,
   onOpenPublish,
@@ -418,6 +420,15 @@ export function GatewayCatalogTab({
                   )}
                 </Button>
               )}
+              {entryKind === "provider" && onOpenMarket && (
+                <Button
+                  size="small"
+                  data-action="open-provider-market"
+                  onClick={onOpenMarket}
+                >
+                  <span>{gt("gate.market.installFromMarket")}</span>
+                </Button>
+              )}
               <Button
                 size="small"
                 variant="primary"
@@ -626,6 +637,17 @@ export function GatewayCatalogTab({
                         center
                         title={gt("gate.catalog.noneTitle", { title: meta.title })}
                         text={gt("gate.catalog.noneText", { action: meta.createLabel })}
+                        actions={
+                          entryKind === "provider" && onOpenMarket ? (
+                            <Button
+                              size="small"
+                              data-action="open-provider-market"
+                              onClick={onOpenMarket}
+                            >
+                              <span>{gt("gate.market.installFromMarket")}</span>
+                            </Button>
+                          ) : undefined
+                        }
                       />
                     )
                   }
@@ -774,15 +796,27 @@ export function GatewayCatalogTab({
                   title={meta.emptyTitle}
                   text={meta.emptyText}
                   actions={
-                    <Button
-                      size="small"
-                      variant="primary"
-                      data-action={meta.createAction}
-                      onClick={() => onStartNew(entryKind)}
-                    >
-                      <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
-                      <span>{meta.createLabel}</span>
-                    </Button>
+                    <>
+                      <Button
+                        size="small"
+                        variant="primary"
+                        data-action={meta.createAction}
+                        onClick={() => onStartNew(entryKind)}
+                      >
+                        <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+                        <span>{meta.createLabel}</span>
+                      </Button>
+                      {entryKind === "provider" && onOpenMarket && (
+                        <Button
+                          size="small"
+                          data-action="open-provider-market"
+                          onClick={onOpenMarket}
+                        >
+                          <svg className="icon" aria-hidden="true"><use href="#i-store" /></svg>
+                          <span>{gt("gate.market.installFromMarket")}</span>
+                        </Button>
+                      )}
+                    </>
                   }
                 />
               </div>

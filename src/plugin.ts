@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { failedPrecondition, forbidden, invalidArgument, isValidHikooId, registerErrorRefs, type HarnessConfigureGatewayResult } from "@hikoo-core/ai-law-contracts";
+import { failedPrecondition, forbidden, invalidArgument, isValidHikooId, MARKET_CAPABILITY, registerErrorRefs, type HarnessConfigureGatewayResult } from "@hikoo-core/ai-law-contracts";
 import { collectProviderModels, isExternalGateway, isGatewayGroup, isProviderGateway, resolveHikooHome,
   validateNetworkRoutingSave, type GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import { nonEmptyStringSchema, parseWithSchema, readJsonFile, redactSecrets, hikooIdSchema, writeJsonAtomic, z } from "@hikoo-core/ai-tide-core";
@@ -275,6 +275,11 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
     await keys.revoke(id);
     proxy.revokeGateway(id);
   };
+  const deleteGateway = async ({ id }: { id: string }) => {
+    const result = await gateways.delete(id, () => revokeGateway(id));
+    await quota.forget(id);
+    return result;
+  };
   const providerMerge = new ProviderMerge(home, context.host, gateways, settings, keys, revokeGateway);
   const pricedUsageContext = async () => ({ gateways: await gateways.readProviderMap(), pricingRules: pricing.listRules() });
   const usageContext = async (labels: ReturnType<UsageLabelDirectory["read"]>, scopeWorkspaceId?: string) => {
@@ -290,7 +295,7 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
     await Promise.all([quota.dispose(), keys.dispose(), usage.dispose()]);
   });
 
-  return {
+  const instance = {
     methods: kit.rpc({
       "gateways.list": rpcMethod({
         access: "trusted",
@@ -671,11 +676,7 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
         serialize: true,
         forbiddenMessage: FORBIDDEN_MSG,
         input: idSchema,
-        handler: async (input) => {
-          const result = await gateways.delete(input.id, () => revokeGateway(input.id));
-          await quota.forget(input.id);
-          return result;
-        },
+        handler: deleteGateway,
       }),
       "gateways.merge.preview": rpcMethod({
         access: "ownUi", input: mergePreviewSchema,
@@ -705,6 +706,12 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
           await quota.invalidate([gateway.id]);
           return { document: gateway.document };
         },
+      }),
+      "market.gateways.delete": rpcMethod({
+        access: marketAccess,
+        serialize: true,
+        input: idSchema.strict(),
+        handler: deleteGateway,
       }),
       "market.gateways.verifyRoutes": rpcMethod({
         access: marketAccess,
@@ -749,6 +756,16 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
       }),
     }),
   };
+  const deleteNativeGateway = instance.methods["gateways.delete"];
+  instance.methods["gateways.delete"] = async (params, caller) => {
+    // Release the gateway write queue before calling back into Market.
+    const result = await deleteNativeGateway(params, caller);
+    await context.host.callCapability(MARKET_CAPABILITY, "market.adopted.forget", {
+      type: "provider_preset", localId: params.id,
+    }).catch(() => undefined);
+    return result;
+  };
+  return instance;
   });
 }
 

@@ -284,6 +284,7 @@ function GatewayAppInner() {
           active={viewVisible && tab === "providers"}
           ctrl={ctrl}
           onStartNew={startNew}
+          onOpenMarket={() => handleTabChange("market")}
           onOpenProxyTab={() => handleTabChange("proxy")}
           onOpenUsageTab={handleOpenUsageTab}
           onOpenPublish={surface !== "standalone" ? handleOpenPublish : undefined}
@@ -365,13 +366,18 @@ function GatewayAppInner() {
           <MarketPanel
             bookmark="gate"
             active={viewVisible && tab === "market"}
+            surface={surface}
+            onBack={() => handleTabChange("providers")}
+            backLabel={gt("gate.market.backToProviders")}
             onInstalled={async ({ target }) => {
               const ids = target.targets.filter(item => item.kind === "gateway").map(item => item.id);
               if (!ids.length) throw new Error(gt("gate.market.noReceiptTarget"));
               try {
                 await ctrl.refresh(false, ids);
               } catch {
-                ctrl.setStatus("已安装供应商预设，但本地列表刷新失败，请手动刷新。", true);
+                const warn = gt("gate.market.installRefreshWarn");
+                ctrl.setStatus(warn, true);
+                ctrl.setActionNotice({ tone: "warn", text: warn });
               }
             }}
             onViewLocal={target => {
@@ -380,11 +386,16 @@ function GatewayAppInner() {
             }}
             onUninstallLocal={async target => {
               if (!bridge || target.kind !== "gateway") return;
-              await bridge.invoke("gateways.delete", { id: target.id });
+              await bridge.invoke("market.uninstall", { type: "provider_preset", localId: target.id });
+              if (ctrl.selected?.id === target.id) {
+                ctrl.clearSelection();
+              }
               try {
-                await ctrl.refresh(false);
+                await ctrl.refresh(false, undefined, { throwOnError: true });
               } catch {
-                ctrl.setStatus(`已卸载网关「${target.id}」，但本地列表刷新失败，请手动刷新。`, true);
+                const warn = gt("gate.market.uninstallRefreshWarn", { id: target.id });
+                ctrl.setStatus(warn, true);
+                ctrl.setActionNotice({ tone: "warn", text: warn });
               }
             }}
             renderPostInstallActions={(pkg) => {

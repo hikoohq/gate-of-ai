@@ -1564,6 +1564,16 @@ export const GATE_MESSAGES = {
 
   // Market Tab
   "gate.market.noReceiptTarget": { "zh-CN": "采用回执缺少本机网关或路由 ID。", en: "The adoption receipt has no local gateway or route ID." },
+  "gate.market.installFromMarket": { "zh-CN": "从市场安装", en: "Install from Market" },
+  "gate.market.backToProviders": { "zh-CN": "← 返回供应商", en: "← Back to Providers" },
+  "gate.market.installRefreshWarn": {
+    "zh-CN": "已安装供应商预设，但本地列表刷新失败，请手动刷新。",
+    en: "Installed provider preset, but refreshing the local list failed. Please refresh manually.",
+  },
+  "gate.market.uninstallRefreshWarn": {
+    "zh-CN": "已卸载网关「{id}」，但本地列表刷新失败，请手动刷新。",
+    en: "Uninstalled gateway \"{id}\", but refreshing the local list failed. Please refresh manually.",
+  },
   "gate.market.configureLocal": { "zh-CN": "前往万径通配置密钥并启用", en: "Configure API key & enable in Gate" },
   "gate.market.goChat": { "zh-CN": "去对话中使用", en: "Use in chat" },
   "gate.market.localMissing": { "zh-CN": "本机网关与路由列表中未找到 {id}。", en: "The local gateway and route list does not contain {id}." },

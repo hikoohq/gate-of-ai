@@ -28,6 +28,7 @@
         "gateway.usage.feed",
         "gateway.usage.summary",
         "market.gateways.create",
+        "market.gateways.delete",
         "market.gateways.verifyRoutes",
         "market.gateways.validateRoutes",
         "gateway.issueEndpoint",
