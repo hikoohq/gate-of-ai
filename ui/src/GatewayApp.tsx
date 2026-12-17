@@ -20,6 +20,7 @@ import {
   useUiLocale,
   type GuideStep,
   type IdentityQuickLaunchResult,
+  type IdentityWorkbenchFocusRequest,
   type PaperTabItem,
   type UsageDimensionGroupBy,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -54,8 +55,25 @@ function GatewayAppInner() {
   const surface = useHostSurface();
   const toast = usePaperToast();
   const [tab, setTab] = useState<GateTabId>("providers");
+  const [identityFocus, setIdentityFocus] = useState<IdentityWorkbenchFocusRequest | null>(null);
+  const handleOpenPendingIdentity = useCallback(
+    (identityId: string) => {
+      const targetId = identityId.trim();
+      if (!targetId) return;
+      if (surface === "standalone") {
+        setIdentityFocus((prev) => ({ seq: (prev?.seq ?? 0) + 1, ref: { identity: targetId } }));
+        setTab("identities");
+        return;
+      }
+      void bridge
+        ?.invoke("shell.navigate", { pageId: "plugin-hikoo-path-of-ai", itemId: targetId })
+        .catch(() => undefined);
+    },
+    [bridge, surface],
+  );
   const ctrl = useGatewayController({
     autoQuotaActive: tab === "providers" || tab === "groups" || tab === "usage",
+    onOpenIdentity: handleOpenPendingIdentity,
   });
   const [viewVisible, setViewVisible] = useState(true);
   const [proxyDirty, setProxyDirty] = useState(false);
@@ -452,6 +470,7 @@ function GatewayAppInner() {
             <IdentityWorkbench
               surface="standalone"
               active={tab === "identities"}
+              focusRequest={identityFocus}
               onLaunched={(result: IdentityQuickLaunchResult) => {
                 if (result.mode === "desktop") {
                   const name = result.identityName || result.identityRef.identity || result.identityRef.harness || "Desktop";

@@ -60,6 +60,7 @@ import {
 import { formatProbeFailureSummary, formatTestResultSummary, type GatewayTestResultView } from "./components/DiagnosticsUsageSection.js";
 import { useGatewayQuota } from "./useGatewayQuota.js";
 import { useGatewaySubscription } from "./useGatewaySubscription.js";
+import { checkAndNotifyMatchingPendingIdentities } from "./pending-identity-match.js";
 
 export function isReducedMotionActive(): boolean {
   if (typeof window === "undefined") return false;
@@ -105,6 +106,7 @@ export interface PendingKeyReuseConfirm {
 
 export interface UseGatewayControllerOptions {
   autoQuotaActive?: boolean;
+  onOpenIdentity?: (identityId: string) => void;
 }
 
 export function useGatewayController(options: UseGatewayControllerOptions = {}) {
@@ -206,6 +208,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const subLinkSnapshotRef = useRef<SubscriptionLinkSnapshot | null>(null);
   const deleteTargetRef = useRef(deleteTarget); deleteTargetRef.current = deleteTarget;
   const mountedRef = useRef(true);
+  const onOpenIdentityRef = useRef(options.onOpenIdentity);
+  onOpenIdentityRef.current = options.onOpenIdentity;
 
   useEffect(() => {
     document.documentElement.lang = preferences.locale || "zh-CN";
@@ -863,6 +867,23 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     [handleDraftChange, handleSelectSubscriptionPreset, subscriptionTargets],
   );
 
+  const notifyMatchingPendingIdentities = useCallback(
+    async (saved: GatewayListItem, prevSelected: GatewayListItem | undefined, nextGateways: readonly GatewayListItem[]) => {
+      if (!bridge) return;
+      await checkAndNotifyMatchingPendingIdentities({
+        bridge,
+        saved,
+        prevSelected,
+        allGateways: nextGateways,
+        isMounted: () => mountedRef.current,
+        onOpenIdentity: onOpenIdentityRef.current,
+        pushToast: (item) => toast.push(item),
+        translate: gt,
+      });
+    },
+    [bridge, toast],
+  );
+
   const applyEditSaveSuccess = useCallback(
     (
       saved: GatewayListItem,
@@ -881,10 +902,12 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
           ? { cachedModelsByProtocol: prevSelected.cachedModelsByProtocol }
           : {}),
       };
+      const nextGateways = listStateRef.current.gateways.map((g) => (g.id === saved.id ? savedWithCache : g));
       setListState((prev) => ({
         ...prev,
         gateways: prev.gateways.map((g) => (g.id === saved.id ? savedWithCache : g)),
       }));
+      void notifyMatchingPendingIdentities(savedWithCache, prevSelected, nextGateways);
       if (!stillActive()) {
         void refresh(false);
         return;
@@ -909,7 +932,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       setStatus(gt("gate.ctrl.savedStatus", { label }));
       void refresh(true);
     },
-    [refresh, setActionNotice, setStatus],
+    [notifyMatchingPendingIdentities, refresh, setActionNotice, setStatus],
   );
 
   const handleSave = useCallback(async (options?: { onCreated?: (saved: GatewayListItem) => void }) => {
@@ -948,6 +971,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         if (!stillActive()) {
           await refresh(false);
           setStatus(gt("gate.ctrl.created", { label, name: saved.name }));
+          void notifyMatchingPendingIdentities(saved, undefined, listStateRef.current.gateways);
           return;
         }
         dirtyRef.current = false;
@@ -955,12 +979,14 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         await refresh(false);
         if (!stillActive()) {
           setStatus(gt("gate.ctrl.created", { label, name: saved.name }));
+          void notifyMatchingPendingIdentities(saved, undefined, listStateRef.current.gateways);
           return;
         }
         options?.onCreated?.(saved);
         openEditor(saved);
         setActionNotice({ tone: "ok", text: gt("gate.ctrl.savedNotice", { label }) });
         setStatus(gt("gate.ctrl.savedStatus", { label }));
+        void notifyMatchingPendingIdentities(saved, undefined, listStateRef.current.gateways);
       } else if (prevSelected) {
         applyEditSaveSuccess(saved, prevSelected, submittedDraft, stillActive);
       }
@@ -993,7 +1019,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     } finally {
       setSaving(false);
     }
-  }, [applyEditSaveSuccess, bridge, openEditor, refresh, saving, setActionNotice, setStatus]);
+  }, [applyEditSaveSuccess, bridge, notifyMatchingPendingIdentities, openEditor, refresh, saving, setActionNotice, setStatus]);
 
   const handleConfirmKeyReuse = useCallback(async () => {
     const pending = pendingKeyReuseConfirm;

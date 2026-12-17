@@ -2486,6 +2486,22 @@ export const GATE_MESSAGES = {
     "zh-CN": "代理测速完成：{ok}/{total} 个节点连通，{missing} 个加密节点缺少代理内核。",
     en: "Proxy probe finished: {ok}/{total} reachable, {missing} encrypted node(s) require proxy kernel.",
   },
+  "gate.pendingMatch.toastTitle": {
+    "zh-CN": "发现匹配的待配置身份",
+    en: "Matching Pending Identity Found",
+  },
+  "gate.pendingMatch.toastSingle": {
+    "zh-CN": "待配置身份「{identity}」推荐使用模型 {model}，可前往「命途」确认并一键填入网关「{gateway}」（不会自动改绑）。",
+    en: "Pending identity \"{identity}\" recommends {model}. Open Path of AI to review and one-click fill gateway \"{gateway}\" (never auto-rebound).",
+  },
+  "gate.pendingMatch.toastMultiple": {
+    "zh-CN": "待配置身份「{identity}」等 {count} 项匹配网关「{gateway}」的模型，可前往「命途」逐一确认（不会自动改绑）。",
+    en: "{count} pending identities (including \"{identity}\") match models on \"{gateway}\". Open Path of AI to review (never auto-rebound).",
+  },
+  "gate.pendingMatch.toastAction": {
+    "zh-CN": "前往命途确认",
+    en: "Review in Path of AI",
+  },
 } as const satisfies MessageBundle;
 
 i18n.register(GATE_MESSAGES);
