@@ -3,8 +3,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { failedPrecondition, type HarnessModelEndpoint } from "@hikoo-core/ai-law-contracts";
-import { readResource, writeResource, type Document } from "@hikoo-core/ai-scroll-spec";
-import type { GatewayMergeCandidateGroup, GatewayMergePlan, GatewayMergeResult, GatewayModelListResult, GatewayTestResult } from "./contract.js";
+import { readResource, writeResource, type Document, type GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
+import type { GatewayListItem, GatewayMergeCandidateGroup, GatewayMergePlan, GatewayMergeResult, GatewayModelListResult, GatewayTestResult } from "./contract.js";
 import { apiKey, group, http, json, post, provider, setup, ui } from "./gateway.test.js";
 
 test("one provider serves native endpoint protocols, bridges a model, and keeps model discovery scoped", async t => {
@@ -98,6 +98,117 @@ test("one provider serves native endpoint protocols, bridges a model, and keeps 
   await writeFile(join(app.home, "gateways", saved.id + ".json"), JSON.stringify(modified));
   const blocked = await post(chat, { model: "native", messages });
   assert.equal((await blocked.json() as { error: { code: string } }).error.code, "GATEWAY_KEY_DESTINATION_CHANGED");
+});
+
+test("OpenCode Go bridges only the client session header and preserves upstream authentication", async t => {
+  const seen: Array<Record<string, string | undefined>> = [];
+  const origin = await http(t, (req, res) => {
+    const { headers } = req;
+    seen.push({ url: req.url, session: String(headers["x-opencode-session"]), authorization: headers.authorization,
+      version: String(headers["anthropic-version"]), openAiBeta: headers["openai-beta"] as string | undefined,
+      anthropicBeta: headers["anthropic-beta"] as string | undefined });
+    req.resume();
+    json(res, { id: "message", type: "message", role: "assistant", content: [{ type: "text", text: "bridged" }],
+      stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
+  });
+  const app = await setup(t);
+  const document = { ...provider(origin + "/openai/v1", { adapter: "opencode-go", authMode: "api-key", authHeader: "Authorization" }),
+    endpoints: { "anthropic-messages": { upstreamUrl: origin + "/anthropic/v1", defaultModel: "native" } } };
+  const saved = await app.save("go", { ...document, headers: { "x-opencode-session": "saved-session" } }, { apiKey });
+  await writeResource(app.home, "gateway", "legacy-go", { ...document, authMode: "none" });
+  const { endpoint: normal } = await app.issue(saved);
+  const { endpoint: legacy } = await app.issue({ id: "legacy-go" });
+
+  for (const [endpoint, client, session, authorization] of [
+    [normal, "client-session", "client-session", `Bearer ${apiKey}`],
+    [legacy, "client-session", "client-session", undefined],
+    [normal, " \t ", "saved-session", `Bearer ${apiKey}`],
+  ] as const) {
+    const response = await fetch(endpoint.baseUrl + "/chat/completions", { method: "POST", headers: {
+      authorization: `Bearer ${endpoint.apiKey}`, "x-opencode-session": client, "anthropic-version": "client-version",
+      "anthropic-beta": "client-anthropic", "openai-beta": "client-openai",
+    }, body: JSON.stringify({ model: "native", messages: [{ role: "user", content: "Hello" }] }) });
+    assert.equal(response.status, 200);
+    assert.deepEqual(seen.shift(), { url: "/anthropic/v1/messages", session, authorization, version: "2023-06-01",
+      openAiBeta: undefined, anthropicBeta: undefined });
+    await response.json();
+  }
+});
+
+test("persisted OpenCode Go catalogs reopen by protocol and prefer the newest catalog only at the same source", async t => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  let tenantA = "tenant-a-old";
+  const origin = await http(t, (req, res) => {
+    const id = req.url === "/tenant-a/v1/models" ? tenantA : req.url === "/tenant-b/v1/models" ? "tenant-b" : undefined;
+    if (!id) return json(res, {}, 404);
+    json(res, { data: [{ id, type: "chat", recommended_api: "messages", reasoningEfforts: ["high"] }] });
+  });
+  const app = await setup(t);
+  const saved = await app.save("go", { ...provider(origin + "/tenant-a/openai/v1", { adapter: "opencode-go" }), endpoints: {
+    "openai-responses": { upstreamUrl: origin + "/tenant-b/openai/v1" },
+    "anthropic-messages": { upstreamUrl: origin + "/tenant-a/anthropic/v1" },
+  } });
+  const refresh = async (protocol: GatewayProtocol) => {
+    t.mock.timers.tick(1_000);
+    const result = await app.call<GatewayModelListResult>("gateways.listModels", { id: saved.id, protocol }, ui);
+    assert.equal(result.ok, true, result.error);
+    return result;
+  };
+  const list = () => app.call<{ gateways: GatewayListItem[] }>("gateways.list").then(({ gateways }) => gateways[0]);
+  const responses = await refresh("openai-responses");
+  await app.restart();
+  assert.equal((await list()).cachedModelsMeta?.fetchedAt, responses.fetchedAt);
+  const secondaryOnly = await app.get(saved.id);
+  assert.equal(secondaryOnly.cachedModels, undefined);
+  assert.deepEqual(secondaryOnly.cachedModelsByProtocol?.["openai-responses"]?.models, responses.models);
+
+  await refresh("openai-chat");
+  tenantA = "tenant-a-new";
+  const messages = await refresh("anthropic-messages");
+  const expected = [{ id: tenantA, recommendedProtocol: "anthropic-messages",
+    supportedProtocols: ["anthropic-messages"], reasoningEfforts: ["high"] }];
+  const assertCatalogs = (item: GatewayListItem) => {
+    assert.deepEqual(item.cachedModels?.models, expected);
+    assert.deepEqual(item.cachedModelsByProtocol?.["openai-chat"]?.models, expected);
+    assert.deepEqual(item.cachedModelsByProtocol?.["anthropic-messages"]?.models, expected);
+    assert.deepEqual(item.cachedModelsByProtocol?.["openai-responses"]?.models, responses.models);
+  };
+  assertCatalogs(await app.save(saved.id, { ...saved.document, name: "Renamed provider" }));
+  await app.restart();
+  assertCatalogs(await app.get(saved.id));
+  assert.equal((await list()).cachedModelsMeta?.fetchedAt, messages.fetchedAt);
+});
+
+test("OpenCode Go keeps catalogs with different authentication separate and discards late results after key rotation", async t => {
+  let hold: (() => Promise<void>) | undefined;
+  const origin = await http(t, async (req, res) => {
+    if (req.url !== "/v1/models") return json(res, {}, 404);
+    await hold?.();
+    json(res, { data: [{ id: req.headers["x-api-key"] ? "messages-model" : "chat-model", type: "chat" }] });
+  });
+  const app = await setup(t);
+  const saved = await app.save("go", { ...provider(origin + "/openai/v1", { adapter: "opencode-go", authMode: "api-key" }), endpoints: {
+    "anthropic-messages": { upstreamUrl: origin + "/anthropic/v1" },
+  } }, { apiKey });
+  const refresh = (protocol: GatewayProtocol) => app.call<GatewayModelListResult>("gateways.listModels", { id: saved.id, protocol }, ui);
+
+  assert.equal((await refresh("anthropic-messages")).ok, true);
+  const reopened = await app.get(saved.id);
+  assert.equal(reopened.cachedModelsByProtocol?.["openai-chat"], undefined);
+  assert.deepEqual(reopened.cachedModelsByProtocol?.["anthropic-messages"]?.models.map(({ id }) => id), ["messages-model"]);
+
+  let begin!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => { begin = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  hold = () => { begin(); return blocked; };
+  const pending = refresh("openai-chat");
+  await started;
+  try {
+    assert.equal((await app.save(saved.id, saved.document, { apiKey: "fixture-replacement-key" })).cachedModelsByProtocol, undefined);
+  } finally { release(); }
+  assert.equal((await pending).ok, true);
+  assert.equal((await app.get(saved.id)).cachedModelsByProtocol, undefined);
 });
 
 test("merge previews real destinations and migrates source references before deleting a duplicate credential", async t => {

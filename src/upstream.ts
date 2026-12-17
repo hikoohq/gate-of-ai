@@ -12,12 +12,14 @@ import {
   sanitizeAdapterPlan,
   sanitizeResponseHeadersForAdapter,
 } from "./adapter-http.js";
-import type { AdapterRegistry, ResolvedProviderAdapter } from "./adapters.js";
+import type { AdapterRegistry, AdapterRequestPlan, ResolvedProviderAdapter } from "./adapters.js";
 import { createResponsesAffinityPeek } from "./affinity.js";
-import { OPENCODE_GO_ADAPTER, OPENCODE_SESSION_HEADER, isOpenCodeGoUpstream, openCodeGoBaseUrl, type GatewayModelListResult, type GatewayTestResult } from "./contract.js";
+import type { GatewayModelListResult, GatewayTestResult } from "./contract.js";
 import type { GatewayProviderClassification } from "./health.js";
 import { createSseBridgeTransform, translateJsonResponse } from "./protocol-bridge.js";
 import { object, protocolError, readUsage } from "./protocol-content.js";
+import { builtinAdapterFor } from "./provider-adapters/index.js";
+import { resolveProviderEndpoint } from "./provider-adapters/base.js";
 import { parseQuotaResponseHeaders } from "./quota-headers.js";
 import {
   blockRedirect,
@@ -35,11 +37,6 @@ const OMITTED_RESPONSE_HEADERS = new Set([
   "proxy-authenticate", "proxy-authorization", "proxy-connection", "location", "set-cookie", "content-length",
 ]);
 
-const paths: Record<GatewayProtocol, string> = {
-  "openai-chat": "/chat/completions",
-  "openai-responses": "/responses",
-  "anthropic-messages": "/messages",
-};
 const protocolHeaders = [
   "accept", "anthropic-version", "anthropic-beta", "openai-beta", "openai-organization", "openai-project",
 ];
@@ -326,12 +323,7 @@ export async function relayModelResponse(
 }
 
 export function upstreamUrl(gateway: ProviderGateway, models = false): string {
-  let base = gateway.upstreamUrl;
-  if (gateway.adapter === OPENCODE_GO_ADAPTER && isOpenCodeGoUpstream(base)) {
-    base = openCodeGoBaseUrl(base) + (gateway.protocol === "anthropic-messages" ? "/anthropic/v1" : "/openai/v1");
-  }
-  if (gateway.protocol === "anthropic-messages" && !base.endsWith("/v1")) base += "/v1";
-  return base + (models ? "/models" : paths[gateway.protocol]);
+  return builtinAdapterFor(gateway)?.resolveEndpoint(gateway, models) ?? resolveProviderEndpoint(gateway, models);
 }
 
 export function selectModel(gateway: Pick<ProviderGateway, "models" | "defaultModel">, logicalModel = gateway.defaultModel) {
@@ -355,11 +347,8 @@ export function upstreamRequestBody(
     if (Array.isArray(request.tools) && request.tools.length && request.tool_choice == null) request.tool_choice = "auto";
     return JSON.stringify({ ...request, instructions, store: false, stream: true });
   }
-  if (gateway.protocol === "openai-chat" && gateway.adapter === "deepseek" && mapped.max_completion_tokens !== undefined) {
-    const { max_completion_tokens, ...request } = mapped;
-    return JSON.stringify({ ...request, max_tokens: max_completion_tokens });
-  }
-  return mapped === body ? raw : JSON.stringify(mapped);
+  const adapted = builtinAdapterFor(gateway)?.transformRequestBody?.(gateway, mapped) ?? mapped;
+  return adapted === body ? raw : JSON.stringify(adapted);
 }
 
 export type RefreshAccessToken = () => Promise<string>;
@@ -402,9 +391,8 @@ export function upstreamHeaders(
   }
   for (const [name, value] of Object.entries(extraHeaders ?? {})) headers.set(name, value);
   for (const [name, value] of Object.entries(gateway.headers ?? {})) headers.set(name, value);
-  const session = client[OPENCODE_SESSION_HEADER];
-  if (gateway.adapter === OPENCODE_GO_ADAPTER && typeof session === "string" && session.trim())
-    headers.set(OPENCODE_SESSION_HEADER, session);
+  const adapterHeaders = builtinAdapterFor(gateway)?.buildHeaders(gateway, { clientHeaders: client, hasBody, authScheme });
+  for (const [name, value] of Object.entries(adapterHeaders ?? {})) headers.set(name, value);
   if (includeAuth && apiKey) {
     if (authScheme === "bearer") {
       headers.set("authorization", "Bearer " + apiKey);
@@ -415,6 +403,13 @@ export function upstreamHeaders(
     }
   }
   return headers;
+}
+
+function gatewayForRequestHeaders(gateway: ProviderGateway, plan?: AdapterRequestPlan): ProviderGateway {
+  if (plan?.includeAuth === false && gateway.headers && new URL(plan.url).origin !== new URL(gateway.upstreamUrl).origin) {
+    return { ...gateway, headers: undefined };
+  }
+  return gateway;
 }
 
 function isValidProbeApiResponse(
@@ -520,7 +515,7 @@ export async function probeUpstream(
     const body = modelUsed === undefined ? undefined : upstreamRequestBody(gateway, JSON.stringify(request), request, modelUsed);
     const response = await dispatchWithSubscriptionRefresh((token) => dispatchUpstreamRequest({
       url: testedUrl,
-      headers: upstreamHeaders(gateway, token, {}, body !== undefined, plan?.headers, plan?.includeAuth, plan?.authScheme),
+      headers: upstreamHeaders(gatewayForRequestHeaders(gateway, plan), token, {}, body !== undefined, plan?.headers, plan?.includeAuth, plan?.authScheme),
       body,
       method: plan?.method,
       timeoutMs: 15_000,
@@ -624,7 +619,7 @@ export async function fetchUpstreamModels(
       const includeAuth = plan.includeAuth !== false;
       const response = await beforeDeadline(() => dispatchUpstreamRequest({
         url: plan.url,
-        headers: upstreamHeaders(gateway, includeAuth ? apiKey : undefined, {}, plan.body !== undefined, plan.headers, includeAuth, plan.authScheme),
+        headers: upstreamHeaders(gatewayForRequestHeaders(gateway, plan), apiKey, {}, plan.body !== undefined, plan.headers, includeAuth, plan.authScheme),
         body: plan.body,
         method: plan.method,
         timeoutMs: remainingMs,

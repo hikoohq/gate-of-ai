@@ -14,9 +14,14 @@ import {
 } from "@hikoo-core/ai-weaver-ui/react";
 import {
   PROTOCOL_SHORT,
+  collectProviderCachedModels,
   collectProviderCatalogModels,
+  findCatalogModelByIdOrRequest,
   formatGatewayProtocolsShort,
   getProviderEnabledProtocols,
+  isCachedModelSafelyRoutable,
+  isRemoteModelCompatibleWithProtocol,
+  resolveRemoteModelExecutableProtocols,
   type GatewayListItem,
   type VirtualModelDraft,
 } from "../gateway-draft.js";
@@ -33,13 +38,110 @@ export interface BatchImportModelsDialogProps {
   onImport: (models: VirtualModelDraft[]) => void;
 }
 
-interface CandidateRow {
+export interface BatchImportCandidateRow {
   id: string;
   upstreamModel: string;
   displayName?: string;
   protocols: GatewayProtocol[];
   contextLength?: number;
   alreadyExists: boolean;
+}
+
+export function buildBatchImportCandidates(
+  activeProvider: GatewayListItem | undefined,
+  remoteModels: readonly GatewayRemoteModel[] | undefined,
+  existingModelIds: ReadonlySet<string>,
+): { candidates: BatchImportCandidateRow[]; skippedNonExecutableCount: number; skippedUnmappedCount: number } {
+  if (!activeProvider) return { candidates: [], skippedNonExecutableCount: 0, skippedUnmappedCount: 0 };
+  const byId = new Map<string, BatchImportCandidateRow>();
+  const ordered: BatchImportCandidateRow[] = [];
+  const remote = remoteModels ?? collectProviderCachedModels(activeProvider) ?? [];
+  const declared = collectProviderCatalogModels(activeProvider);
+  const countedSkippedCatalogIds = new Set<string>();
+  let skippedNonExecutableCount = 0;
+  let skippedUnmappedCount = 0;
+
+  for (const m of declared) {
+    const upstreamModel = m.requestModel?.trim() || m.id;
+    const catalogMatch = findCatalogModelByIdOrRequest(m, remote);
+    let effectiveProtocols = m.protocols;
+    if (catalogMatch) {
+      const execProtos = resolveRemoteModelExecutableProtocols(catalogMatch);
+      if (execProtos !== null && execProtos.length === 0) {
+        if (!countedSkippedCatalogIds.has(catalogMatch.id)) {
+          countedSkippedCatalogIds.add(catalogMatch.id);
+          skippedNonExecutableCount += 1;
+        }
+        continue;
+      }
+      effectiveProtocols = m.protocols.filter((p) => isRemoteModelCompatibleWithProtocol(catalogMatch, p));
+      if (effectiveProtocols.length === 0) {
+        if (!countedSkippedCatalogIds.has(catalogMatch.id)) {
+          countedSkippedCatalogIds.add(catalogMatch.id);
+          skippedUnmappedCount += 1;
+        }
+        continue;
+      }
+    }
+    const row: BatchImportCandidateRow = {
+      id: m.id,
+      upstreamModel,
+      ...(upstreamModel !== m.id ? { displayName: `→ ${upstreamModel}` } : {}),
+      protocols: effectiveProtocols,
+      contextLength: m.contextLength,
+      alreadyExists: existingModelIds.has(m.id),
+    };
+    byId.set(m.id, row);
+    ordered.push(row);
+  }
+
+  const fallbackProtos = getProviderEnabledProtocols(activeProvider);
+  for (const rm of remote) {
+    const id = rm.id?.trim();
+    if (!id) continue;
+    const existing = byId.get(id);
+    if (existing) {
+      if (!existing.displayName && rm.name && rm.name !== id) existing.displayName = rm.name;
+      if (existing.contextLength === undefined && rm.contextLength) existing.contextLength = rm.contextLength;
+      continue;
+    }
+    if (countedSkippedCatalogIds.has(id)) continue;
+    const execProtos = resolveRemoteModelExecutableProtocols(rm);
+    if (execProtos !== null && execProtos.length === 0) {
+      countedSkippedCatalogIds.add(id);
+      skippedNonExecutableCount += 1;
+      continue;
+    }
+    if (execProtos !== null && !isCachedModelSafelyRoutable(rm, activeProvider)) {
+      countedSkippedCatalogIds.add(id);
+      skippedUnmappedCount += 1;
+      continue;
+    }
+    const intersection =
+      execProtos === null
+        ? fallbackProtos
+        : execProtos.filter((p) => fallbackProtos.includes(p));
+    const resolvedProtocols =
+      execProtos === null
+        ? fallbackProtos
+        : intersection;
+    if (resolvedProtocols.length === 0) {
+      countedSkippedCatalogIds.add(id);
+      skippedUnmappedCount += 1;
+      continue;
+    }
+    const row: BatchImportCandidateRow = {
+      id,
+      upstreamModel: id,
+      ...(rm.name && rm.name !== id ? { displayName: rm.name } : {}),
+      protocols: resolvedProtocols,
+      ...(rm.contextLength ? { contextLength: rm.contextLength } : {}),
+      alreadyExists: existingModelIds.has(id),
+    };
+    byId.set(id, row);
+    ordered.push(row);
+  }
+  return { candidates: ordered, skippedNonExecutableCount, skippedUnmappedCount };
 }
 
 function formatCompactContext(tokens?: number): string | null {
@@ -100,8 +202,9 @@ export function BatchImportModelsDialog({
     void bridge
       .invoke<GatewayListItem>("gateways.get", { id: activeProvider.id, autoRefresh: false })
       .then((full) => {
-        if (!alive || !full?.cachedModels?.models) return;
-        onCacheLoaded?.(activeProvider.id, full.cachedModels.models);
+        const models = collectProviderCachedModels(full);
+        if (!alive || !models) return;
+        onCacheLoaded?.(activeProvider.id, models);
       })
       .catch(() => undefined)
       .finally(() => {
@@ -127,48 +230,15 @@ export function BatchImportModelsDialog({
     [providers],
   );
 
-  const candidates = useMemo<CandidateRow[]>(() => {
-    if (!activeProvider) return [];
-    const byId = new Map<string, CandidateRow>();
-    const ordered: CandidateRow[] = [];
-    const declared = collectProviderCatalogModels(activeProvider);
-    for (const m of declared) {
-      const upstreamModel = m.requestModel?.trim() || m.id;
-      const row: CandidateRow = {
-        id: m.id,
-        upstreamModel,
-        ...(upstreamModel !== m.id ? { displayName: `→ ${upstreamModel}` } : {}),
-        protocols: m.protocols,
-        contextLength: m.contextLength,
-        alreadyExists: existingModelIds.has(m.id),
-      };
-      byId.set(m.id, row);
-      ordered.push(row);
-    }
-    const remote = cachedByProvider[activeProvider.id] ?? activeProvider.cachedModels?.models ?? [];
-    const fallbackProtos = getProviderEnabledProtocols(activeProvider);
-    for (const rm of remote) {
-      const id = rm.id?.trim();
-      if (!id) continue;
-      const existing = byId.get(id);
-      if (existing) {
-        if (!existing.displayName && rm.name && rm.name !== id) existing.displayName = rm.name;
-        if (existing.contextLength === undefined && rm.contextLength) existing.contextLength = rm.contextLength;
-        continue;
-      }
-      const row: CandidateRow = {
-        id,
-        upstreamModel: id,
-        ...(rm.name && rm.name !== id ? { displayName: rm.name } : {}),
-        protocols: fallbackProtos,
-        ...(rm.contextLength ? { contextLength: rm.contextLength } : {}),
-        alreadyExists: existingModelIds.has(id),
-      };
-      byId.set(id, row);
-      ordered.push(row);
-    }
-    return ordered;
-  }, [activeProvider, cachedByProvider, existingModelIds]);
+  const { candidates, skippedNonExecutableCount, skippedUnmappedCount } = useMemo(
+    () =>
+      buildBatchImportCandidates(
+        activeProvider,
+        activeProvider ? cachedByProvider[activeProvider.id] : undefined,
+        existingModelIds,
+      ),
+    [activeProvider, cachedByProvider, existingModelIds],
+  );
 
   const visibleCandidates = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -291,6 +361,18 @@ export function BatchImportModelsDialog({
         </div>
 
         {loadingCache && <Notice tone="info" text={gt("gate.batch.loadingCache")} />}
+
+        {skippedNonExecutableCount > 0 && (
+          <p className="sp-field-hint gate-batch-filtered-hint" data-batch-filtered-non-exec={skippedNonExecutableCount}>
+            {gt("gate.batch.filteredNonExecHint", { count: skippedNonExecutableCount })}
+          </p>
+        )}
+
+        {skippedUnmappedCount > 0 && (
+          <p className="sp-field-hint gate-batch-filtered-hint" data-batch-filtered-unmapped={skippedUnmappedCount}>
+            {gt("gate.batch.filteredUnmappedHint", { count: skippedUnmappedCount })}
+          </p>
+        )}
 
         {visibleCandidates.length === 0 ? (
           <Notice

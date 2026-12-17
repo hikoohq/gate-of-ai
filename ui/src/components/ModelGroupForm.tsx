@@ -19,13 +19,18 @@ import {
   type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
 import {
+  collectProviderCachedModels,
   collectProviderCatalogModels,
+  findCatalogModelByIdOrRequest,
   findDisallowedRetryCodes,
   formatGatewayProtocolsShort,
   getProviderEnabledProtocols,
   getStrategyOptions,
   hasMixedRouteProtocolsForModel,
+  isCachedModelSafelyRoutable,
   isProviderCredentialReady,
+  isRemoteModelCompatibleWithProtocol,
+  resolveRemoteModelExecutableProtocols,
   type GatewayDraft,
   type GatewayListItem,
   type ProviderAdapterInfo,
@@ -77,14 +82,26 @@ function parseMatrixRowIndex(rowId: string): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : -1;
 }
 
-function buildRouteModelOptions(
+export function buildRouteModelOptions(
   target: GatewayListItem | undefined,
   remoteModels: readonly GatewayRemoteModel[] | undefined,
+  groupProtocol?: GatewayProtocol,
 ): CascadingModelOption[] {
   if (!target) return [];
+  const remote = remoteModels ?? collectProviderCachedModels(target) ?? [];
   const byUpstream = new Map<string, CascadingModelOption>();
+  const blockedDeclaredIds = new Set<string>();
   for (const m of collectProviderCatalogModels(target)) {
     const upstreamId = m.requestModel?.trim() || m.id;
+    const catalogMatch = findCatalogModelByIdOrRequest(m, remote);
+    if (catalogMatch) {
+      const compatible = m.protocols.filter((p) => isRemoteModelCompatibleWithProtocol(catalogMatch, p));
+      if (compatible.length === 0) {
+        blockedDeclaredIds.add(upstreamId);
+        blockedDeclaredIds.add(m.id);
+        continue;
+      }
+    }
     if (!byUpstream.has(upstreamId)) {
       byUpstream.set(upstreamId, {
         id: upstreamId,
@@ -94,16 +111,48 @@ function buildRouteModelOptions(
       });
     }
   }
-  for (const rm of remoteModels ?? []) {
-    if (!byUpstream.has(rm.id)) {
-      byUpstream.set(rm.id, {
-        id: rm.id,
-        ...(rm.name && rm.name !== rm.id ? { label: rm.name } : {}),
-        ...(rm.contextLength ? { contextLength: rm.contextLength } : {}),
-      });
-    }
+  for (const rm of remote) {
+    if (byUpstream.has(rm.id) || blockedDeclaredIds.has(rm.id)) continue;
+    const execProtos = resolveRemoteModelExecutableProtocols(rm);
+    if (execProtos !== null && execProtos.length === 0) continue;
+    if (execProtos !== null && !isCachedModelSafelyRoutable(rm, target, groupProtocol)) continue;
+    byUpstream.set(rm.id, {
+      id: rm.id,
+      ...(rm.name && rm.name !== rm.id ? { label: rm.name } : {}),
+      ...(rm.contextLength ? { contextLength: rm.contextLength } : {}),
+    });
   }
   return Array.from(byUpstream.values());
+}
+
+export function isRouteModelBlockedForTarget(
+  modelId: string,
+  target: GatewayListItem | undefined,
+  remoteModels: readonly GatewayRemoteModel[] | undefined,
+  groupProtocol?: GatewayProtocol,
+): "non-executable" | "unmapped" | null {
+  const trimmed = modelId.trim();
+  if (!trimmed || !target) return null;
+  const remote = remoteModels ?? collectProviderCachedModels(target) ?? [];
+  if (remote.length === 0) return null;
+  const declared = collectProviderCatalogModels(target);
+  const matchingDeclared = declared.filter((m) => m.id === trimmed || (m.requestModel?.trim() || m.id) === trimmed);
+  if (matchingDeclared.length > 0) {
+    for (const m of matchingDeclared) {
+      const match = findCatalogModelByIdOrRequest(m, remote);
+      if (!match) return null;
+      const compatible = m.protocols.filter((p) => isRemoteModelCompatibleWithProtocol(match, p));
+      if (compatible.length > 0) return null;
+      const exec = resolveRemoteModelExecutableProtocols(match);
+      return exec !== null && exec.length === 0 ? "non-executable" : "unmapped";
+    }
+  }
+  const catalogMatch = remote.find((rm) => rm.id === trimmed);
+  if (!catalogMatch) return null;
+  const exec = resolveRemoteModelExecutableProtocols(catalogMatch);
+  if (exec !== null && exec.length === 0) return "non-executable";
+  if (exec !== null && !isCachedModelSafelyRoutable(catalogMatch, target, groupProtocol)) return "unmapped";
+  return null;
 }
 
 /**
@@ -209,6 +258,8 @@ export function ModelGroupForm({
   const [cachedByProvider, setCachedByProvider] = useState<Record<string, GatewayRemoteModel[]>>({});
   const [batchImportOpen, setBatchImportOpen] = useState(false);
   const fetchedKeysRef = useRef(new Set<string>());
+  const inFlightKeysRef = useRef(new Map<string, number>());
+  const fetchSeqRef = useRef(0);
 
   useEffect(() => {
     setExpandedRowIds({});
@@ -252,24 +303,42 @@ export function ModelGroupForm({
   useEffect(() => {
     if (!bridge || !routeProviderKey) return;
     let cancelled = false;
+    const started: Array<{ key: string; token: number }> = [];
     const targets = routeProviderKey.split("|").map((token) => {
       const idx = token.indexOf("@");
       return { id: token.slice(0, idx), key: token };
     });
     for (const { id, key } of targets) {
-      if (fetchedKeysRef.current.has(key)) continue;
-      fetchedKeysRef.current.add(key);
+      if (fetchedKeysRef.current.has(key) || inFlightKeysRef.current.has(key)) continue;
+      const reqToken = ++fetchSeqRef.current;
+      inFlightKeysRef.current.set(key, reqToken);
+      started.push({ key, token: reqToken });
       void bridge
         .invoke<GatewayListItem>("gateways.get", { id, autoRefresh: false })
         .then((full) => {
-          if (cancelled || !full.cachedModels) return;
-          setCachedByProvider((prev) => ({ ...prev, [id]: full.cachedModels!.models }));
+          if (inFlightKeysRef.current.get(key) === reqToken) {
+            inFlightKeysRef.current.delete(key);
+          }
+          if (cancelled) return;
+          fetchedKeysRef.current.add(key);
+          const models = collectProviderCachedModels(full);
+          if (!models) return;
+          setCachedByProvider((prev) => ({ ...prev, [id]: models }));
         })
         .catch(() => {
-          fetchedKeysRef.current.delete(key);
+          if (inFlightKeysRef.current.get(key) === reqToken) {
+            inFlightKeysRef.current.delete(key);
+          }
         });
     }
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      for (const { key, token } of started) {
+        if (inFlightKeysRef.current.get(key) === token) {
+          inFlightKeysRef.current.delete(key);
+        }
+      }
+    };
   }, [bridge, routeProviderKey]);
 
   const enabledRoutes = referencedRoutes.filter((r) => r.enabled && r.gatewayId);
@@ -725,10 +794,9 @@ export function ModelGroupForm({
           const route = routes[idx];
           if (!route) return null;
           const target = route.gatewayId ? byId.get(route.gatewayId) : undefined;
-          const modelOptions = buildRouteModelOptions(
-            target,
-            target ? cachedByProvider[target.id] : undefined,
-          );
+          const targetRemote = target ? (cachedByProvider[target.id] ?? collectProviderCachedModels(target)) : undefined;
+          const effectiveGroupProto = handlers.isVirtualModel ? undefined : draft.protocol;
+          const modelOptions = buildRouteModelOptions(target, targetRemote, effectiveGroupProto);
           return (
             <div className="gate-chain-fields" data-route-editor={row.id}>
               <Select
@@ -746,7 +814,21 @@ export function ModelGroupForm({
                   mono
                   clearable
                   placeholder={gt("gate.group.route.modelPh")}
-                  onChange={(val) => handlers.onUpdate(idx, { model: val })}
+                  onChange={(val) => {
+                    const blockedReason = isRouteModelBlockedForTarget(val, target, targetRemote, effectiveGroupProto);
+                    if (blockedReason) {
+                      onHealthError(
+                        gt(
+                          blockedReason === "non-executable"
+                            ? "gate.group.route.modelNonExecBlocked"
+                            : "gate.group.route.modelUnmappedBlocked",
+                          { model: val.trim() },
+                        ),
+                      );
+                      return;
+                    }
+                    handlers.onUpdate(idx, { model: val });
+                  }}
                 />
               </div>
             </div>

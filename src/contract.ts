@@ -165,7 +165,9 @@ export function isOpenCodeGoUpstream(value?: string): boolean {
 
 export function openCodeGoBaseUrl(value: string): string {
   const url = new URL(value);
-  return url.origin + url.pathname.replace(/\/+$/, "").replace(/\/(?:openai|anthropic)(?:\/v1)?$|\/v1$/, "");
+  return url.origin + url.pathname
+    .replace(/\/+$/, "")
+    .replace(/\/(?:openai|anthropic)(?:\/v1)?$|\/google(?:\/v1beta|\/v1)?$|\/v1(?:beta)?$/, "");
 }
 
 export type QuotaAdapterGateway = Partial<Pick<ProviderGateway, "adapter" | "protocol" | "upstreamUrl" | "authMode" | "endpoints">>;
@@ -367,6 +369,7 @@ export interface GatewayListItem {
   quota?: GatewayQuotaSnapshot;
   cachedModelsMeta?: GatewayCachedModelsMeta;
   cachedModels?: GatewayCachedModels;
+  cachedModelsByProtocol?: Partial<Record<GatewayProtocol, GatewayCachedModels>>;
 }
 
 export interface GatewayQuotaQueryInput {

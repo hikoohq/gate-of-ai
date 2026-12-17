@@ -7,16 +7,20 @@ import { proxyCredentialSecrets } from "@hikoo-core/ai-tide-core/net";
 import type { PluginEventBus } from "@hikoo-core/ai-tide-core/plugin";
 import { includeJsonEscapes, redactSecrets, sanitizeAdapterPlan, sanitizeResponseHeadersForAdapter } from "./adapter-http.js";
 import { groupRoutes } from "./groups.js";
-import type { AdapterHttpResponse, AdapterRegistry } from "./adapters.js";
+import type { AdapterRegistry } from "./adapters.js";
 import { OPENCODE_GO_ADAPTER, usesOpenCodeGoQuota } from "./contract.js";
 import type {
   GatewayListItem, GatewayProviderHealth, GatewayQuotaQueryInput, GatewayQuotaQueryResult, GatewayQuotaSnapshot, GatewayQuotaState,
 } from "./contract.js";
 import { isOpenRouterManagementGateway, type Gateways } from "./gateways.js";
 import type { HealthTracker } from "./health.js";
-import { isIsoTimestamp, isUnifiedQuotaRejected, isWindowActive, parseQuotaResponseHeaders, quotaNumber, SHORT_WINDOW_KEYS } from "./quota-headers.js";
+import { isUnifiedQuotaRejected, isWindowActive, parseQuotaResponseHeaders, quotaNumber, SHORT_WINDOW_KEYS } from "./quota-headers.js";
 import { BurnRateHistory, smartResetRank } from "./quota-analysis.js";
 import { cleanText, mergePeriodicHeaderWindows, QuotaSnapshotStore, quotaFingerprint, quotaValuesSchema, skipsAutomaticQuota } from "./quota-store.js";
+import { parseOpenRouterCredits, quotaBody, quotaQueryWindows, type QuotaValues } from "./quota-parsers.js";
+import { validateConsoleUrl, type ConsoleGateway } from "./provider-adapters/base.js";
+import { regionalConsoleUrl } from "./provider-adapters/declarative.js";
+import { chinaAndLocalProviders } from "./provider-adapters/presets/cn-and-local-providers.js";
 import type { SettingsStore } from "./settings.js";
 import { blockRedirect, dispatchUpstreamRequest, readBoundedBody } from "./transport.js";
 import { classifyUpstreamError, UPSTREAM_QUOTA_EXHAUSTED, upstreamHeaders } from "./upstream.js";
@@ -36,7 +40,11 @@ const quotaTiming = {
 const NO_QUOTA_DATA = "上游未返回可用的额度信息。";
 const statePriority: Record<GatewayQuotaState, number> = { unsupported: 0, unknown: 1, ok: 2, low: 3, rate_limited: 4, exhausted: 5 };
 
-export type QuotaValues = Omit<GatewayQuotaSnapshot, "scope" | "scopeId" | "gatewayId" | "source" | "checkedAt">;
+export {
+  parseDeepSeekQuota, parseLiteLlmQuota, parseMiniMaxQuota, parseMoonshotQuota, parseNewApiQuota,
+  parseOpenCodeGoQuota, parseOpenRouterCredits, parseOpenRouterQuota, parseProviderBalance, parseStepFunQuota,
+  type QuotaValues,
+} from "./quota-parsers.js";
 type QuotaGateway = Gateway | GatewayListItem;
 type QuotaProvider = ProviderGateway | GatewayListItem;
 type Catalog = ReadonlyMap<string, QuotaGateway>;
@@ -50,267 +58,24 @@ interface QuotaQuery {
 type QuotaTrackerOptions = Partial<typeof quotaTiming> & { onPersistenceError?: () => void };
 type QuotaWaiter = { id: string; resume: (acquired: boolean) => void; priority: boolean };
 
-const isFiniteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
-const isNonnegativeNumber = (value: unknown): value is number => isFiniteNumber(value) && value >= 0;
-const asRecord = (value: unknown): Record<string, unknown> | undefined =>
-  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+function siliconflowConsole(gateway: ConsoleGateway): string | undefined {
+  if (gateway.adapter !== "siliconflow") return undefined;
+  return regionalConsoleUrl(gateway.upstreamUrl, chinaAndLocalProviders.siliconflow.regionalConsoleUrls);
+}
+
+function builtinConsoleUrl(adapters: AdapterRegistry, gateway: QuotaProvider): string | undefined {
+  const adapter = adapters.builtin(gateway);
+  if (!adapter) return undefined;
+  const resolved = adapter.resolveConsoleUrl(gateway);
+  const fallback = adapters.builtinInfo(gateway)?.consoleUrl;
+  if (fallback !== undefined && fallback !== adapter.info.consoleUrl && resolved === validateConsoleUrl(adapter.info.consoleUrl)) {
+    return validateConsoleUrl(fallback);
+  }
+  return resolved;
+}
 
 function safeMessage(message: string, secrets: Secrets = []): string {
   return cleanText(message, secrets).slice(0, 240);
-}
-
-function quotaBody(body: string): Record<string, unknown> | undefined {
-  try { return asRecord(JSON.parse(body)); } catch { return undefined; }
-}
-
-const goWindows = [["rolling", "5h", 300], ["weekly", "7d", 10080], ["monthly", "30d", 43200]] as const;
-
-function openCodeGoReset(window: Record<string, unknown>): string | undefined {
-  const raw = window.resetsAt ?? window.resetAt ?? window.resets_at ?? window.reset_at;
-  if (isIsoTimestamp(raw)) return raw;
-  const epoch = quotaNumber(raw);
-  const seconds = quotaNumber(window.resetInSec ?? window.reset_in_sec);
-  const at = epoch !== undefined && epoch > 0 ? (epoch < 1e12 ? epoch * 1000 : epoch)
-    : seconds !== undefined && seconds >= 0 ? Math.round(Date.now() / 1000 + seconds) * 1000 : NaN;
-  const date = new Date(at);
-  return Number.isFinite(date.valueOf()) ? date.toISOString() : undefined;
-}
-
-export function parseOpenCodeGoQuota(response: AdapterHttpResponse): QuotaValues {
-  const body = quotaBody(response.body);
-  if (!body) return { state: "unknown", errorKind: "parse" };
-  const data = [body, asRecord(body.data)].flatMap(root => root ? [asRecord(root.usage), asRecord(root.windows), root] : [])
-    .find(root => root && goWindows.some(([name]) => name in root));
-  const windows: NonNullable<QuotaValues["windows"]> = [];
-  for (const [name, key, windowMinutes] of goWindows) {
-    const window = asRecord(data?.[name]);
-    if (!window) continue;
-    const percent = quotaNumber(window.usedPercent ?? window.used_percent ?? window.usagePercent ?? window.percentUsed ?? window.percent);
-    const fraction = quotaNumber(window.usedFraction ?? window.used_fraction);
-    const remainingPercent = quotaNumber(window.remainingPercent ?? window.remaining_percent);
-    const used = quotaNumber(window.used), limit = quotaNumber(window.limit);
-    const amounts = used !== undefined && used >= 0 && limit !== undefined && limit > 0
-      ? { remaining: Math.max(0, limit - used), limit } : undefined;
-    const useAmounts = percent === undefined && fraction === undefined && remainingPercent === undefined && amounts;
-    const usedPercent = percent ?? (fraction !== undefined ? 100 * fraction : remainingPercent !== undefined ? 100 - remainingPercent
-      : useAmounts ? 100 * (1 - useAmounts.remaining / useAmounts.limit) : undefined);
-    if (usedPercent === undefined) continue;
-    windows.push({ key, windowMinutes, usedPercent: Math.max(0, Math.min(100, usedPercent)),
-      ...(useAmounts || { unit: "percent" }), resetsAt: openCodeGoReset(window) });
-  }
-  if (windows.length) return { windows, state: classifyQuotaState({ windows }) };
-  const headers = parseQuotaResponseHeaders(new Headers(response.headers), { status: response.status });
-  if (headers && headers.state !== "rate_limited") return headers;
-  return { state: "unknown", errorKind: headers ? "transient" : "parse" };
-}
-
-export function parseOpenRouterCredits(body: string): number | undefined {
-  const data = asRecord(quotaBody(body)?.data);
-  if (isNonnegativeNumber(data?.total_credits) && isNonnegativeNumber(data?.total_usage)) {
-    return data.total_credits - data.total_usage;
-  }
-}
-
-const siliconflowConsole = (gateway: Pick<QuotaProvider, "adapter" | "upstreamUrl">) => {
-  if (gateway.adapter !== "siliconflow" || !gateway.upstreamUrl || !URL.canParse(gateway.upstreamUrl)) return;
-  const host = new URL(gateway.upstreamUrl).hostname.toLowerCase();
-  if (host === "api.siliconflow.cn") return "https://cloud.siliconflow.cn";
-  if (host === "api.siliconflow.com" || host === "api.ap.siliconflow.com") return "https://cloud.siliconflow.com";
-};
-
-function regionalConsoleUrl(gateway: Pick<QuotaProvider, "adapter" | "upstreamUrl">, fallback?: string): string | undefined {
-  const siliconflowUrl = siliconflowConsole(gateway);
-  if (siliconflowUrl) return siliconflowUrl;
-  const url = gateway.upstreamUrl;
-  if (url && URL.canParse(url)) {
-    const host = new URL(url).hostname.toLowerCase();
-    if (gateway.adapter === "minimax" && (host === "api.minimaxi.com" || host === "www.minimaxi.com")) {
-      return "https://platform.minimaxi.com/user-center/payment/balance";
-    }
-    if (gateway.adapter === "bigmodel" && host === "api.z.ai") return "https://z.ai/manage-apikey/billing";
-    if (gateway.adapter === "moonshot" && host.endsWith(".moonshot.ai")) return "https://platform.moonshot.ai/console/account";
-    if (gateway.adapter === "stepfun" && host.endsWith(".stepfun.ai")) return "https://platform.stepfun.ai";
-    if (gateway.adapter === "volcengine-ark" && host.endsWith(".bytepluses.com")) return "https://console.byteplus.com/ark";
-    if (gateway.adapter === "dashscope" && (host === "dashscope-intl.aliyuncs.com" || host === "dashscope-us.aliyuncs.com")) {
-      return "https://modelstudio.console.alibabacloud.com";
-    }
-  }
-  if (!fallback || !/^https:\/\//i.test(fallback) || !URL.canParse(fallback)) return;
-  const { username, password } = new URL(fallback);
-  if (!username && !password) return fallback;
-}
-
-export function parseOpenRouterQuota(body: string): QuotaValues {
-  const root = quotaBody(body);
-  const data = asRecord(root?.data) ?? root;
-  const { limit_remaining: keyRemaining, limit: keyLimit, usage, limit_reset: reset } = data ?? {};
-  const budget = asRecord(data?.effective_budget);
-  const budgetRemaining = budget?.remaining_usd;
-  const remaining = isFiniteNumber(budgetRemaining)
-    ? (isFiniteNumber(keyRemaining) ? Math.min(keyRemaining, budgetRemaining) : budgetRemaining)
-    : keyRemaining;
-  const limit = keyLimit ?? budget?.limit_usd;
-  const resetsAt = isIsoTimestamp(reset) ? { resetsAt: reset } : {};
-
-  if (isFiniteNumber(remaining)) {
-    const cap = isNonnegativeNumber(limit) ? { limit } : {};
-    return {
-      state: classifyQuotaState({ remaining, ...cap, lowBalanceThreshold: 1 }),
-      remaining: Math.max(0, remaining), unit: "usd", ...resetsAt,
-      ...cap,
-    };
-  }
-  if (keyLimit === null && isNonnegativeNumber(usage)) {
-    return { state: "ok", unit: "usd", ...resetsAt, message: "无单 Key 限额（已用 $" + usage.toFixed(2) + "）" };
-  }
-  return { state: "unknown", ...resetsAt };
-}
-
-function currencyBalance(remaining: number, unit: "cny" | "usd"): QuotaValues {
-  return { state: classifyQuotaState({ remaining, lowBalanceThreshold: unit === "cny" ? 5 : 1 }),
-    remaining: Math.max(0, remaining), unit };
-}
-
-export function parseProviderBalance(
-  body: string, field: string, unit: "usd" | "cny", divisor = 1,
-): QuotaValues {
-  const amount = quotaNumber(quotaBody(body)?.[field]);
-  return amount === undefined ? { state: "unknown" } : currencyBalance(amount / divisor, unit);
-}
-
-export function parseNewApiQuota(body: string): QuotaValues {
-  const root = quotaBody(body);
-  const data = root?.code === true ? asRecord(root.data) : undefined;
-  const account = asRecord(data?.user_quota);
-  const quota = data?.unlimited_quota === true ? account : data;
-  const remaining = quotaNumber(quota?.total_available);
-  const limit = quotaNumber(data?.total_granted);
-  if (remaining === undefined) return { state: "unknown" };
-  return {
-    state: classifyQuotaState({ remaining }),
-    remaining: Math.max(0, remaining),
-    ...(quota === data && limit !== undefined && limit >= 0 ? { limit } : {}),
-    unit: "credits",
-  };
-}
-
-export function parseLiteLlmQuota(body: string): QuotaValues {
-  const info = asRecord(quotaBody(body)?.info);
-  const limit = quotaNumber(info?.max_budget);
-  const used = quotaNumber(info?.spend);
-  if (limit === undefined || limit <= 0 || used === undefined || used < 0) return { state: "unknown" };
-  return { ...currencyBalance(limit - used, "usd"), limit };
-}
-
-export function parseDeepSeekQuota(body: string): QuotaValues {
-  const root = quotaBody(body);
-  const infos = root?.balance_infos;
-  const balances = Array.isArray(infos) ? infos.flatMap((value: unknown) => {
-    const row = asRecord(value), remaining = quotaNumber(row?.total_balance);
-    if (remaining === undefined || (row?.currency !== "CNY" && row?.currency !== "USD")) return [];
-    return [{ remaining, unit: row.currency === "CNY" ? "cny" as const : "usd" as const,
-      granted: quotaNumber(row.granted_balance), topped: quotaNumber(row.topped_up_balance) }];
-  }) : [];
-  const visible = balances.some(row => row.remaining > 0) ? balances.filter(row => row.remaining !== 0) : balances;
-  const balance = visible.find(row => row.remaining > 0) ?? visible[0];
-  if (balance) {
-    const balanceBreakdown = visible.flatMap(({ unit, remaining, granted, topped }) => [
-      ...(visible.length > 1 ? [{ label: "钱包余额", amount: remaining, unit }] : []),
-      ...(granted !== undefined ? [{ label: "赠金", amount: granted, unit, kind: "grant" as const }] : []),
-      ...(topped !== undefined ? [{ label: "充值", amount: topped, unit, kind: "cash" as const }] : []),
-    ]).slice(0, 8);
-    return { ...currencyBalance(balance.remaining, balance.unit),
-      ...(balanceBreakdown.length && { balanceBreakdown }),
-      ...(root?.is_available === false && balance.remaining > 0 && { message: "上游当前不可用，余额仍有剩余。" }) };
-  }
-  if (root?.is_available === false) return { state: "exhausted", remaining: 0 };
-  return { state: root?.is_available === true && (infos == null || (Array.isArray(infos) && infos.length === 0)) ? "ok" : "unknown" };
-}
-
-export function parseMiniMaxQuota(body: string): QuotaValues {
-  const root = quotaBody(body);
-  const code = quotaNumber(asRecord(root?.base_resp)?.status_code);
-  if (code !== undefined && code !== 0) {
-    if (code === 1008) return { state: "exhausted", remaining: 0, message: "MiniMax 账户余额不足。" };
-    if (code === 1004) {
-      return {
-        state: "unknown",
-        errorKind: "auth",
-        message: "MiniMax Token Plan 鉴权失败：请确认使用订阅套餐 Key 且国内(.com)/国际(.io)区一致（普通按量 Key 不支持该查询接口）。",
-      };
-    }
-    return { state: "unknown", errorKind: "parse" };
-  }
-  if (!Array.isArray(root?.model_remains)) return { state: "unknown", errorKind: "parse" };
-  const windows = root.model_remains.slice(0, 8).flatMap((entry: unknown) => {
-    const row = asRecord(entry);
-    const group = row?.model_name === "general" ? "text" : row?.model_name;
-    if (typeof group !== "string" || !/^[a-z0-9-]{1,32}$/.test(group)) return [];
-    return ([
-      ["5h", 300, row?.current_interval_remaining_percent, row?.current_interval_total_count, row?.current_interval_usage_count, row?.end_time],
-      ["7d", 10080, row?.current_weekly_remaining_percent, row?.current_weekly_total_count, row?.current_weekly_usage_count, row?.weekly_end_time],
-    ] as const).flatMap(([key, windowMinutes, percent, totalCount, remainingCount, end]) => {
-      let remaining = quotaNumber(percent);
-      if (remaining === undefined) {
-        const total = quotaNumber(totalCount), left = quotaNumber(remainingCount);
-        if (total !== undefined && total > 0 && left !== undefined && left >= 0) {
-          remaining = Math.max(0, Math.min(100, Math.round((left / total) * 1000) / 10));
-        }
-      }
-      const reset = quotaNumber(end);
-      if (remaining === undefined || remaining < 0 || remaining > 100) return [];
-      const date = new Date(reset ?? 0);
-      return [{ key: group + "-" + key, group, windowMinutes, usedPercent: Math.round((100 - remaining) * 10) / 10, unit: "percent" as const,
-        ...(remaining < 100 && reset && reset > 0 && !Number.isNaN(date.getTime()) && { resetsAt: date.toISOString() }) }];
-    });
-  });
-  return { state: classifyQuotaState({ windows: quotaQueryWindows(windows) }), windows };
-}
-
-export function parseMoonshotQuota(body: string, upstreamUrl?: string): QuotaValues {
-  const data = asRecord(quotaBody(body)?.data);
-  const remaining = quotaNumber(data?.available_balance);
-  if (remaining === undefined) return { state: "unknown", errorKind: "parse" };
-  const international = upstreamUrl && URL.canParse(upstreamUrl) && new URL(upstreamUrl).hostname.endsWith(".moonshot.ai");
-  const unit = international ? "usd" as const : "cny" as const;
-  const cash = quotaNumber(data?.cash_balance);
-  const voucher = quotaNumber(data?.voucher_balance);
-  const balanceBreakdown = [
-    ...(cash !== undefined ? [{ label: "现金余额", amount: cash, unit, kind: "cash" as const }] : []),
-    ...(voucher !== undefined ? [{ label: "代金券", amount: voucher, unit, kind: "grant" as const }] : []),
-  ];
-  return {
-    ...currencyBalance(remaining, unit),
-    ...(balanceBreakdown.length ? { balanceBreakdown } : {}),
-  };
-}
-
-export function parseStepFunQuota(body: string, upstreamUrl?: string): QuotaValues {
-  const root = quotaBody(body);
-  const data = asRecord(root?.data) ?? root;
-  const international = upstreamUrl && URL.canParse(upstreamUrl) && new URL(upstreamUrl).hostname.endsWith(".stepfun.ai");
-  const unit = international ? "usd" as const : "cny" as const;
-  const remaining = quotaNumber(data?.balance);
-  const cash = quotaNumber(data?.total_cash_balance);
-  const voucher = quotaNumber(data?.total_voucher_balance);
-  const balanceBreakdown = [
-    ...(cash !== undefined ? [{ label: "现金余额", amount: cash, unit, kind: "cash" as const }] : []),
-    ...(voucher !== undefined ? [{ label: "代金券", amount: voucher, unit, kind: "grant" as const }] : []),
-  ];
-  if (data?.type === "postpaid") {
-    return {
-      state: "ok",
-      unit,
-      ...(remaining !== undefined && remaining >= 0 ? { remaining } : {}),
-      ...(balanceBreakdown.length ? { balanceBreakdown } : {}),
-      message: "后付费账户（按量计费）",
-    };
-  }
-  if (remaining === undefined) return { state: "unknown", errorKind: "parse" };
-  return {
-    ...currencyBalance(remaining, unit),
-    ...(balanceBreakdown.length ? { balanceBreakdown } : {}),
-  };
 }
 
 function snapshot(
@@ -324,11 +89,6 @@ function snapshot(
 
 function balanceFields({ remaining, limit, unit }: GatewayQuotaSnapshot) {
   return { ...(remaining !== undefined ? { remaining } : {}), ...(limit !== undefined ? { limit } : {}), ...(unit ? { unit } : {}) };
-}
-
-function quotaQueryWindows(windows?: GatewayQuotaSnapshot["windows"]) {
-  const text = windows?.filter(window => window.group === "text");
-  return text?.length ? text : windows;
 }
 
 function periodicExhaustionReset(snapshot?: GatewayQuotaSnapshot): number | undefined {
@@ -534,7 +294,7 @@ export class QuotaTracker {
     if (gateway.entryKind !== "group") {
       const now = Date.now();
       const cached = this.providerSnapshot(gateway.id, includeHeaders, now, gateway);
-      const consoleUrl = cached?.consoleUrl ?? regionalConsoleUrl(gateway, this.adapters.builtinInfo(gateway)?.consoleUrl);
+      const consoleUrl = cached?.consoleUrl ?? builtinConsoleUrl(this.adapters, gateway);
       if (cached) {
         const burnRate = !cached.stale && !cached.errorKind ? this.burnRates.get(gateway.id)?.predict(now) : undefined;
         return { ...cached, ...(consoleUrl && { consoleUrl }), ...(burnRate && { burnRate }) };
@@ -1015,7 +775,7 @@ export class QuotaTracker {
       secrets = includeJsonEscapes([apiKey, managementKey]);
       const adapter = await this.adapters.resolveQuota(gateway);
       if (!adapter) return unknown("未找到供应商适配器。");
-      const resolvedConsoleUrl = regionalConsoleUrl(gateway, adapter.info.consoleUrl);
+      const resolvedConsoleUrl = adapter.resolveConsoleUrl(gateway);
       const unsupported = (): QuotaQuery => ({ values: { state: "unsupported", consoleUrl: resolvedConsoleUrl }, secrets });
       if (!adapter.planQuotaQuery || !adapter.parseQuota) {
         return unsupported();

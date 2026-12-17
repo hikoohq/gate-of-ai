@@ -1,16 +1,18 @@
-import type { LookupFunction } from "node:net";
 import {
   forbidden,
   GATEWAY_PROVIDER_ADAPTER_CAPABILITY,
+  isExecutableGatewayProtocol,
+  isProviderUpstreamProtocol,
   invalidArgument,
   type CapabilityProviderInfo,
   type PluginHostBridge,
   type PluginLogger,
+  type ProviderAdapterGatewaySnapshot,
   type ProviderErrorClassification,
   type ProviderModelListParseResult,
   type ProviderRequestPlan,
 } from "@hikoo-core/ai-law-contracts";
-import type { GatewayProtocol, ProviderGateway } from "@hikoo-core/ai-scroll-spec";
+import type { ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { nonEmptyStringSchema, z } from "@hikoo-core/ai-tide-core";
 import type { PluginEventBus } from "@hikoo-core/ai-tide-core/plugin";
 import {
@@ -22,44 +24,15 @@ import {
   sanitizeResponseHeadersForAdapter,
 } from "./adapter-http.js";
 import {
-  BUILTIN_ADAPTERS, BUILTIN_BY_ID, builtinAdapterFor, defaultAdapterIdForProtocol, normalizeRemoteModels,
-} from "./adapter-presets.js";
+  BUILTIN_ADAPTERS, BUILTIN_BY_ID, builtinAdapterFor, defaultAdapterIdForProtocol,
+} from "./provider-adapters/index.js";
+import { BaseProviderAdapter, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan, type ResolvedProviderAdapter } from "./provider-adapters/base.js";
+import { catalogRecord, normalizeRemoteModels } from "./provider-adapters/catalog-parse.js";
 import { OPENCODE_GO_ADAPTER, isLegacyOpenCodeGo, type ProviderAdapterInfo, type QuotaAdapterGateway } from "./contract.js";
 import type { LocalAdapterStore } from "./local-adapters.js";
 
 const ADAPTER_RPC_TIMEOUT_MS = 5_000;
-const VALID_PROTOCOLS: ReadonlySet<string> = new Set([
-  "openai-chat",
-  "openai-responses",
-  "anthropic-messages",
-]);
-
-export interface AdapterRequestPlan extends ProviderRequestPlan {
-  authScheme?: "bearer";
-}
-
-export interface AdapterHttpResponse {
-  status: number;
-  headers: Record<string, string>;
-  body: string;
-}
-
-export interface ResolvedProviderAdapter {
-  readonly info: ProviderAdapterInfo;
-  readonly isExternal: boolean;
-  readonly pluginId?: string;
-  planListModels(gateway: ProviderGateway, cursor?: string): Promise<AdapterRequestPlan>;
-  parseModels(gateway: ProviderGateway, response: AdapterHttpResponse): Promise<ProviderModelListParseResult>;
-  planQuotaQuery?(gateway: ProviderGateway): Promise<AdapterRequestPlan | undefined>;
-  resolveQuotaLookup?(url: string): Promise<LookupFunction>;
-  parseQuota?(gateway: ProviderGateway, response: AdapterHttpResponse): Promise<unknown>;
-  classifyError(
-    gateway: ProviderGateway,
-    status: number,
-    headers: Headers,
-    bodySnippet: string,
-  ): Promise<ProviderErrorClassification>;
-}
+export type { AdapterHeaderContext, AdapterHttpResponse, AdapterRequestPlan, ResolvedProviderAdapter } from "./provider-adapters/base.js";
 
 function withTimeout<T>(work: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -100,6 +73,20 @@ function parseOptionalHttpUrl(raw: unknown, httpsOnly = false): string | undefin
   return undefined;
 }
 
+function parseProtocolUrls<Protocol extends string>(
+  value: unknown, isProtocol: (key: unknown) => key is Protocol,
+): Partial<Record<Protocol, string>> | undefined {
+  const record = catalogRecord(value);
+  if (!record) return undefined;
+  const urls: Partial<Record<Protocol, string>> = {};
+  for (const [key, raw] of Object.entries(record)) {
+    if (!isProtocol(key)) continue;
+    const url = parseOptionalHttpUrl(raw);
+    if (url) urls[key] = url;
+  }
+  return Object.keys(urls).length ? urls : undefined;
+}
+
 const VALID_QUOTA_MODES: ReadonlySet<string> = new Set(["balance-api", "rate-limit-headers", "manual-only"]);
 
 function validateExternalInfo(raw: unknown): ProviderAdapterInfo | undefined {
@@ -109,24 +96,17 @@ function validateExternalInfo(raw: unknown): ProviderAdapterInfo | undefined {
   const name = typeof obj.name === "string" ? obj.name.trim() : "";
   if (!id || !/^[a-z0-9][a-z0-9._/-]{0,127}$/.test(id) || !name) return undefined;
   if (!Array.isArray(obj.supportedProtocols) || obj.supportedProtocols.length === 0) return undefined;
-  const supportedProtocols = obj.supportedProtocols.filter(
-    (p): p is GatewayProtocol => typeof p === "string" && VALID_PROTOCOLS.has(p),
-  );
+  const supportedProtocols = obj.supportedProtocols.filter(isExecutableGatewayProtocol);
   if (supportedProtocols.length === 0) return undefined;
+  const defaultEnabledProtocols = Array.isArray(obj.defaultEnabledProtocols)
+    ? [...new Set(obj.defaultEnabledProtocols.filter(isExecutableGatewayProtocol).filter(protocol => supportedProtocols.includes(protocol)))]
+    : undefined;
   const caps = obj.capabilities && typeof obj.capabilities === "object" && !Array.isArray(obj.capabilities)
     ? (obj.capabilities as Record<string, unknown>)
     : {};
   const defaultUpstreamUrl = parseOptionalHttpUrl(obj.defaultUpstreamUrl);
-  let protocolUpstreamUrls: ProviderAdapterInfo["protocolUpstreamUrls"];
-  if (obj.protocolUpstreamUrls && typeof obj.protocolUpstreamUrls === "object" && !Array.isArray(obj.protocolUpstreamUrls)) {
-    const mapped: Partial<Record<GatewayProtocol, string>> = {};
-    for (const [proto, val] of Object.entries(obj.protocolUpstreamUrls as Record<string, unknown>)) {
-      if (!VALID_PROTOCOLS.has(proto)) continue;
-      const clean = parseOptionalHttpUrl(val);
-      if (clean) mapped[proto as GatewayProtocol] = clean;
-    }
-    if (Object.keys(mapped).length > 0) protocolUpstreamUrls = mapped;
-  }
+  const protocolUpstreamUrls = parseProtocolUrls(obj.protocolUpstreamUrls, isExecutableGatewayProtocol);
+  const upstreamProtocolUrls = parseProtocolUrls(obj.upstreamProtocolUrls, isProviderUpstreamProtocol);
   let regionalEndpoints: ProviderAdapterInfo["regionalEndpoints"];
   if (Array.isArray(obj.regionalEndpoints)) {
     const regions = obj.regionalEndpoints.slice(0, 12).flatMap((entry) => {
@@ -136,16 +116,7 @@ function validateExternalInfo(raw: unknown): ProviderAdapterInfo | undefined {
       const label = typeof row.label === "string" ? row.label.trim() : "";
       const upstreamUrl = parseOptionalHttpUrl(row.upstreamUrl);
       if (!regionId || !label || !upstreamUrl) return [];
-      let regionProtoUrls: Partial<Record<GatewayProtocol, string>> | undefined;
-      if (row.protocolUpstreamUrls && typeof row.protocolUpstreamUrls === "object" && !Array.isArray(row.protocolUpstreamUrls)) {
-        const mapped: Partial<Record<GatewayProtocol, string>> = {};
-        for (const [proto, val] of Object.entries(row.protocolUpstreamUrls as Record<string, unknown>)) {
-          if (!VALID_PROTOCOLS.has(proto)) continue;
-          const clean = parseOptionalHttpUrl(val);
-          if (clean) mapped[proto as GatewayProtocol] = clean;
-        }
-        if (Object.keys(mapped).length > 0) regionProtoUrls = mapped;
-      }
+      const regionProtoUrls = parseProtocolUrls(row.protocolUpstreamUrls, isExecutableGatewayProtocol);
       return [{ id: regionId, label, upstreamUrl, ...(regionProtoUrls ? { protocolUpstreamUrls: regionProtoUrls } : {}) }];
     });
     if (regions.length > 0) regionalEndpoints = regions;
@@ -191,9 +162,12 @@ function validateExternalInfo(raw: unknown): ProviderAdapterInfo | undefined {
     id,
     name,
     supportedProtocols,
+    ...(defaultEnabledProtocols ? { defaultEnabledProtocols } : {}),
+    ...(typeof obj.sharedAuthHeader === "boolean" ? { sharedAuthHeader: obj.sharedAuthHeader } : {}),
     ...(egress.success ? { egress: egress.data } : {}),
     ...(defaultUpstreamUrl ? { defaultUpstreamUrl } : {}),
     ...(protocolUpstreamUrls ? { protocolUpstreamUrls } : {}),
+    ...(upstreamProtocolUrls ? { upstreamProtocolUrls } : {}),
     ...(regionalEndpoints ? { regionalEndpoints } : {}),
     ...(quotaMode ? { quotaMode } : {}),
     ...(consoleUrl ? { consoleUrl } : {}),
@@ -214,7 +188,7 @@ function declaresMethod(provider: CapabilityProviderInfo, method: string): boole
   return methods === undefined || methods.includes(method);
 }
 
-function sanitizeGatewaySnapshot(gateway: ProviderGateway) {
+function sanitizeGatewaySnapshot(gateway: AdapterGateway): ProviderAdapterGatewaySnapshot {
   return {
     id: gateway.id,
     name: gateway.name,
@@ -226,8 +200,104 @@ function sanitizeGatewaySnapshot(gateway: ProviderGateway) {
   };
 }
 
+const providerErrorKinds: ReadonlySet<string> = new Set([
+  "ok", "quota_exhausted", "rate_limited", "auth_error", "upstream_error", "client_error",
+]);
+
+class ExternalPluginAdapter extends BaseProviderAdapter {
+  override readonly isExternal = true;
+  override readonly pluginId: string;
+
+  constructor(
+    private readonly provider: CapabilityProviderInfo,
+    info: ProviderAdapterInfo,
+    private readonly host: PluginHostBridge,
+    private readonly logger?: PluginLogger,
+  ) {
+    const queryQuota = info.capabilities.queryQuota
+      && declaresMethod(provider, "providerAdapter.planQuotaQuery")
+      && declaresMethod(provider, "providerAdapter.parseQuota");
+    super({ ...info, source: "plugin", capabilities: { ...info.capabilities, queryQuota } });
+    this.pluginId = provider.pluginId;
+
+    if (queryQuota) {
+      this.planQuotaQuery = gateway => this.call<ProviderRequestPlan | undefined>("providerAdapter.planQuotaQuery", {
+        gateway: sanitizeGatewaySnapshot(gateway),
+      });
+      this.parseQuota = (gateway, response) => this.call("providerAdapter.parseQuota", {
+        gateway: sanitizeGatewaySnapshot(gateway),
+        response,
+      });
+    }
+  }
+
+  private call<T>(method: string, params: Record<string, unknown>): Promise<T> {
+    if (!declaresMethod(this.provider, method)) {
+      throw forbidden(`External adapter "${this.pluginId}" does not declare method "${method}".`);
+    }
+    return withTimeout(
+      this.host.callCapability<T>(GATEWAY_PROVIDER_ADAPTER_CAPABILITY, method, params, { pluginId: this.pluginId }),
+      ADAPTER_RPC_TIMEOUT_MS,
+      `${method}(${this.pluginId})`,
+    );
+  }
+
+  override async planListModels(gateway: AdapterGateway, cursor?: string): Promise<AdapterRequestPlan> {
+    if (!this.info.capabilities.listModels) {
+      throw invalidArgument(`Adapter "${this.info.id}" does not support listing upstream models.`);
+    }
+    return this.call<ProviderRequestPlan>("providerAdapter.planListModels", {
+      gateway: sanitizeGatewaySnapshot(gateway),
+      ...(cursor ? { cursor } : {}),
+    });
+  }
+
+  override async parseModels(gateway: AdapterGateway, response: AdapterHttpResponse): Promise<ProviderModelListParseResult> {
+    const parsed = catalogRecord(await this.call("providerAdapter.parseModels", {
+      gateway: sanitizeGatewaySnapshot(gateway),
+      response,
+    }));
+    if (!parsed) throw invalidArgument(`Adapter "${this.info.id}" returned an invalid model list parse result.`);
+    if (!Array.isArray(parsed.models)) {
+      throw invalidArgument(`Adapter "${this.info.id}" parseModels result is missing models array.`);
+    }
+    const nextCursor = typeof parsed.nextCursor === "string" ? parsed.nextCursor.trim() : "";
+    return { models: normalizeRemoteModels(parsed.models), ...(nextCursor ? { nextCursor } : {}) };
+  }
+
+  override async classifyError(gateway: AdapterGateway, status: number, headers: Headers, bodySnippet: string): Promise<ProviderErrorClassification> {
+    if (this.info.capabilities.classifyError && declaresMethod(this.provider, "providerAdapter.classifyError")) {
+      try {
+        const parsed = catalogRecord(await this.call("providerAdapter.classifyError", {
+          gateway: sanitizeGatewaySnapshot(gateway),
+          status,
+          headers: sanitizeResponseHeadersForAdapter(headers),
+          bodySnippet,
+        }));
+        if (typeof parsed?.kind === "string" && providerErrorKinds.has(parsed.kind) && typeof parsed.retryable === "boolean") {
+          const delay = parsed.retryAfterMs;
+          const retryAfterMs = typeof delay === "number" && Number.isFinite(delay) && delay > 0
+            ? Math.max(1_000, Math.min(600_000, Math.round(delay))) : undefined;
+          const message = typeof parsed.message === "string" ? parsed.message.slice(0, 240) : undefined;
+          return {
+            kind: parsed.kind as ProviderErrorClassification["kind"],
+            retryable: parsed.retryable,
+            ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+            ...(message ? { message } : {}),
+          };
+        }
+      } catch (error) {
+        this.logger?.warn(`External adapter "${this.pluginId}" classifyError failed: ${String(error)}`);
+      }
+    }
+    return defaultClassifyHttpError(status, headers, bodySnippet);
+  }
+}
+
 export class AdapterRegistry {
   private readonly infoCache = new Map<string, ProviderAdapterInfo | null>();
+  private readonly pluginEpochs = new Map<string, number>();
+  private globalEpoch = 0;
 
   constructor(
     private readonly host: PluginHostBridge,
@@ -235,18 +305,28 @@ export class AdapterRegistry {
     private readonly logger?: PluginLogger,
     private readonly localStore?: LocalAdapterStore,
   ) {
-    const clearAll = () => this.infoCache.clear();
+    const clearAll = () => this.invalidateAll();
     const clearOne = (payload: unknown) => {
       const pluginId = payload && typeof payload === "object" ? (payload as { pluginId?: unknown }).pluginId : undefined;
-      if (typeof pluginId === "string" && pluginId) this.infoCache.delete(pluginId);
-      else this.infoCache.clear();
+      if (typeof pluginId === "string" && pluginId) {
+        this.pluginEpochs.set(pluginId, ++this.globalEpoch);
+        this.infoCache.delete(pluginId);
+      } else {
+        clearAll();
+      }
     };
     events.onTopic("throne.registry.changed", clearAll);
     events.onTopic("throne.plugin.updated", clearOne);
   }
 
-  dispose(): void {
+  private invalidateAll(): void {
+    this.globalEpoch++;
+    this.pluginEpochs.clear();
     this.infoCache.clear();
+  }
+
+  dispose(): void {
+    this.invalidateAll();
   }
 
   private async loadExternalInfo(provider: CapabilityProviderInfo): Promise<ProviderAdapterInfo | undefined> {
@@ -257,6 +337,8 @@ export class AdapterRegistry {
       this.infoCache.set(provider.pluginId, null);
       return undefined;
     }
+    const startedAt = this.pluginEpochs.get(provider.pluginId) ?? this.globalEpoch;
+    this.pluginEpochs.set(provider.pluginId, startedAt);
     try {
       const raw = await withTimeout(
         this.host.callCapability<unknown>(
@@ -268,6 +350,7 @@ export class AdapterRegistry {
         ADAPTER_RPC_TIMEOUT_MS,
         `providerAdapter.info(${provider.pluginId})`,
       );
+      if (this.pluginEpochs.get(provider.pluginId) !== startedAt) return undefined;
       const info = validateExternalInfo(raw);
       if (!info) {
         this.logger?.warn(`External gateway adapter "${provider.pluginId}" returned malformed info.`);
@@ -277,126 +360,31 @@ export class AdapterRegistry {
       this.infoCache.set(provider.pluginId, info);
       return info;
     } catch (error) {
+      if (this.pluginEpochs.get(provider.pluginId) !== startedAt) return undefined;
       this.logger?.warn(`Failed to query external gateway adapter "${provider.pluginId}": ${String(error)}`);
       return undefined;
     }
   }
 
-  private wrapExternal(provider: CapabilityProviderInfo, info: ProviderAdapterInfo): ResolvedProviderAdapter {
-    const logger = this.logger;
-    const queryQuota = info.capabilities.queryQuota
-      && declaresMethod(provider, "providerAdapter.planQuotaQuery")
-      && declaresMethod(provider, "providerAdapter.parseQuota");
-    const call = <T>(method: string, params: Record<string, unknown>): Promise<T> => {
-      if (!declaresMethod(provider, method)) {
-        throw forbidden(`External adapter "${provider.pluginId}" does not declare method "${method}".`);
-      }
-      return withTimeout(
-        this.host.callCapability<T>(
-          GATEWAY_PROVIDER_ADAPTER_CAPABILITY,
-          method,
-          params,
-          { pluginId: provider.pluginId },
-        ),
-        ADAPTER_RPC_TIMEOUT_MS,
-        `${method}(${provider.pluginId})`,
-      );
-    };
-
-    return {
-      info: { ...info, source: "plugin", capabilities: { ...info.capabilities, queryQuota } },
-      isExternal: true,
-      pluginId: provider.pluginId,
-      async planListModels(gateway, cursor) {
-        if (!info.capabilities.listModels) {
-          throw invalidArgument(`Adapter "${info.id}" does not support listing upstream models.`);
-        }
-        const raw = await call<unknown>("providerAdapter.planListModels", {
-          gateway: sanitizeGatewaySnapshot(gateway),
-          ...(cursor ? { cursor } : {}),
-        });
-        return raw as ProviderRequestPlan;
-      },
-      async parseModels(gateway, response) {
-        const raw = await call<unknown>("providerAdapter.parseModels", {
-          gateway: sanitizeGatewaySnapshot(gateway),
-          response,
-        });
-        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-          throw invalidArgument(`Adapter "${info.id}" returned an invalid model list parse result.`);
-        }
-        const obj = raw as Record<string, unknown>;
-        if (!Array.isArray(obj.models)) {
-          throw invalidArgument(`Adapter "${info.id}" parseModels result is missing models array.`);
-        }
-        const nextCursor = typeof obj.nextCursor === "string" && obj.nextCursor.trim()
-          ? obj.nextCursor.trim()
-          : undefined;
-        return {
-          models: normalizeRemoteModels(obj.models),
-          ...(nextCursor ? { nextCursor } : {}),
-        };
-      },
-      ...(queryQuota ? {
-        planQuotaQuery: (gateway: ProviderGateway) => call<ProviderRequestPlan>("providerAdapter.planQuotaQuery", {
-          gateway: sanitizeGatewaySnapshot(gateway),
-        }),
-        parseQuota: (gateway: ProviderGateway, response: AdapterHttpResponse) => call<unknown>("providerAdapter.parseQuota", {
-          gateway: sanitizeGatewaySnapshot(gateway),
-          response,
-        }),
-      } : {}),
-      async classifyError(gateway, status, headers, bodySnippet) {
-        if (!info.capabilities.classifyError || !declaresMethod(provider, "providerAdapter.classifyError")) {
-          return defaultClassifyHttpError(status, headers, bodySnippet);
-        }
-        try {
-          const raw = await call<unknown>("providerAdapter.classifyError", {
-            gateway: sanitizeGatewaySnapshot(gateway),
-            status,
-            headers: sanitizeResponseHeadersForAdapter(headers),
-            bodySnippet,
-          });
-          if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-            const obj = raw as Record<string, unknown>;
-            const validKinds = new Set(["ok", "quota_exhausted", "rate_limited", "auth_error", "upstream_error", "client_error"]);
-            if (typeof obj.kind === "string" && validKinds.has(obj.kind) && typeof obj.retryable === "boolean") {
-              const retryAfterMs = typeof obj.retryAfterMs === "number" && Number.isFinite(obj.retryAfterMs) && obj.retryAfterMs > 0
-                ? Math.max(1_000, Math.min(600_000, Math.round(obj.retryAfterMs)))
-                : undefined;
-              const message = typeof obj.message === "string" ? obj.message.slice(0, 240) : undefined;
-              return {
-                kind: obj.kind as ProviderErrorClassification["kind"],
-                retryable: obj.retryable,
-                ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-                ...(message ? { message } : {}),
-              };
-            }
-          }
-        } catch (error) {
-          logger?.warn(`External adapter "${provider.pluginId}" classifyError failed: ${String(error)}`);
-        }
-        return defaultClassifyHttpError(status, headers, bodySnippet);
-      },
-    };
-  }
-
   private async resolveExternalAdapters(): Promise<Map<string, ResolvedProviderAdapter>> {
     const providers = [...this.host.listCapabilityProviders(GATEWAY_PROVIDER_ADAPTER_CAPABILITY)]
       .sort((a, b) => (a.pluginId < b.pluginId ? -1 : a.pluginId > b.pluginId ? 1 : 0));
-    const settled = await Promise.allSettled(providers.map(async (provider) => ({
-      provider,
-      info: await this.loadExternalInfo(provider),
-    })));
+    const settled = await Promise.allSettled(providers.map(async (provider) => {
+      const epoch = this.pluginEpochs.get(provider.pluginId) ?? this.globalEpoch;
+      const info = await this.loadExternalInfo(provider);
+      return { provider, epoch, info };
+    }));
     const result = new Map<string, ResolvedProviderAdapter>();
     for (const item of settled) {
       if (item.status !== "fulfilled" || !item.value.info) continue;
-      const { provider, info } = item.value;
+      const { provider, epoch, info } = item.value;
+      // An earlier result may have been invalidated while another provider was loading.
+      if (this.pluginEpochs.get(provider.pluginId) !== epoch) continue;
       if (BUILTIN_BY_ID.has(info.id) || this.localStore?.get(info.id) || result.has(info.id)) {
         this.logger?.warn(`Skipping external gateway adapter "${info.id}" from "${provider.pluginId}": ID collision.`);
         continue;
       }
-      result.set(info.id, this.wrapExternal(provider, info));
+      result.set(info.id, new ExternalPluginAdapter(provider, info, this.host, this.logger));
     }
     return result;
   }

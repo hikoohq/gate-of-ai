@@ -22,7 +22,7 @@ import {
 } from "./contract.js";
 import { collectGroupModelIds, deriveGroupProtocol, findReferencingGroups, groupRoutes, probeModelGroup, validateGroupRoutes } from "./groups.js";
 import type { HealthTracker } from "./health.js";
-import { ModelsCacheStore } from "./models-cache.js";
+import { ModelsCacheStore, resolveModelCaches, type ModelsCacheFile } from "./models-cache.js";
 import { splitProxyUrl, type ProviderProxyAuthInput, type SettingsStore } from "./settings.js";
 import { callGatewayCore, Subscriptions, type SubscriptionAuthorizationOptions } from "./subscriptions.js";
 import { fetchUpstreamModels, probeUpstream, type RefreshAccessToken } from "./upstream.js";
@@ -182,6 +182,7 @@ async function writeBytesAtomic(path: string, bytes: Buffer): Promise<void> {
 export class Gateways {
   private readonly dir: string;
   private readonly cache: ModelsCacheStore;
+  private readonly modelCacheGenerations = new Map<string, symbol>();
   private readonly quotaGenerations = new Map<string, symbol>();
   private hasActiveExportKeys?: (id: string) => boolean;
   readonly subscriptions: Subscriptions;
@@ -298,18 +299,29 @@ export class Gateways {
     return new Map((await this.readAllGateways()).map((g) => [g.id, g]));
   }
 
+  private async clearModelCache(id: string): Promise<void> {
+    this.modelCacheGenerations.set(id, Symbol());
+    await this.cache.write(id, undefined).catch(() => undefined);
+  }
+
   private listItem(
     gateway: Gateway,
     userTags: string[],
     status?: VaultStatus,
     proxyAuthConfigured = false,
-    cached?: GatewayCachedModels,
+    cache?: ModelsCacheFile,
     includeCachedModels = false,
     adoptedGatewayIds?: ReadonlySet<string>,
   ): GatewayListItem {
     const diskDigest = gatewayDestinationDigest(gateway);
     const confirmedDigest = status?.confirmedDigest ?? null;
     const fromMarket = Boolean(gateway.document[MARKET_MARKER]) || Boolean(adoptedGatewayIds?.has(gateway.id));
+    const cachedModelsByProtocol = cache && isProviderGateway(gateway)
+      ? resolveModelCaches(gateway, this.cache.pickByProtocol(cache, gateway.id, gateway.protocol)) : undefined;
+    const cachedModels = gateway.protocol ? cachedModelsByProtocol?.[gateway.protocol] : undefined;
+    const newest = Object.values(cachedModelsByProtocol ?? {}).reduce<GatewayCachedModels | undefined>(
+      (best, entry) => !best || entry.fetchedAt > best.fetchedAt ? entry : best, undefined,
+    );
     const base = {
       id: gateway.id, name: gateway.name,
       ...(gateway.description !== undefined ? { description: gateway.description } : {}),
@@ -323,10 +335,10 @@ export class Gateways {
       apiKeyConfigured: status?.apiKeyConfigured ?? false,
       proxyAuthConfigured: isProviderGateway(gateway) && gateway.proxy?.mode === "custom" ? proxyAuthConfigured : false,
       health: this.health.get(gateway.id),
-      ...(cached
+      ...(newest
         ? {
-            cachedModelsMeta: { count: cached.models.length, fetchedAt: cached.fetchedAt, adapterId: cached.adapterId },
-            ...(includeCachedModels ? { cachedModels: cached } : {}),
+            cachedModelsMeta: { count: newest.models.length, fetchedAt: newest.fetchedAt, adapterId: newest.adapterId },
+            ...(includeCachedModels ? { cachedModelsByProtocol, ...(cachedModels && { cachedModels }) } : {}),
           }
         : {}),
     };
@@ -526,7 +538,7 @@ export class Gateways {
     return {
       gateways: await Promise.all(rows.map(async gw => ({
         ...this.listItem(gw, this.userTags(gw, tagStore),
-          byId.get(gw.id), proxyAuthMap.get(gw.id) ?? false, isExternalGateway(gw) ? undefined : this.cache.pick(cache, gw.id), false, adopted.gateway),
+          byId.get(gw.id), proxyAuthMap.get(gw.id) ?? false, cache, false, adopted.gateway),
         ...await this.managementStatus(gw),
       }))),
       issues: catalog.errors.map(({ kind, file }) => ({
@@ -552,7 +564,7 @@ export class Gateways {
         readMarketAdoptedIds(this.home),
       ]);
       return { ...this.listItem(gateway, this.userTags(gateway, tagStore), statuses.get(id),
-        proxyAuthMap.get(id) ?? false, this.cache.pick(cache, id), true, adopted.gateway), ...await this.managementStatus(gateway) };
+        proxyAuthMap.get(id) ?? false, cache, true, adopted.gateway), ...await this.managementStatus(gateway) };
     });
   }
   ensureApiKey(id: string, expectedDocument: Record<string, unknown>, apiKey: string): Promise<boolean> {
@@ -577,6 +589,7 @@ export class Gateways {
       await this.core("gateway.commit", { gatewayId: id, digest, apiKey });
       this.advanceQuotaGeneration(id);
       this.health.reset(id);
+      await this.clearModelCache(id);
       return true;
     });
   }
@@ -695,11 +708,12 @@ export class Gateways {
       }
       this.advanceQuotaGeneration(id);
       this.health.reset(id);
-      if (destinationChanged) await this.cache.write(id, undefined).catch(() => undefined);
-      const cache = destinationChanged ? undefined : await this.cache.readAll();
+      const catalogChanged = destinationChanged || apiKey !== undefined || clearApiKey || proxyAuth !== undefined;
+      if (catalogChanged) await this.clearModelCache(id);
+      const cache = catalogChanged ? undefined : await this.cache.readAll();
       const managementKeyConfigured = managementPatch === undefined ? previousManagementConfigured : managementPatch !== null;
       return { ...this.listItem(gateway, tags, await this.checkSubscriptionStatus(gateway, status), proxyAuthConfigured,
-        cache ? this.cache.pick(cache, id) : undefined, true), ...(isOpenRouterManagementGateway(gateway) && { managementKeyConfigured }) };
+        cache, true), ...(isOpenRouterManagementGateway(gateway) && { managementKeyConfigured }) };
     });
   }
 
@@ -725,7 +739,7 @@ export class Gateways {
         await this.core("tags.remove", { kind: "gateway", id }).catch(() => undefined);
       }
       this.health.reset(id);
-      await this.cache.write(id, undefined).catch(() => undefined);
+      await this.clearModelCache(id);
       return { removed: true };
     });
   }
@@ -757,12 +771,13 @@ export class Gateways {
     const resolveKey = async () => {
       const saved = id ? await this.read(id).catch(() => undefined) : undefined;
       const matchesSaved = Boolean(saved && sameDestination(saved, gateway));
+      const cacheGeneration = id ? this.modelCacheGenerations.get(id) : undefined;
       if (!suppliedKey && gateway.authMode !== "none") {
         if (!saved) throw keyMissing();
         if (!matchesSaved) throw keyDestinationChanged();
-        return { apiKey: await this.authorizedKey(gateway), matchesSaved, usedInputKey };
+        return { apiKey: await this.authorizedKey(gateway), matchesSaved, usedInputKey, cacheGeneration };
       }
-      return { apiKey: suppliedKey, matchesSaved, usedInputKey };
+      return { apiKey: suppliedKey, matchesSaved, usedInputKey, cacheGeneration };
     };
     return id ? this.serial(id, resolveKey) : resolveKey();
   }
@@ -846,7 +861,7 @@ export class Gateways {
         errorCode: "ADAPTER_NOT_FOUND", error: `未找到所选供应商适配器「${gateway.adapter ?? ""}」，请检查本机适配器库或插件，也可改选内置适配器。`,
       };
     }
-    const { apiKey, matchesSaved, usedInputKey } = await this.resolveProviderApiKeyForDraft(id, gateway, params.apiKey);
+    const { apiKey, matchesSaved, usedInputKey, cacheGeneration } = await this.resolveProviderApiKeyForDraft(id, gateway, params.apiKey);
     const proxy = await this.settings.resolveEffectiveProxy(gateway, {
       id, proxyUsername: params.proxyUsername, proxyPassword: params.proxyPassword, pastedAuth,
     });
@@ -856,7 +871,7 @@ export class Gateways {
     if (result.ok && !result.truncated && id && matchesSaved && !usedInputKey && !usedInputProxy && result.fetchedAt) {
       await this.serial(id, async () => {
         const current = await this.read(id).catch(() => undefined);
-        if (current && sameDestination(current, gateway)) {
+        if (current && this.modelCacheGenerations.get(id) === cacheGeneration && sameDestination(current, gateway)) {
           await this.cache.write(id, {
             count: result.models.length, fetchedAt: result.fetchedAt!, adapterId: result.adapterId, models: result.models,
           }, protocol === gateway.protocol ? undefined : protocol);

@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
+import type { GatewayRemoteModel } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   Button,
@@ -19,18 +20,25 @@ import {
   GATEWAY_PROTOCOL_ORDER,
   PROTOCOL_SHORT,
   draftDestinationSignature,
+  draftEndpointDestinationSignature,
+  findCatalogModelByIdOrRequest,
   getDraftEnabledProtocols,
+  isModelIdBlockedByCatalogForProtocol,
+  isRemoteModelCompatibleWithProtocol,
   matchAdapterRegion,
   parseContextLengthInput,
   resolveAdapterEndpointUrl,
   resolveContextLengthCommit,
+  resolveProtocolCachedModels,
   savedDestinationSignature,
+  savedEndpointDestinationSignature,
   setPrimaryProtocolDraft,
   toggleProtocolEndpointDraft,
   updateProtocolEndpointDraft,
   updateProtocolModelRowDraft,
   type GatewayDraft,
   type GatewayListItem,
+  type ModelRow,
   type ProviderAdapterInfo,
 } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
@@ -101,6 +109,39 @@ export function ModelContextLengthField({
   );
 }
 
+export function buildProtocolDefaultModelOptions(
+  endpointModels: readonly ModelRow[],
+  defaultModel: string,
+  cachedModels: readonly GatewayRemoteModel[],
+  effectiveProto: GatewayProtocol,
+): CascadingModelOption[] {
+  const byId = new Map<string, CascadingModelOption>();
+  for (const row of endpointModels) {
+    const mid = row.id.trim();
+    if (!mid || byId.has(mid)) continue;
+    const catalogMatch = findCatalogModelByIdOrRequest(row, cachedModels);
+    if (catalogMatch && !isRemoteModelCompatibleWithProtocol(catalogMatch, effectiveProto)) continue;
+    byId.set(mid, {
+      id: mid,
+      ...(row.requestModel.trim() && row.requestModel.trim() !== mid
+        ? { description: row.requestModel.trim() }
+        : {}),
+      ...(row.contextLength ? { contextLength: row.contextLength } : {}),
+      ...(defaultModel.trim() === mid ? { isDefault: true } : {}),
+    });
+  }
+  for (const rm of cachedModels) {
+    if (!rm.id || byId.has(rm.id)) continue;
+    if (!isRemoteModelCompatibleWithProtocol(rm, effectiveProto)) continue;
+    byId.set(rm.id, {
+      id: rm.id,
+      ...(rm.name && rm.name !== rm.id ? { label: rm.name } : {}),
+      ...(rm.contextLength ? { contextLength: rm.contextLength } : {}),
+    });
+  }
+  return Array.from(byId.values());
+}
+
 export interface ProtocolEndpointsCardProps {
   creating: boolean;
   dirty: boolean;
@@ -117,8 +158,9 @@ export interface ProtocolEndpointsCardProps {
   onTestProtocol: (protocol: GatewayProtocol) => void;
   collectRemoteDraft: () => DraftGatewayPayload;
   onModelsFetched: (cached: GatewayCachedModels, protocol?: GatewayProtocol) => void;
-  onPickDefault: (modelId: string, protocol?: GatewayProtocol) => void;
-  onPickMapping: (modelId: string, protocol?: GatewayProtocol, contextLength?: number, maxOutputTokens?: number) => void;
+  onPickDefault: (model: GatewayRemoteModel, protocol?: GatewayProtocol) => void;
+  onPickMapping: (model: GatewayRemoteModel, protocol?: GatewayProtocol) => void;
+  onAutoAssignModels?: (models: readonly GatewayRemoteModel[]) => void;
   onStatus: (text: string, isError?: boolean) => void;
 }
 
@@ -140,6 +182,7 @@ export function ProtocolEndpointsCard({
   onModelsFetched,
   onPickDefault,
   onPickMapping,
+  onAutoAssignModels,
   onStatus,
 }: ProtocolEndpointsCardProps) {
   useUiLocale();
@@ -178,11 +221,19 @@ export function ProtocolEndpointsCard({
   );
 
   const destSig = draftDestinationSignature(draft);
+  const endpointDestSig = draftEndpointDestinationSignature(draft, effectiveProto);
   const destChanged = !creating && Boolean(selected) && destSig !== savedDestinationSignature(selected!);
+  const endpointDestMatchesSaved =
+    !creating &&
+    Boolean(selected) &&
+    endpointDestSig === savedEndpointDestinationSignature(selected!, effectiveProto) &&
+    draft.adapter === (selected!.adapter ?? "") &&
+    !draft.apiKey.trim() &&
+    !(draft.proxyUsername || draft.proxyPassword);
   const gatewayKey = `${creating ? "__creating__" : (selected?.id ?? "__none__")}:${effectiveProto}`;
   const hasDraftProxyCreds = Boolean(draft.proxyUsername || draft.proxyPassword);
   const remoteDraftSignature = JSON.stringify({
-    dest: destSig,
+    dest: endpointDestSig,
     protocol: effectiveProto,
     adapter: draft.adapter,
     keySeq: draft.apiKey.trim() ? apiKeyEditSeq : 0,
@@ -196,9 +247,14 @@ export function ProtocolEndpointsCard({
     !draft.apiKey.trim() &&
     !hasDraftProxyCreds;
 
-  const initialCache =
-    selected?.cachedModelsByProtocol?.[effectiveProto] ??
-    (effectiveProto === selected?.protocol ? selected?.cachedModels : undefined);
+  const initialCache = useMemo(
+    () => resolveProtocolCachedModels(selected, effectiveProto),
+    [selected, effectiveProto],
+  );
+  const activeCachedModels = endpointDestMatchesSaved ? (initialCache?.models ?? []) : [];
+  const declaredGeminiUpstreamUrl = !isSubscription
+    ? selectedAdapter?.upstreamProtocolUrls?.["google-gemini"]
+    : undefined;
 
   const cardBadge = !isSubscription ? (
     <StatusBadge tone="ok">
@@ -240,6 +296,14 @@ export function ProtocolEndpointsCard({
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {!isSubscription && declaredGeminiUpstreamUrl && (
+          <div className="gate-proto-declared-extra" data-declared-upstream-proto="google-gemini">
+            <StatusBadge tone="info" plain>Google Gemini</StatusBadge>
+            <span className="gate-proto-declared-url sp-selectable">{declaredGeminiUpstreamUrl}</span>
+            <span className="gate-proto-declared-note">{gt("gate.proto.declaredGeminiReadonly")}</span>
           </div>
         )}
 
@@ -364,32 +428,12 @@ export function ProtocolEndpointsCard({
                 className="gate-field-compact"
               >
                 {(() => {
-                  const byId = new Map<string, CascadingModelOption>();
-                  for (const row of endpoint.models) {
-                    const mid = row.id.trim();
-                    if (!mid || byId.has(mid)) continue;
-                    byId.set(mid, {
-                      id: mid,
-                      ...(row.requestModel.trim() && row.requestModel.trim() !== mid
-                        ? { description: row.requestModel.trim() }
-                        : {}),
-                      ...(row.contextLength ? { contextLength: row.contextLength } : {}),
-                      ...(endpoint.defaultModel.trim() === mid ? { isDefault: true } : {}),
-                    });
-                  }
-                  const cachedModels =
-                    selected?.cachedModelsByProtocol?.[effectiveProto]?.models ??
-                    (effectiveProto === selected?.protocol ? selected?.cachedModels?.models : undefined) ??
-                    [];
-                  for (const rm of cachedModels) {
-                    if (!rm.id || byId.has(rm.id)) continue;
-                    byId.set(rm.id, {
-                      id: rm.id,
-                      ...(rm.name && rm.name !== rm.id ? { label: rm.name } : {}),
-                      ...(rm.contextLength ? { contextLength: rm.contextLength } : {}),
-                    });
-                  }
-                  const defaultModelOptions = Array.from(byId.values());
+                  const defaultModelOptions = buildProtocolDefaultModelOptions(
+                    endpoint.models,
+                    endpoint.defaultModel,
+                    activeCachedModels,
+                    effectiveProto,
+                  );
                   return (
                     <CascadingModelSelect
                       id={`${idPrefix}-defmodel-${effectiveProto}`}
@@ -406,6 +450,24 @@ export function ProtocolEndpointsCard({
                       mono
                       clearable
                       onChange={(value) => {
+                        const trimmed = value.trim();
+                        if (trimmed) {
+                          const localRow = endpoint.models.find((r) => r.id.trim() === trimmed);
+                          const localMatch = localRow ? findCatalogModelByIdOrRequest(localRow, activeCachedModels) : undefined;
+                          const blocked =
+                            isModelIdBlockedByCatalogForProtocol(trimmed, effectiveProto, activeCachedModels) ||
+                            Boolean(localMatch && !isRemoteModelCompatibleWithProtocol(localMatch, effectiveProto));
+                          if (blocked) {
+                            onStatus(
+                              gt("gate.models.incompatibleModelBlocked", {
+                                model: trimmed,
+                                proto: PROTOCOL_SHORT[effectiveProto] ?? effectiveProto,
+                              }),
+                              true,
+                            );
+                            return;
+                          }
+                        }
                         onDraftChange(
                           (prev) =>
                             updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
@@ -426,6 +488,27 @@ export function ProtocolEndpointsCard({
                     ? gt("gate.models.listLabel")
                     : gt("gate.proto.modelsLabel", { proto: PROTOCOL_SHORT[effectiveProto] })}
                 </span>
+                {(() => {
+                  const conflictingModels = endpoint.models
+                    .filter((row) => {
+                      const match = findCatalogModelByIdOrRequest(row, activeCachedModels);
+                      return Boolean(match && !isRemoteModelCompatibleWithProtocol(match, effectiveProto));
+                    })
+                    .map((row) => row.id.trim() || row.requestModel.trim())
+                    .filter(Boolean);
+                  if (conflictingModels.length === 0) return null;
+                  return (
+                    <div data-legacy-mapping-conflict={effectiveProto}>
+                      <Notice
+                        tone="warn"
+                        text={gt("gate.models.mappingConflictHint", {
+                          models: conflictingModels.slice(0, 4).join(", "),
+                          proto: PROTOCOL_SHORT[effectiveProto] ?? effectiveProto,
+                        })}
+                      />
+                    </div>
+                  );
+                })()}
                 <div className="gate-kv-list gate-kv-list--models">
                   {endpoint.models.length === 0 ? (
                     <p className="sp-field-hint">{gt("gate.models.emptyHint")}</p>
@@ -578,13 +661,16 @@ export function ProtocolEndpointsCard({
                   <RemoteModelsPanel
                     gatewayKey={gatewayKey}
                     protocol={effectiveProto}
+                    creating={creating}
+                    adapterIdHint={draft.adapter || selected?.adapter}
                     draftSignature={remoteDraftSignature}
                     canPersistCache={canPersistCache}
                     initialCache={initialCache}
                     collectDraft={collectRemoteDraft}
                     onModelsFetched={(cached) => onModelsFetched(cached, effectiveProto)}
-                    onPickDefault={(modelId) => onPickDefault(modelId, effectiveProto)}
-                    onPickMapping={(modelId, contextLength, maxOutputTokens) => onPickMapping(modelId, effectiveProto, contextLength, maxOutputTokens)}
+                    onPickDefault={(model) => onPickDefault(model, effectiveProto)}
+                    onPickMapping={(model) => onPickMapping(model, effectiveProto)}
+                    onAutoAssignModels={onAutoAssignModels}
                     onStatus={onStatus}
                   />
 

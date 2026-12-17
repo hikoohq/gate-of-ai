@@ -4,7 +4,7 @@ import type { GatewayProtocol, ProviderGateway } from "@hikoo-core/ai-scroll-spe
 import type { ResolvedProxyConfig } from "@hikoo-core/ai-tide-core/net";
 import { redactSecrets } from "./adapter-http.js";
 import type { AdapterRegistry } from "./adapters.js";
-import type { GatewayDiagnosticEntry } from "./contract.js";
+import { OPENCODE_SESSION_HEADER, type GatewayDiagnosticEntry } from "./contract.js";
 import type { HealthTracker } from "./health.js";
 import { translateRequestBody } from "./protocol-bridge.js";
 import type { QuotaTracker } from "./quota.js";
@@ -160,6 +160,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
   const safeText = (value?: string) => (value && redactSecrets(value, secrets) === value ? value : undefined);
   const subscription = provider.authMode === "subscription";
   const bridged = provider.protocol !== clientProtocol;
+  const clientHeaders = bridged ? { [OPENCODE_SESSION_HEADER]: req.headers[OPENCODE_SESSION_HEADER] } : req.headers;
   const declaredMaxOutput = input.declaredMaxOutputTokens;
   const outputLimitWarning = bridged
     && (provider.protocol === "anthropic-messages" || provider.protocol === "openai-chat")
@@ -260,7 +261,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
           if (!isLeaseActive()) throw unauthorized("The local gateway token was revoked.");
           return dispatchUpstreamRequest({
             url: upstreamUrl(provider) + (bridged ? "" : search),
-            headers: upstreamHeaders(provider, token, bridged ? {} : req.headers),
+            headers: upstreamHeaders(provider, token, clientHeaders),
             body: outgoing,
             timeoutMs,
             connectTimeoutMs: CONNECT_TIMEOUT_MS,

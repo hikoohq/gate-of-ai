@@ -1,4 +1,11 @@
-import { isValidHikooId, type ProviderRegionalEndpoint } from "@hikoo-core/ai-law-contracts";
+import {
+  isExecutableGatewayProtocol,
+  isProviderUpstreamProtocol,
+  isValidHikooId,
+  type GatewayRemoteModel,
+  type ProviderRegionalEndpoint,
+  type ProviderUpstreamProtocol,
+} from "@hikoo-core/ai-law-contracts";
 import type {
   GatewayAuthMode,
   GatewayEntryKind,
@@ -7,10 +14,12 @@ import type {
   GatewayProxyMode,
   ProviderProtocolEndpoint,
 } from "@hikoo-core/ai-scroll-spec";
+import type { GatewayCachedModels } from "../../src/contract.js";
 import {
   GATEWAY_PROTOCOL_ORDER,
   NON_RETRYABLE_STATUS_CODES,
   PROTOCOL_SHORT,
+  getProviderEnabledProtocols,
   isOpenRouterOfficialUrl,
   readGatewayEndpoints,
   readGatewayUserTags,
@@ -85,6 +94,376 @@ export function canonicalModelRow(row: ModelRow): ModelRow {
     requestModel: row.requestModel,
     ...(contextLength !== undefined ? { contextLength } : {}),
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+  };
+}
+
+export const UPSTREAM_PROTOCOL_SHORT: Record<ProviderUpstreamProtocol, string> = {
+  "openai-chat": "Chat",
+  "openai-responses": "Responses",
+  "anthropic-messages": "Anthropic",
+  "google-gemini": "Gemini",
+};
+
+export function resolveRemoteModelDeclaredProtocols(model: Pick<GatewayRemoteModel, "recommendedProtocol" | "supportedProtocols">): ProviderUpstreamProtocol[] {
+  const out: ProviderUpstreamProtocol[] = [];
+  if (isProviderUpstreamProtocol(model.recommendedProtocol)) {
+    out.push(model.recommendedProtocol);
+  }
+  for (const proto of model.supportedProtocols ?? []) {
+    if (isProviderUpstreamProtocol(proto) && !out.includes(proto)) {
+      out.push(proto);
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves the executable GatewayProtocol list declared by a remote model.
+ * - Returns `null` when the model carries no protocol metadata (legacy cache or standard OpenAI catalog),
+ *   indicating callers should fall back to the provider's enabled protocols.
+ * - Returns `[]` when the model explicitly declares only non-executable native protocols (e.g. `google-gemini`).
+ */
+export function resolveRemoteModelExecutableProtocols(
+  model: Pick<GatewayRemoteModel, "recommendedProtocol" | "supportedProtocols">,
+): GatewayProtocol[] | null {
+  const declared = resolveRemoteModelDeclaredProtocols(model);
+  if (declared.length === 0) return null;
+  return declared.filter(isExecutableGatewayProtocol);
+}
+
+export function isRemoteModelGeminiOnly(
+  model: Pick<GatewayRemoteModel, "recommendedProtocol" | "supportedProtocols">,
+): boolean {
+  const declared = resolveRemoteModelDeclaredProtocols(model);
+  return declared.length > 0 && declared.every((proto) => !isExecutableGatewayProtocol(proto));
+}
+
+export function isRemoteModelCompatibleWithProtocol(
+  model: Pick<GatewayRemoteModel, "recommendedProtocol" | "supportedProtocols">,
+  protocol: GatewayProtocol,
+): boolean {
+  const executable = resolveRemoteModelExecutableProtocols(model);
+  if (executable === null) return true;
+  if (executable.length === 0) return false;
+  return executable.includes(protocol);
+}
+
+export function resolveRemoteModelTargetProtocol(
+  model: Pick<GatewayRemoteModel, "recommendedProtocol" | "supportedProtocols">,
+  fallbackProtocol: GatewayProtocol,
+): GatewayProtocol | null {
+  const declared = resolveRemoteModelDeclaredProtocols(model);
+  if (declared.length === 0) return fallbackProtocol;
+  if (model.recommendedProtocol !== undefined) {
+    return isExecutableGatewayProtocol(model.recommendedProtocol) ? model.recommendedProtocol : null;
+  }
+  const executable = declared.filter(isExecutableGatewayProtocol);
+  if (executable.length === 0) return null;
+  return executable.includes(fallbackProtocol) ? fallbackProtocol : null;
+}
+
+export function findCatalogModelByIdOrRequest(
+  mapping: { id: string; requestModel?: string },
+  catalog: readonly GatewayRemoteModel[] | undefined,
+): GatewayRemoteModel | undefined {
+  if (!catalog || catalog.length === 0) return undefined;
+  const req = mapping.requestModel?.trim();
+  const id = mapping.id.trim();
+  if (req) {
+    const byReq = catalog.find((m) => m.id === req);
+    if (byReq) return byReq;
+  }
+  if (id && id !== req) {
+    return catalog.find((m) => m.id === id);
+  }
+  return undefined;
+}
+
+export function isModelIdBlockedByCatalogForProtocol(
+  modelId: string,
+  protocol: GatewayProtocol,
+  catalog: readonly GatewayRemoteModel[] | undefined,
+): boolean {
+  const trimmed = modelId.trim();
+  if (!trimmed || !catalog || catalog.length === 0) return false;
+  const match = catalog.find((m) => m.id === trimmed);
+  return Boolean(match && !isRemoteModelCompatibleWithProtocol(match, protocol));
+}
+
+export function isCachedModelSafelyRoutable(
+  model: Pick<GatewayRemoteModel, "recommendedProtocol" | "supportedProtocols">,
+  provider: GatewayListItem,
+  groupProtocol?: GatewayProtocol,
+): boolean {
+  const executable = resolveRemoteModelExecutableProtocols(model);
+  if (executable === null) return true;
+  if (executable.length === 0) return false;
+  const enabledProtos = getProviderEnabledProtocols(provider);
+  if (enabledProtos.length === 0) return false;
+  if (groupProtocol) {
+    const effective = enabledProtos.includes(groupProtocol)
+      ? groupProtocol
+      : (provider.protocol ?? enabledProtos[0]);
+    return executable.includes(effective);
+  }
+  return enabledProtos.every((proto) => executable.includes(proto));
+}
+
+export function normalizeCatalogBaseUrl(
+  adapterId: string | undefined,
+  upstreamUrl: string | undefined,
+): string | null {
+  const raw = upstreamUrl?.trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    const pathname = url.pathname.replace(/\/+$/, "");
+    if (adapterId === "opencode-go") {
+      const stripped = pathname.replace(
+        /\/(?:openai|anthropic)(?:\/v1)?$|\/google(?:\/v1beta|\/v1)?$|\/v1(?:beta)?$/,
+        "",
+      );
+      return `${url.origin}${stripped}`;
+    }
+    return `${url.origin}${pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+export function isLegacyOpenCodeGoModelsCache(
+  adapterId: string | null | undefined,
+  models: readonly GatewayRemoteModel[],
+): boolean {
+  if (adapterId !== "opencode-go" || models.length === 0) return false;
+  return models.every(
+    (m) =>
+      !isProviderUpstreamProtocol(m.recommendedProtocol) &&
+      !(m.supportedProtocols && m.supportedProtocols.some(isProviderUpstreamProtocol)),
+  );
+}
+
+function inheritSharedAuthForEnabledProtocol(
+  draft: GatewayDraft,
+  protocol: GatewayProtocol,
+  adapter?: ProviderAdapterInfo,
+): GatewayDraft {
+  if (draft.entryKind === "group" || draft.authMode !== "api-key") return draft;
+  if (!adapter?.sharedAuthHeader) return draft;
+  const presetHeader = adapter.defaultAuthHeader?.trim() ?? "";
+  if (!presetHeader) return draft;
+  if (draft.authHeader.trim() || draft.authPrefix !== "" || draft.authPrefixNone) return draft;
+  const protoDefaultHeader = protocol === "anthropic-messages" ? "x-api-key" : "Authorization";
+  if (presetHeader.toLowerCase() === protoDefaultHeader.toLowerCase()) return draft;
+  const prefix = adapter.defaultAuthPrefix;
+  if (prefix === "") {
+    return { ...draft, authHeader: presetHeader, authPrefix: "", authPrefixNone: true };
+  }
+  return {
+    ...draft,
+    authHeader: presetHeader,
+    authPrefix: prefix ?? (presetHeader.toLowerCase() === "authorization" ? "Bearer " : ""),
+    authPrefixNone: false,
+  };
+}
+
+export function ensureProtocolEndpointEnabledForModel(
+  draft: GatewayDraft,
+  protocol: GatewayProtocol,
+  adapter?: ProviderAdapterInfo,
+): { draft: GatewayDraft; newlyEnabled: boolean } {
+  if (draft.entryKind === "group") return { draft, newlyEnabled: false };
+  const cur = draft.endpoints[protocol] ?? createEmptyEndpointDraft(protocol === draft.protocol);
+  if (cur.enabled || protocol === draft.protocol) {
+    return { draft, newlyEnabled: false };
+  }
+  let nextUrl = cur.upstreamUrl;
+  if (!nextUrl.trim() && adapter && draft.authMode !== "subscription") {
+    const region = matchAdapterRegion(adapter, draft.upstreamUrl);
+    nextUrl = resolveAdapterEndpointUrl(adapter, protocol, region?.id) ?? "";
+  }
+  const withEndpoint = updateProtocolEndpointDraft(draft, protocol, (ep) => ({
+    ...ep,
+    enabled: true,
+    upstreamUrl: nextUrl,
+  }));
+  return {
+    draft: inheritSharedAuthForEnabledProtocol(withEndpoint, protocol, adapter),
+    newlyEnabled: true,
+  };
+}
+
+export function pickRemoteModelDefaultToDraft(
+  draft: GatewayDraft,
+  model: GatewayRemoteModel,
+  fallbackProtocol: GatewayProtocol,
+  adapter?: ProviderAdapterInfo,
+): { draft: GatewayDraft; targetProtocol: GatewayProtocol | null; changed: boolean } {
+  const modelId = model.id.trim();
+  if (!modelId) return { draft, targetProtocol: null, changed: false };
+  const targetProtocol = resolveRemoteModelTargetProtocol(model, fallbackProtocol);
+  if (!targetProtocol) return { draft, targetProtocol: null, changed: false };
+  const ensured = ensureProtocolEndpointEnabledForModel(draft, targetProtocol, adapter);
+  const currentDefault = ensured.draft.endpoints[targetProtocol]?.defaultModel ?? "";
+  if (!ensured.newlyEnabled && currentDefault === modelId) {
+    return { draft: ensured.draft, targetProtocol, changed: false };
+  }
+  return {
+    draft: updateProtocolEndpointDraft(ensured.draft, targetProtocol, (ep) => ({
+      ...ep,
+      defaultModel: modelId,
+    })),
+    targetProtocol,
+    changed: true,
+  };
+}
+
+export function pickRemoteModelMappingToDraft(
+  draft: GatewayDraft,
+  model: GatewayRemoteModel,
+  fallbackProtocol: GatewayProtocol,
+  adapter?: ProviderAdapterInfo,
+): {
+  draft: GatewayDraft;
+  targetProtocol: GatewayProtocol | null;
+  newlyEnabled: boolean;
+  status: "added" | "updated" | "exists" | "unsupported";
+} {
+  const modelId = model.id.trim();
+  if (!modelId) return { draft, targetProtocol: null, newlyEnabled: false, status: "unsupported" };
+  const targetProtocol = resolveRemoteModelTargetProtocol(model, fallbackProtocol);
+  if (!targetProtocol) return { draft, targetProtocol: null, newlyEnabled: false, status: "unsupported" };
+  const validCtx = positiveSafeInt(model.contextLength);
+  const validMaxOut = positiveSafeInt(model.maxOutputTokens);
+  const ensured = ensureProtocolEndpointEnabledForModel(draft, targetProtocol, adapter);
+  const ep = ensured.draft.endpoints[targetProtocol];
+  const existing = ep?.models.find((r) => r.id.trim() === modelId);
+  if (existing) {
+    const effectiveReq = existing.requestModel.trim() || existing.id.trim();
+    const fillCtx = validCtx !== undefined && existing.contextLength === undefined;
+    const fillMaxOut = validMaxOut !== undefined && existing.maxOutputTokens === undefined;
+    if (effectiveReq === modelId && (fillCtx || fillMaxOut)) {
+      return {
+        draft: updateProtocolEndpointDraft(ensured.draft, targetProtocol, (cur) => ({
+          ...cur,
+          models: cur.models.map((r) =>
+            r.id.trim() === modelId
+              ? canonicalModelRow({
+                  ...r,
+                  ...(fillCtx ? { contextLength: validCtx } : {}),
+                  ...(fillMaxOut ? { maxOutputTokens: validMaxOut } : {}),
+                })
+              : r,
+          ),
+        })),
+        targetProtocol,
+        newlyEnabled: ensured.newlyEnabled,
+        status: "updated",
+      };
+    }
+    return { draft: ensured.draft, targetProtocol, newlyEnabled: ensured.newlyEnabled, status: "exists" };
+  }
+  return {
+    draft: updateProtocolEndpointDraft(ensured.draft, targetProtocol, (cur) => ({
+      ...cur,
+      models: [
+        ...cur.models,
+        canonicalModelRow({
+          id: modelId,
+          requestModel: modelId,
+          ...(validCtx !== undefined ? { contextLength: validCtx } : {}),
+          ...(validMaxOut !== undefined ? { maxOutputTokens: validMaxOut } : {}),
+        }),
+      ],
+    })),
+    targetProtocol,
+    newlyEnabled: ensured.newlyEnabled,
+    status: "added",
+  };
+}
+
+export interface AutoAssignRemoteModelsResult {
+  draft: GatewayDraft;
+  changed: boolean;
+  addedCount: number;
+  updatedCount: number;
+  skippedUnsupportedCount: number;
+  skippedUnassignedCount: number;
+  enabledProtocols: GatewayProtocol[];
+  byProtocol: Record<GatewayProtocol, { added: number; updated: number; total: number }>;
+}
+
+export function autoAssignRemoteModelsToDraft(
+  draft: GatewayDraft,
+  models: readonly GatewayRemoteModel[],
+  adapter?: ProviderAdapterInfo,
+): AutoAssignRemoteModelsResult {
+  const byProtocol: Record<GatewayProtocol, { added: number; updated: number; total: number }> = {
+    "openai-chat": { added: 0, updated: 0, total: 0 },
+    "openai-responses": { added: 0, updated: 0, total: 0 },
+    "anthropic-messages": { added: 0, updated: 0, total: 0 },
+  };
+  let next = draft;
+  let addedCount = 0;
+  let updatedCount = 0;
+  let skippedUnsupportedCount = 0;
+  let skippedUnassignedCount = 0;
+  const enabledProtocols: GatewayProtocol[] = [];
+
+  if (draft.entryKind === "group") {
+    return {
+      draft,
+      changed: false,
+      addedCount,
+      updatedCount,
+      skippedUnsupportedCount,
+      skippedUnassignedCount,
+      enabledProtocols,
+      byProtocol,
+    };
+  }
+
+  for (const model of models) {
+    const modelId = model.id?.trim();
+    if (!modelId) continue;
+    const rec = model.recommendedProtocol;
+    if (rec === undefined) {
+      if (isRemoteModelGeminiOnly(model)) skippedUnsupportedCount += 1;
+      else skippedUnassignedCount += 1;
+      continue;
+    }
+    if (!isExecutableGatewayProtocol(rec)) {
+      skippedUnsupportedCount += 1;
+      continue;
+    }
+    const ensured = ensureProtocolEndpointEnabledForModel(next, rec, adapter);
+    next = ensured.draft;
+    if (ensured.newlyEnabled && !enabledProtocols.includes(rec)) {
+      enabledProtocols.push(rec);
+    }
+    const picked = pickRemoteModelMappingToDraft(next, { ...model, id: modelId }, rec, adapter);
+    next = picked.draft;
+    if (picked.status === "added") {
+      addedCount += 1;
+      byProtocol[rec].added += 1;
+      byProtocol[rec].total += 1;
+    } else if (picked.status === "updated") {
+      updatedCount += 1;
+      byProtocol[rec].updated += 1;
+      byProtocol[rec].total += 1;
+    }
+  }
+
+  const changed = addedCount > 0 || updatedCount > 0 || enabledProtocols.length > 0;
+  return {
+    draft: next,
+    changed,
+    addedCount,
+    updatedCount,
+    skippedUnsupportedCount,
+    skippedUnassignedCount,
+    enabledProtocols,
+    byProtocol,
   };
 }
 
@@ -335,11 +714,12 @@ export function toggleProtocolEndpointDraft(
       const region = matchAdapterRegion(adapter, draft.upstreamUrl);
       nextUrl = resolveAdapterEndpointUrl(adapter, protocol, region?.id) ?? "";
     }
-    return updateProtocolEndpointDraft(draft, protocol, (ep) => ({
+    const withEndpoint = updateProtocolEndpointDraft(draft, protocol, (ep) => ({
       ...ep,
       enabled: true,
       upstreamUrl: nextUrl,
     }));
+    return inheritSharedAuthForEnabledProtocol(withEndpoint, protocol, adapter);
   }
   const enabledList = getDraftEnabledProtocols(draft);
   if (enabledList.length <= 1 && enabledList[0] === protocol) {
@@ -758,6 +1138,159 @@ export function draftDestinationSignature(draft: GatewayDraft): string {
     proxy: draftProxyForCompare(synced),
     ...(endpoints ? { endpoints } : {}),
   });
+}
+
+export function draftEndpointDestinationSignature(
+  draft: GatewayDraft,
+  protocol: GatewayProtocol,
+): string {
+  if (draft.entryKind === "group") return draftDestinationSignature(draft);
+  const synced = resolveEffectiveDraft(draft);
+  const ep = synced.endpoints[protocol];
+  const isPrimary = protocol === synced.protocol;
+  const auth = effectiveAuthCompare(
+    protocol,
+    synced.authMode,
+    synced.subscriptionTarget,
+    synced.authHeader,
+    synced.authPrefix,
+    synced.authPrefixNone,
+  );
+  return JSON.stringify({
+    url: normalizeUrlForCompare(isPrimary ? synced.upstreamUrl : (ep?.upstreamUrl ?? "")),
+    protocol,
+    auth,
+    headers: normalizeHeaderRowsForCompare(synced.headers),
+    endpointHeaders: normalizeHeaderRowsForCompare(ep?.headers ?? []),
+    proxy: draftProxyForCompare(synced),
+  });
+}
+
+export function savedEndpointDestinationSignature(
+  gw: GatewayListItem,
+  protocol: GatewayProtocol,
+): string {
+  if (gw.entryKind === "group") return savedDestinationSignature(gw);
+  const raw = readGatewayEndpoints(gw);
+  const ep = raw?.[protocol];
+  const isPrimary = protocol === gw.protocol;
+  const auth = effectiveAuthCompare(
+    protocol,
+    gw.authMode,
+    gw.subscriptionTarget ?? "",
+    gw.authHeader ?? "",
+    gw.authPrefix ?? "",
+    gw.authPrefix === "",
+  );
+  return JSON.stringify({
+    url: normalizeUrlForCompare(ep?.upstreamUrl ?? (isPrimary ? (gw.upstreamUrl ?? "") : "")),
+    protocol,
+    auth,
+    headers: normalizeHeaderRecordForCompare(gw.headers),
+    endpointHeaders: normalizeHeaderRecordForCompare(ep?.headers),
+    proxy: savedProxyForCompare(gw),
+  });
+}
+
+export function canShareCatalogAcrossProtocols(
+  gw: GatewayListItem,
+  protoA: GatewayProtocol,
+  protoB: GatewayProtocol,
+): boolean {
+  if (protoA === protoB) return true;
+  if (gw.adapter !== "opencode-go") return false;
+  const endpoints = readGatewayEndpoints(gw);
+  const urlA = endpoints?.[protoA]?.upstreamUrl ?? (protoA === gw.protocol ? gw.upstreamUrl : undefined);
+  const urlB = endpoints?.[protoB]?.upstreamUrl ?? (protoB === gw.protocol ? gw.upstreamUrl : undefined);
+  const baseA = normalizeCatalogBaseUrl(gw.adapter, urlA);
+  const baseB = normalizeCatalogBaseUrl(gw.adapter, urlB);
+  if (!baseA || baseA !== baseB) return false;
+  const authA = effectiveAuthCompare(
+    protoA,
+    gw.authMode,
+    gw.subscriptionTarget ?? "",
+    gw.authHeader ?? "",
+    gw.authPrefix ?? "",
+    gw.authPrefix === "",
+  );
+  const authB = effectiveAuthCompare(
+    protoB,
+    gw.authMode,
+    gw.subscriptionTarget ?? "",
+    gw.authHeader ?? "",
+    gw.authPrefix ?? "",
+    gw.authPrefix === "",
+  );
+  if (JSON.stringify(authA) !== JSON.stringify(authB)) return false;
+  const mergedHeaders = (proto: GatewayProtocol) => {
+    const merged: Record<string, string> = {};
+    for (const [k, v] of Object.entries(gw.headers ?? {})) merged[k.toLowerCase()] = v;
+    for (const [k, v] of Object.entries(endpoints?.[proto]?.headers ?? {})) merged[k.toLowerCase()] = v;
+    return JSON.stringify(Object.entries(merged).sort((a, b) => a[0].localeCompare(b[0])));
+  };
+  return mergedHeaders(protoA) === mergedHeaders(protoB);
+}
+
+export function resolveProtocolCachedModels(
+  selected: GatewayListItem | undefined,
+  protocol: GatewayProtocol,
+): GatewayCachedModels | undefined {
+  if (!selected || selected.entryKind === "group") return undefined;
+  const direct =
+    selected.cachedModelsByProtocol?.[protocol] ??
+    (protocol === selected.protocol ? selected.cachedModels : undefined);
+  let best: GatewayCachedModels | undefined =
+    direct && (!selected.adapter || !direct.adapterId || direct.adapterId === selected.adapter)
+      ? direct
+      : undefined;
+
+  const candidates: Array<{ proto: GatewayProtocol; cache: GatewayCachedModels }> = [];
+  if (selected.cachedModels && selected.protocol) {
+    candidates.push({ proto: selected.protocol, cache: selected.cachedModels });
+  }
+  if (selected.cachedModelsByProtocol) {
+    for (const proto of GATEWAY_PROTOCOL_ORDER) {
+      const c = selected.cachedModelsByProtocol[proto];
+      if (c) candidates.push({ proto, cache: c });
+    }
+  }
+  for (const { proto, cache } of candidates) {
+    if (selected.adapter && cache.adapterId && cache.adapterId !== selected.adapter) continue;
+    if (proto === protocol) {
+      if (!best || cache.fetchedAt > best.fetchedAt) best = cache;
+      continue;
+    }
+    if (!canShareCatalogAcrossProtocols(selected, proto, protocol)) continue;
+    if (!best || cache.fetchedAt > best.fetchedAt) best = cache;
+  }
+  return best;
+}
+
+export function collectProviderCachedModels(
+  provider: GatewayListItem | undefined,
+): GatewayRemoteModel[] | undefined {
+  if (!provider || provider.entryKind === "group") return undefined;
+  const primaryProto: GatewayProtocol = provider.protocol ?? "openai-chat";
+  const resolvedPrimary = resolveProtocolCachedModels(provider, primaryProto);
+  if (resolvedPrimary?.models) return resolvedPrimary.models;
+  const byProto = provider.cachedModelsByProtocol;
+  if (!byProto) return provider.cachedModels?.models;
+  const enabled = getProviderEnabledProtocols(provider);
+  let best: GatewayCachedModels | undefined;
+  for (const proto of enabled) {
+    const candidate = byProto[proto];
+    if (candidate && (!best || candidate.fetchedAt > best.fetchedAt)) {
+      best = candidate;
+    }
+  }
+  if (best) return best.models;
+  for (const proto of GATEWAY_PROTOCOL_ORDER) {
+    const candidate = byProto[proto];
+    if (candidate && (!best || candidate.fetchedAt > best.fetchedAt)) {
+      best = candidate;
+    }
+  }
+  return best?.models ?? provider.cachedModels?.models;
 }
 
 export function savedDestinationSignature(gw: GatewayListItem): string {

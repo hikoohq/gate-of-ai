@@ -8,12 +8,13 @@ import { domainToASCII } from "node:url";
 import { alreadyExists, classifyQuotaState, failedPrecondition, invalidArgument, isVortexError, notFound } from "@hikoo-core/ai-law-contracts";
 import { GATEWAY_PROTOCOL_ORDER, isPublicDownloadHost, rejectSecretFields, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { isPathWithin, parseWithSchema, SerialQueue, hikooIdSchema, z } from "@hikoo-core/ai-tide-core";
-import { defaultClassifyHttpError, FORBIDDEN_PLAN_HEADERS, FORBIDDEN_TRANSPORT_HEADERS, HEADER_TOKEN, sanitizeAdapterPlan } from "./adapter-http.js";
-import { anthropicBase, BUILTIN_BY_ID, BUILTIN_EGRESS_PRESETS, parseAnthropicModels, parseOpenAiStyleModels } from "./adapter-presets.js";
-import type { ResolvedProviderAdapter } from "./adapters.js";
+import { FORBIDDEN_PLAN_HEADERS, FORBIDDEN_TRANSPORT_HEADERS, HEADER_TOKEN, sanitizeAdapterPlan } from "./adapter-http.js";
+import { anthropicBase, BaseProviderAdapter, stripSlash, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "./provider-adapters/base.js";
+import { parseAnthropicModels, parseOpenAiStyleModels } from "./provider-adapters/catalog-parse.js";
+import { BUILTIN_BY_ID, BUILTIN_EGRESS_PRESETS } from "./provider-adapters/index.js";
 import type { LocalAdapterDocument, LocalAdapterIssue, LocalAdapterQuotaQueryConfig, ProviderAdapterInfo } from "./contract.js";
 import { quotaNumber } from "./quota-headers.js";
-import type { QuotaValues } from "./quota.js";
+import type { QuotaValues } from "./quota-parsers.js";
 
 const MAX_FILE_BYTES = 64 * 1024;
 const CONTROL = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
@@ -197,50 +198,50 @@ function parseQuota(body: string, { remainingPath, limitPath, unit }: LocalAdapt
     ...(limit !== undefined ? { limit } : {}) };
 }
 
-interface CompiledLocalAdapter extends ResolvedProviderAdapter {
-  readonly document: LocalAdapterDocument;
-}
-
-function compileAdapter(document: LocalAdapterDocument): CompiledLocalAdapter {
-  const { specVersion: _version, models, quotaQuery, egressDomains, ...metadata } = document;
-  const listModels = models?.enabled !== false;
-  const modelPath = models?.path ?? "/models";
-  const modelStyle = (gateway: ProviderGateway) => models?.style ?? (gateway.protocol === "anthropic-messages" ? "anthropic" : "openai");
-  const enabledProtocols = metadata.supportedProtocols.filter(protocol => metadata.protocolUpstreamUrls?.[protocol] !== undefined);
-  const info: ProviderAdapterInfo = {
-    ...metadata,
-    source: "local",
-    ...(enabledProtocols.length > 1 ? { defaultEnabledProtocols: enabledProtocols } : {}),
-    capabilities: { listModels, queryQuota: quotaQuery !== undefined, classifyError: true },
-    ...(egressDomains?.length ? { egress: { categoryId: document.id, label: document.name, domains: [...egressDomains] } } : {}),
-  };
-  return {
-    document, info, isExternal: false,
-    async planListModels(gateway, cursor) {
-      if (!listModels) throw invalidArgument("This local adapter does not list upstream models.");
-      const anthropic = modelStyle(gateway) === "anthropic";
-      const base = gateway.upstreamUrl.replace(/\/+$/, "");
-      const url = new URL((anthropic && modelPath === "/models" ? anthropicBase(base) : base) + modelPath);
-      if (anthropic && cursor) url.searchParams.set("after_id", cursor);
-      return sanitizeAdapterPlan(gateway, { url: url.href, method: "GET" }, true);
-    },
-    async parseModels(gateway, { body }) {
-      return modelStyle(gateway) === "anthropic" ? parseAnthropicModels(body) : parseOpenAiStyleModels(body);
-    },
-    ...(quotaQuery && {
-      ...(!relativePath(quotaQuery.endpoint) && { resolveQuotaLookup: resolvePublicQuotaLookup }),
-      async planQuotaQuery(gateway: ProviderGateway) {
+class LocalDeclarativeAdapter extends BaseProviderAdapter {
+  constructor(readonly document: LocalAdapterDocument) {
+    const { specVersion: _version, models, quotaQuery, egressDomains, ...metadata } = document;
+    const enabledProtocols = metadata.supportedProtocols.filter(protocol => metadata.protocolUpstreamUrls?.[protocol] !== undefined);
+    const info: ProviderAdapterInfo = {
+      ...metadata,
+      source: "local",
+      ...(enabledProtocols.length > 1 ? { defaultEnabledProtocols: enabledProtocols } : {}),
+      capabilities: { listModels: models?.enabled !== false, queryQuota: quotaQuery !== undefined, classifyError: true },
+      ...(egressDomains?.length ? { egress: { categoryId: document.id, label: document.name, domains: [...egressDomains] } } : {}),
+    };
+    super(info);
+    if (quotaQuery) {
+      if (!relativePath(quotaQuery.endpoint)) this.resolveQuotaLookup = resolvePublicQuotaLookup;
+      this.planQuotaQuery = async (gateway: ProviderGateway) => {
         const { endpoint, method } = quotaQuery;
         const origin = new URL(gateway.upstreamUrl).origin;
         const relative = relativePath(endpoint);
         const url = relative ? new URL(endpoint, origin) : absoluteQuotaUrl(endpoint);
         if (!url) throw invalidArgument("Invalid local adapter quota endpoint.");
         return sanitizeAdapterPlan(gateway, { url: url.href, method, includeAuth: url.origin === origin }, relative);
-      },
-      async parseQuota(_gateway: ProviderGateway, { body }: { body: string }) { return parseQuota(body, quotaQuery); },
-    }),
-    async classifyError(_gateway, status, headers, bodySnippet) { return defaultClassifyHttpError(status, headers, bodySnippet); },
-  };
+      };
+      this.parseQuota = async (_gateway, { body }) => parseQuota(body, quotaQuery);
+    }
+  }
+
+  private usesAnthropicModels(gateway: AdapterGateway): boolean {
+    const style = this.document.models?.style;
+    return style !== undefined ? style === "anthropic" : gateway.protocol === "anthropic-messages";
+  }
+
+  override async planListModels(gateway: ProviderGateway, cursor?: string): Promise<AdapterRequestPlan> {
+    if (!this.info.capabilities.listModels) throw invalidArgument("This local adapter does not list upstream models.");
+    const modelPath = this.document.models?.path ?? "/models";
+    const anthropic = this.usesAnthropicModels(gateway);
+    const base = stripSlash(gateway.upstreamUrl);
+    const url = new URL((anthropic && modelPath === "/models" ? anthropicBase(base) : base) + modelPath);
+    if (anthropic && cursor) url.searchParams.set("after_id", cursor);
+    return sanitizeAdapterPlan(gateway, { url: url.href, method: "GET" }, true);
+  }
+
+  override async parseModels(gateway: AdapterGateway, { body }: AdapterHttpResponse) {
+    return this.usesAnthropicModels(gateway) ? parseAnthropicModels(body) : parseOpenAiStyleModels(body);
+  }
 }
 
 const errno = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -272,16 +273,16 @@ async function readAdapterFile(path: string): Promise<string | undefined> {
 export class LocalAdapterStore {
   private readonly dir: string;
   private readonly queue = new SerialQueue();
-  private adapters = new Map<string, CompiledLocalAdapter>();
+  private adapters = new Map<string, LocalDeclarativeAdapter>();
   private issues: LocalAdapterIssue[] = [];
 
   constructor(private readonly home: string) {
     this.dir = join(home, "provider-adapters");
   }
 
-  get(id: string): CompiledLocalAdapter | undefined { return this.adapters.get(id); }
+  get(id: string): LocalDeclarativeAdapter | undefined { return this.adapters.get(id); }
 
-  list(): CompiledLocalAdapter[] {
+  list(): LocalDeclarativeAdapter[] {
     return [...this.adapters.keys()].sort().map(id => this.adapters.get(id)!);
   }
 
@@ -291,7 +292,7 @@ export class LocalAdapterStore {
 
   reload(): Promise<void> {
     return this.queue.run(async () => {
-      const adapters = new Map<string, CompiledLocalAdapter>();
+      const adapters = new Map<string, LocalDeclarativeAdapter>();
       const issues: LocalAdapterIssue[] = [];
       let entries: Dirent[] | undefined;
       try {
@@ -338,7 +339,7 @@ export class LocalAdapterStore {
           } else if (reservedId(id)) {
             issue("BUILTIN_CONFLICT", "Adapter ID is reserved by a built-in adapter or egress preset.");
           } else {
-            adapters.set(id, compileAdapter(document));
+            adapters.set(id, new LocalDeclarativeAdapter(document));
           }
         }
       }
@@ -347,7 +348,7 @@ export class LocalAdapterStore {
     });
   }
 
-  save(id: string, raw: unknown, create?: boolean): Promise<CompiledLocalAdapter> {
+  save(id: string, raw: unknown, create?: boolean): Promise<LocalDeclarativeAdapter> {
     return this.queue.run(async () => {
       const target = this.path(id);
       if (reservedId(id)) throw alreadyExists("Adapter ID is reserved by a built-in adapter or egress preset.");
@@ -359,7 +360,7 @@ export class LocalAdapterStore {
       if (document.id !== id) throw invalidArgument("Adapter ID must match its file name.");
       const data = JSON.stringify(document, null, 2) + "\n";
       if (Buffer.byteLength(data) > MAX_FILE_BYTES) throw invalidArgument("Local adapter file cannot exceed 64 KiB.");
-      const adapter = compileAdapter(document);
+      const adapter = new LocalDeclarativeAdapter(document);
       if (!hasDirectory) await this.safeDirectory(true);
       const temp = join(this.dir, `.${randomUUID()}.tmp`);
       const file = await open(temp, "wx", 0o600);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { GatewayProviderHealth } from "@hikoo-core/ai-law-contracts";
+import type { GatewayProviderHealth, GatewayRemoteModel } from "@hikoo-core/ai-law-contracts";
 import type { GatewayEntryKind, GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import { sound, usePaperToast, useUiBridge, useUiEvent, useUiPreferences, type ListDetailMode, type NoticeTone } from "@hikoo-core/ai-weaver-ui/react";
 import type {
@@ -7,12 +7,15 @@ import type {
   GatewayQuotaQueryResult,
 } from "../../src/contract.js";
 import {
+  GATEWAY_PROTOCOL_ORDER,
   GROUP_SECTIONS,
+  PROTOCOL_SHORT,
   PROVIDER_SECTIONS,
   applyAdapterPresetToDraft,
   applySubscriptionTargetToDraft,
+  autoAssignRemoteModelsToDraft,
   buildGatewayPayload,
-  canonicalModelRow,
+  canShareCatalogAcrossProtocols,
   copyGatewaySection,
   createDerivedGroupDraftFromProvider,
   createDraftFromGateway,
@@ -24,11 +27,11 @@ import {
   isGatewaySectionDirty,
   isGatewaySectionEqual,
   parseKeyDestinationChangedDetails,
-  positiveSafeInt,
+  pickRemoteModelDefaultToDraft,
+  pickRemoteModelMappingToDraft,
   readGatewayUserTags,
   reconcileDraftApiKeyDestination,
   resolveSubscriptionLinkTransition,
-  updateProtocolEndpointDraft,
   type AutoPresetMeta,
   type GatewayDraft,
   type GatewayKeyDestinationChangedDetails,
@@ -871,8 +874,11 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       const label = saved.entryKind === "group" ? gt("gate.common.group") : gt("gate.common.providerGateway");
       const savedWithCache: GatewayListItem = {
         ...saved,
-        ...(prevSelected.cachedModels && saved.cachedModelsMeta?.fetchedAt === prevSelected.cachedModels.fetchedAt
+        ...(prevSelected.cachedModels && !saved.cachedModels && saved.cachedModelsMeta?.fetchedAt === prevSelected.cachedModels.fetchedAt
           ? { cachedModels: prevSelected.cachedModels }
+          : {}),
+        ...(prevSelected.cachedModelsByProtocol && !saved.cachedModelsByProtocol && saved.cachedModelsMeta?.fetchedAt === prevSelected.cachedModelsMeta?.fetchedAt
+          ? { cachedModelsByProtocol: prevSelected.cachedModelsByProtocol }
           : {}),
       };
       setListState((prev) => ({
@@ -1217,9 +1223,14 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   }, [applySnapshots, bridge]);
 
   const handleModelsFetched = useCallback((cached: GatewayCachedModels, protocol?: GatewayProtocol) => {
+    const meta = { count: cached.count, fetchedAt: cached.fetchedAt, adapterId: cached.adapterId };
+    const currentSelected = selectedRef.current;
+    if (creatingRef.current || !currentSelected) return;
+    const targetProto: GatewayProtocol = protocol ?? currentSelected.protocol ?? "openai-chat";
+    const primaryProto: GatewayProtocol = currentSelected.protocol ?? "openai-chat";
+    const sameBase = canShareCatalogAcrossProtocols(currentSelected, targetProto, primaryProto);
     setSelected((prev) => {
-      if (creatingRef.current || !prev) return prev;
-      const targetProto: GatewayProtocol = protocol ?? prev.protocol ?? "openai-chat";
+      if (creatingRef.current || !prev || prev.id !== currentSelected.id) return prev;
       const nextByProto = {
         ...(prev.cachedModelsByProtocol ?? {}),
         [targetProto]: cached,
@@ -1227,79 +1238,117 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       return {
         ...prev,
         cachedModelsByProtocol: nextByProto,
-        ...(targetProto === prev.protocol
-          ? {
-              cachedModels: cached,
-              cachedModelsMeta: { count: cached.count, fetchedAt: cached.fetchedAt, adapterId: cached.adapterId },
-            }
-          : {}),
+        ...(sameBase ? { cachedModels: cached, cachedModelsMeta: meta } : {}),
       };
     });
+    setListState((prev) => ({
+      ...prev,
+      gateways: prev.gateways.map((g) => {
+        if (g.id !== currentSelected.id) return g;
+        return {
+          ...g,
+          cachedModelsByProtocol: { ...(g.cachedModelsByProtocol ?? {}), [targetProto]: cached },
+          ...(sameBase ? { cachedModels: cached, cachedModelsMeta: meta } : { cachedModelsMeta: meta }),
+        };
+      }),
+    }));
   }, []);
 
-  const handlePickDefault = useCallback((modelId: string, protocol?: GatewayProtocol) => {
-    handleDraftChange(
-      (prev) =>
-        updateProtocolEndpointDraft(prev, protocol ?? prev.protocol, (ep) => ({
-          ...ep,
-          defaultModel: modelId,
-        })),
-      { invalidateTest: true },
-    );
-    setStatus(gt("gate.ctrl.pickedDefault", { model: modelId }));
-  }, [handleDraftChange, setStatus]);
+  const handlePickDefault = useCallback((
+    model: GatewayRemoteModel,
+    protocol?: GatewayProtocol,
+  ) => {
+    const currentDraft = draftRef.current;
+    const fallbackProto = protocol ?? currentDraft.protocol;
+    const currentAdapter = adapters.find((a) => a.id === currentDraft.adapter);
+    const preview = pickRemoteModelDefaultToDraft(currentDraft, model, fallbackProto, currentAdapter);
+    if (!preview.targetProtocol) return;
+    const targetProto = preview.targetProtocol;
+    if (preview.changed) {
+      handleDraftChange(
+        (prev) => pickRemoteModelDefaultToDraft(prev, model, fallbackProto, currentAdapter).draft,
+        { invalidateTest: true },
+      );
+    }
+    const redirected = targetProto !== fallbackProto;
+    const msg = redirected
+      ? gt("gate.ctrl.pickedDefaultRouted", { proto: PROTOCOL_SHORT[targetProto] ?? targetProto, model: model.id })
+      : gt("gate.ctrl.pickedDefault", { model: model.id });
+    setStatus(msg);
+    if (redirected) toast.push({ tone: "ok", text: msg });
+  }, [adapters, handleDraftChange, setStatus, toast]);
 
-  const handlePickMapping = useCallback((modelId: string, protocol?: GatewayProtocol, contextLength?: number, maxOutputTokens?: number) => {
-    const validCtx = positiveSafeInt(contextLength);
-    const validMaxOut = positiveSafeInt(maxOutputTokens);
-    const targetProto = protocol ?? draft.protocol;
-    const ep = draft.endpoints[targetProto];
-    const existing = ep?.models.find((r) => r.id.trim() === modelId);
-    if (existing) {
-      const effectiveReq = existing.requestModel.trim() || existing.id.trim();
-      const fillCtx = validCtx !== undefined && existing.contextLength === undefined;
-      const fillMaxOut = validMaxOut !== undefined && existing.maxOutputTokens === undefined;
-      if (effectiveReq === modelId && (fillCtx || fillMaxOut)) {
-        handleDraftChange(
-          (prev) =>
-            updateProtocolEndpointDraft(prev, targetProto, (cur) => ({
-              ...cur,
-              models: cur.models.map((r) =>
-                r.id.trim() === modelId
-                  ? canonicalModelRow({
-                      ...r,
-                      ...(fillCtx ? { contextLength: validCtx } : {}),
-                      ...(fillMaxOut ? { maxOutputTokens: validMaxOut } : {}),
-                    })
-                  : r,
-              ),
-            })),
-          { invalidateTest: false },
-        );
-        setStatus(gt("gate.ctrl.pickedMapping", { model: modelId }));
-        return;
-      }
-      setStatus(gt("gate.ctrl.mappingExists", { model: modelId }));
+  const handlePickMapping = useCallback((
+    model: GatewayRemoteModel,
+    protocol?: GatewayProtocol,
+  ) => {
+    const currentDraft = draftRef.current;
+    const fallbackProto = protocol ?? currentDraft.protocol;
+    const currentAdapter = adapters.find((a) => a.id === currentDraft.adapter);
+    const preview = pickRemoteModelMappingToDraft(currentDraft, model, fallbackProto, currentAdapter);
+    if (preview.status === "unsupported" || !preview.targetProtocol) return;
+    const targetProto = preview.targetProtocol;
+    const redirected = targetProto !== fallbackProto;
+    if (preview.status === "exists" && !preview.newlyEnabled) {
+      const msg = redirected
+        ? gt("gate.ctrl.mappingExistsInProto", { proto: PROTOCOL_SHORT[targetProto] ?? targetProto, model: model.id })
+        : gt("gate.ctrl.mappingExists", { model: model.id });
+      setStatus(msg);
+      if (redirected) toast.push({ tone: "info", text: msg });
       return;
     }
     handleDraftChange(
-      (prev) =>
-        updateProtocolEndpointDraft(prev, targetProto, (cur) => ({
-          ...cur,
-          models: [
-            ...cur.models,
-            {
-              id: modelId,
-              requestModel: modelId,
-              ...(validCtx !== undefined ? { contextLength: validCtx } : {}),
-              ...(validMaxOut !== undefined ? { maxOutputTokens: validMaxOut } : {}),
-            },
-          ],
-        })),
-      { invalidateTest: true },
+      (prev) => pickRemoteModelMappingToDraft(prev, model, fallbackProto, currentAdapter).draft,
+      { invalidateTest: preview.status === "added" || preview.newlyEnabled },
     );
-    setStatus(gt("gate.ctrl.pickedMapping", { model: modelId }));
-  }, [draft.endpoints, draft.protocol, handleDraftChange, setStatus]);
+    const msg = redirected
+      ? gt("gate.ctrl.pickedMappingRouted", { proto: PROTOCOL_SHORT[targetProto] ?? targetProto, model: model.id })
+      : gt("gate.ctrl.pickedMapping", { model: model.id });
+    setStatus(msg);
+    if (redirected) toast.push({ tone: "ok", text: msg });
+  }, [adapters, handleDraftChange, setStatus, toast]);
+
+  const handleAutoAssignModels = useCallback((models: readonly GatewayRemoteModel[]) => {
+    const currentDraft = draftRef.current;
+    const currentAdapter = adapters.find((a) => a.id === currentDraft.adapter);
+    const result = autoAssignRemoteModelsToDraft(currentDraft, models, currentAdapter);
+    if (result.changed) {
+      handleDraftChange(
+        (prev) => autoAssignRemoteModelsToDraft(prev, models, currentAdapter).draft,
+        { invalidateTest: result.addedCount > 0 || result.enabledProtocols.length > 0 },
+      );
+    }
+    const protoParts = GATEWAY_PROTOCOL_ORDER
+      .filter((p) => result.byProtocol[p].total > 0)
+      .map((p) => `${PROTOCOL_SHORT[p] ?? p} ${result.byProtocol[p].total}`);
+    const sep = gt("gate.remote.listSep");
+    const skippedParts: string[] = [];
+    if (result.skippedUnsupportedCount > 0) {
+      skippedParts.push(gt("gate.remote.autoAssignSkippedGemini", { count: result.skippedUnsupportedCount }));
+    }
+    if (result.skippedUnassignedCount > 0) {
+      skippedParts.push(gt("gate.remote.autoAssignSkippedUndeclared", { count: result.skippedUnassignedCount }));
+    }
+    const skippedSuffix = skippedParts.length > 0
+      ? gt("gate.remote.autoAssignSkippedSuffix", { items: skippedParts.join(sep) })
+      : "";
+    const summaryText = result.changed
+      ? gt("gate.remote.autoAssignDone", {
+          added: result.addedCount,
+          updated: result.updatedCount,
+          breakdown: protoParts.join(" / "),
+          skipped: skippedSuffix,
+        })
+      : gt("gate.remote.autoAssignNoop", {
+          skipped: skippedSuffix,
+        });
+    setStatus(summaryText, false);
+    toast.push({
+      tone: result.changed ? "ok" : "info",
+      title: result.changed ? gt("gate.remote.autoAssignTitle") : gt("gate.remote.autoAssignNoopTitle"),
+      text: summaryText,
+    });
+  }, [adapters, handleDraftChange, setStatus, toast]);
 
   const handleMergedProviders = useCallback(async (result: GatewayMergeCommitResult) => {
     await refresh(false);
@@ -1411,7 +1460,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     handleSelectGateway, handleDraftChange, handleAdapterChange, handleSelectPreset, handleSelectSubscriptionPreset, handleSwitchSourceMode, handleSave,
     handleLocalAdapterSaved, handleLocalAdapterDeleted,
     handleTest,
-    handleConfirmDelete, handleCooldownExpired, handleModelsFetched, handlePickDefault, handlePickMapping, handleMergedProviders, collectRemoteDraft,
+    handleConfirmDelete, handleCooldownExpired, handleModelsFetched, handlePickDefault, handlePickMapping, handleAutoAssignModels, handleMergedProviders, collectRemoteDraft,
     handleNetworkRoutingSaved, handleProxyStatusUpdated, handleRefreshQuota, handleRefreshProviderQuota, handleRefreshPoolProviders, handleSubscriptionStart, handleSubscriptionCancel, handleSubscriptionLogout,
   };
 }

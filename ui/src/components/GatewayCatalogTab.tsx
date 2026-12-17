@@ -772,6 +772,7 @@ export function GatewayCatalogTab({
                 onModelsFetched={ctrl.handleModelsFetched}
                 onPickDefault={ctrl.handlePickDefault}
                 onPickMapping={ctrl.handlePickMapping}
+                onAutoAssignModels={ctrl.handleAutoAssignModels}
                 onViewDefaultGroup={onViewDefaultGroup}
                 onDeriveCustomGroup={onDeriveCustomGroup}
                 onStatus={ctrl.setStatus}

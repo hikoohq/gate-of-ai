@@ -1,10 +1,42 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
+import { isDeepStrictEqual } from "node:util";
+import {
+  effectiveGatewayAuth, GATEWAY_PROTOCOL_ORDER, resolveProviderProtocolEndpoints, type GatewayProtocol, type ProviderGateway,
+} from "@hikoo-core/ai-scroll-spec";
 import { SerialQueue, writeJsonAtomic } from "@hikoo-core/ai-tide-core";
-import type { GatewayCachedModels } from "./contract.js";
+import { openCodeGoBaseUrl, OPENCODE_GO_ADAPTER, type GatewayCachedModels } from "./contract.js";
 
-type ModelsCacheFile = Record<string, GatewayCachedModels>;
+export type ModelsCacheFile = Record<string, GatewayCachedModels>;
+type ModelsByProtocol = Partial<Record<GatewayProtocol, GatewayCachedModels>>;
+
+export function resolveModelCaches(gateway: ProviderGateway, cached: ModelsByProtocol): ModelsByProtocol {
+  if (!Object.keys(cached).length) return cached;
+  const endpoints = resolveProviderProtocolEndpoints(gateway).map(({ protocol, upstreamUrl, headers }) => {
+    const entry = cached[protocol];
+    return {
+      protocol,
+      entry: !gateway.adapter || entry?.adapterId === gateway.adapter ? entry : undefined,
+      // Go's adapter fetches the same catalog URL from each protocol base at a given site.
+      source: gateway.adapter === OPENCODE_GO_ADAPTER ? {
+        url: openCodeGoBaseUrl(upstreamUrl),
+        auth: effectiveGatewayAuth({ ...gateway, protocol }),
+        headers: Object.fromEntries(Object.entries(headers ?? {}).map(([name, value]) => [name.toLowerCase(), value])),
+      } : undefined,
+    };
+  });
+  const models: ModelsByProtocol = {};
+  for (const target of endpoints) {
+    let newest = target.entry;
+    if (target.source) {
+      for (const { entry, source } of endpoints) {
+        if (entry && (!newest || entry.fetchedAt > newest.fetchedAt) && isDeepStrictEqual(source, target.source)) newest = entry;
+      }
+    }
+    if (newest) models[target.protocol] = newest;
+  }
+  return models;
+}
 
 export class ModelsCacheStore {
   private readonly file: string;
@@ -30,8 +62,13 @@ export class ModelsCacheStore {
     return map;
   }
 
-  pick(cache: ModelsCacheFile, id: string): GatewayCachedModels | undefined {
-    return Object.hasOwn(cache, id) ? cache[id] : undefined;
+  pickByProtocol(cache: ModelsCacheFile, id: string, primaryProtocol: GatewayProtocol): ModelsByProtocol {
+    const models: ModelsByProtocol = {};
+    for (const protocol of GATEWAY_PROTOCOL_ORDER) {
+      const entry = cache[`${id}:${protocol}`] ?? (protocol === primaryProtocol && Object.hasOwn(cache, id) ? cache[id] : undefined);
+      if (entry) models[protocol] = entry;
+    }
+    return models;
   }
 
   write(id: string, entry: GatewayCachedModels | undefined, protocol?: GatewayProtocol): Promise<void> {

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState, type RefObject } from "react";
-import type { GatewayAuthStatus } from "@hikoo-core/ai-law-contracts";
+import type { GatewayAuthStatus, GatewayRemoteModel } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   ActionMenu,
@@ -126,8 +126,9 @@ export interface GatewayDetailProps {
   onOpenAdapterLibrary?: (mode: import("./LocalAdapterLibraryDialog.js").AdapterLibraryLaunchMode) => void;
   collectRemoteDraft: () => DraftGatewayPayload;
   onModelsFetched: (cached: GatewayCachedModels, protocol?: GatewayProtocol) => void;
-  onPickDefault: (modelId: string, protocol?: GatewayProtocol) => void;
-  onPickMapping: (modelId: string, protocol?: GatewayProtocol, contextLength?: number, maxOutputTokens?: number) => void;
+  onPickDefault: (model: GatewayRemoteModel, protocol?: GatewayProtocol) => void;
+  onPickMapping: (model: GatewayRemoteModel, protocol?: GatewayProtocol) => void;
+  onAutoAssignModels?: (models: readonly GatewayRemoteModel[]) => void;
   onViewDefaultGroup?: (provider: GatewayListItem) => void;
   onDeriveCustomGroup?: (provider: GatewayListItem) => void;
   onStatus: (text: string, isError?: boolean) => void;
@@ -145,7 +146,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
     diagnostics, proxyStatus, testResult, onDismissTestResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, apiKeyEditSeq, proxyCredEditSeq, presetResetTick = 0, inspectorRef,
     onOpenGlobalProxy, onOpenUsageTab, onBack, onCancelCreate, onReset, onTest, onSave, onOpenPublish,
     onDelete, onDraftChange, onAdapterChange, onSelectPreset, onSelectSubscriptionPreset, onSwitchSourceMode, onOpenAdapterLibrary, collectRemoteDraft, onModelsFetched, onPickDefault,
-    onPickMapping, onViewDefaultGroup, onDeriveCustomGroup, onStatus, onHealthResetDone, onCooldownExpired, onHealthError,
+    onPickMapping, onAutoAssignModels, onViewDefaultGroup, onDeriveCustomGroup, onStatus, onHealthResetDone, onCooldownExpired, onHealthError,
   } = props;
 
   const locale = useUiLocale();
@@ -822,6 +823,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               onModelsFetched={onModelsFetched}
               onPickDefault={onPickDefault}
               onPickMapping={onPickMapping}
+              onAutoAssignModels={onAutoAssignModels}
               onStatus={onStatus}
             />
             <GatewayProxySection
@@ -915,6 +917,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 onModelsFetched={onModelsFetched}
                 onPickDefault={onPickDefault}
                 onPickMapping={onPickMapping}
+                onAutoAssignModels={onAutoAssignModels}
                 onStatus={onStatus}
               />
             </ConfigSubTabPanel>

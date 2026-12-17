@@ -241,8 +241,20 @@ export const GATE_MESSAGES = {
   "gate.ctrl.deletedGroup": { "zh-CN": "模型组配置已删除。", en: "Model group deleted." },
   "gate.ctrl.deletedProvider": { "zh-CN": "模型网关及对应 Vault 凭据已删除。", en: "Model gateway and its Vault secrets deleted." },
   "gate.ctrl.pickedDefault": { "zh-CN": "已将「{model}」设为默认模型（记得保存）。", en: "Set \"{model}\" as default model (remember to save)." },
+  "gate.ctrl.pickedDefaultRouted": {
+    "zh-CN": "已按原生协议归位至 {proto} 并设为默认模型：{model}（记得保存）。",
+    en: "Routed to {proto} and set as default model: {model} (remember to save).",
+  },
   "gate.ctrl.mappingExists": { "zh-CN": "模型「{model}」已在映射列表中。", en: "Model \"{model}\" is already in the mapping list." },
+  "gate.ctrl.mappingExistsInProto": {
+    "zh-CN": "模型「{model}」已在 {proto} 映射列表中。",
+    en: "Model \"{model}\" is already mapped under {proto}.",
+  },
   "gate.ctrl.pickedMapping": { "zh-CN": "已添加模型映射「{model}」（记得保存）。", en: "Added model mapping \"{model}\" (remember to save)." },
+  "gate.ctrl.pickedMappingRouted": {
+    "zh-CN": "已按原生协议归位至 {proto}：{model}（记得保存）。",
+    en: "Routed to {proto}: {model} (remember to save).",
+  },
   "gate.ctrl.routingSaved": { "zh-CN": "出口节点池与供应商路由规则已热生效。", en: "Egress node pool and routing rules are now live." },
 
   // Cards, filters, sorts
@@ -758,6 +770,83 @@ export const GATE_MESSAGES = {
   "gate.remote.noMatch": { "zh-CN": "没有匹配「{query}」的上游模型。", en: "No upstream models match \"{query}\"." },
   "gate.remote.setDefault": { "zh-CN": "设为默认", en: "Set Default" },
   "gate.remote.addMapping": { "zh-CN": "+ 映射", en: "+ Map" },
+  "gate.remote.addMappingToProto": { "zh-CN": "+ 归位 {proto}", en: "+ {proto}" },
+  "gate.remote.listSep": { "zh-CN": "、", en: ", " },
+  "gate.remote.autoAssignBtn": {
+    "zh-CN": "按推荐协议一键归位（{count}）",
+    en: "Auto-Assign by Protocol ({count})",
+  },
+  "gate.remote.autoAssignTitle": {
+    "zh-CN": "已按推荐协议自动归位",
+    en: "Auto-Assigned by Recommended Protocol",
+  },
+  "gate.remote.autoAssignNoopTitle": {
+    "zh-CN": "无需新增归位",
+    en: "Already Up to Date",
+  },
+  "gate.remote.autoAssignDone": {
+    "zh-CN": "新增 {added} 项、补齐上限 {updated} 项（{breakdown}）{skipped}，记得保存。",
+    en: "Added {added}, filled limits for {updated} ({breakdown}){skipped}. Remember to save.",
+  },
+  "gate.remote.autoAssignNoop": {
+    "zh-CN": "所有带推荐协议的可执行模型均已归位且上限完整{skipped}。",
+    en: "All executable models with recommended protocols are already assigned{skipped}.",
+  },
+  "gate.remote.autoAssignSkippedGemini": {
+    "zh-CN": "跳过 {count} 个原生协议未桥接模型（如 Google Gemini）",
+    en: "skipped {count} native-only model(s) (e.g. Google Gemini)",
+  },
+  "gate.remote.autoAssignSkippedUndeclared": {
+    "zh-CN": "跳过 {count} 个未声明推荐协议模型",
+    en: "skipped {count} model(s) without a recommended protocol",
+  },
+  "gate.remote.autoAssignSkippedSuffix": {
+    "zh-CN": " · {items}",
+    en: " · {items}",
+  },
+  "gate.remote.legacyCacheRefreshHint": {
+    "zh-CN": "检测到旧版 OpenCode Go 模型缓存（缺少原生协议与推理档位元数据）；请点击「刷新上游模型列表」重新拉取以启用按协议自动归位。",
+    en: "Legacy OpenCode Go model cache detected without protocol or reasoning metadata. Click \"Fetch Upstream Models\" to enable protocol auto-assignment.",
+  },
+  "gate.remote.filterProtoAria": {
+    "zh-CN": "按协议筛选远端模型",
+    en: "Filter remote models by protocol",
+  },
+  "gate.remote.filterAll": { "zh-CN": "全部（{count}）", en: "All ({count})" },
+  "gate.remote.filterCurrent": { "zh-CN": "当前 {proto}（{count}）", en: "{proto} ({count})" },
+  "gate.remote.noProtoMatch": {
+    "zh-CN": "当前列表暂无兼容 {proto} 的模型，可切换「全部」查看其他协议模型。",
+    en: "No models match {proto}. Switch to \"All\" to inspect other protocols.",
+  },
+  "gate.remote.protoGeminiBadge": {
+    "zh-CN": "Gemini (/google/v1beta)",
+    en: "Gemini (/google/v1beta)",
+  },
+  "gate.remote.effortSummary": { "zh-CN": "{count} 档推理", en: "{count} effort levels" },
+  "gate.remote.effortTitle": {
+    "zh-CN": "上游声明推理深度档位：{levels}",
+    en: "Declared reasoning efforts: {levels}",
+  },
+  "gate.remote.metaEmptyCreatingProto": {
+    "zh-CN": "新建草稿中当前 {proto} 协议尚未拉取；点击左侧按钮可实时预览，保存供应商后再刷新一次即可持久化缓存。",
+    en: "Not fetched for {proto} in this new draft yet; click Fetch to preview, then refresh once after saving to persist the cache.",
+  },
+  "gate.remote.switchProtoTabHint": {
+    "zh-CN": "此模型仅支持 {protos}，请切换到对应协议页签后再选择。",
+    en: "This model only supports {protos}; switch to a compatible protocol tab to select it.",
+  },
+  "gate.remote.geminiReadonlyHint": {
+    "zh-CN": "Hikoo 按原生协议归位：此模型声明为 Google Gemini（/google/v1beta）原生端点，网关核心暂未桥接，仅只读展示以避免错归 OpenAI Chat。",
+    en: "Hikoo routes by native protocol: this model targets Google Gemini (/google/v1beta) and stays read-only until core Gemini protocol support lands, preventing mis-routing to OpenAI Chat.",
+  },
+  "gate.remote.geminiDisabledTip": {
+    "zh-CN": "此模型仅支持 Google Gemini 原生协议（/google/v1beta），暂不可归入当前 3 套可执行端点",
+    en: "Requires native Google Gemini (/google/v1beta); disabled to prevent mis-routing to executable endpoints",
+  },
+  "gate.remote.routeToProtoTip": {
+    "zh-CN": "点击将按上游推荐自动归位至 {proto} 端点（若未开启将自动开启）",
+    en: "Will automatically route to the {proto} endpoint (enabling it if needed)",
+  },
   "gate.remote.truncatedHint": {
     "zh-CN": "当前显示前 {shown} / {total} 个匹配模型，请继续输入关键词缩小范围。",
     en: "Showing first {shown} of {total} matching models. Type more keywords to narrow down.",
@@ -787,6 +876,14 @@ export const GATE_MESSAGES = {
   "gate.group.route.providerAria": { "zh-CN": "顺位 {n} 供应商", en: "Route #{n} Provider" },
   "gate.group.route.modelAria": { "zh-CN": "顺位 {n} 上游模型 ID", en: "Route #{n} Upstream Model ID" },
   "gate.group.route.modelPh": { "zh-CN": "上游真实模型 ID（输入或选候选，留空沿用默认）", en: "Upstream model ID (type or pick, blank = default)" },
+  "gate.group.route.modelNonExecBlocked": {
+    "zh-CN": "已阻止填入「{model}」：该模型仅支持非可执行原生协议（如 Google Gemini /google/v1beta），不可作为路由目标。",
+    en: "Blocked \"{model}\": this model only declares a non-executable native protocol (such as Google Gemini /google/v1beta).",
+  },
+  "gate.group.route.modelUnmappedBlocked": {
+    "zh-CN": "已阻止填入「{model}」：请先在目标供应商页启用其兼容协议并保存模型映射，避免请求错路由。",
+    en: "Blocked \"{model}\": enable its compatible protocol and save the model mapping on the target provider first to avoid mis-routing.",
+  },
   "gate.group.route.autoConvertBadge": { "zh-CN": "自动协议转换", en: "Auto Protocol Bridge" },
   "gate.group.allRateLimitedTitle": { "zh-CN": "当前模型组内的供应商都在限流中", en: "All providers in this model group are rate-limited" },
   "gate.group.outageOnlyTitle": { "zh-CN": "组内有 {count} 条启用路线处于故障冷却中", en: "{count} active route(s) are in outage cooldown" },
@@ -1649,6 +1746,10 @@ export const GATE_MESSAGES = {
     en: "Applied to all enabled protocols (overridable per protocol).",
   },
   "gate.proto.propEnabled": { "zh-CN": "已启用协议", en: "Enabled Protocols" },
+  "gate.proto.declaredGeminiReadonly": {
+    "zh-CN": "已声明原生上游端点（只读 · 核心协议待接入）",
+    en: "Declared native endpoint (read-only · pending core protocol support)",
+  },
   "gate.proto.subtabRouting": { "zh-CN": "网络与共享头", en: "Network & Headers" },
   "gate.diag.pcol.proto": { "zh-CN": "协议", en: "Protocol" },
   "gate.diag.protoPassTitle": { "zh-CN": "多协议连通测试全部通过（{ok}/{total}，总耗时 ", en: "All protocols passed ({ok}/{total}, " },
@@ -1983,6 +2084,14 @@ export const GATE_MESSAGES = {
   "gate.batch.selectAll": { "zh-CN": "全选未导入", en: "Select All New" },
   "gate.batch.clearSel": { "zh-CN": "清空选择", en: "Clear" },
   "gate.batch.loadingCache": { "zh-CN": "正在读取供应商缓存模型…", en: "Loading provider cached models…" },
+  "gate.batch.filteredNonExecHint": {
+    "zh-CN": "已自动排除 {count} 个仅支持非可执行原生协议（如 Google Gemini /google/v1beta）的缓存模型，避免错归。",
+    en: "Excluded {count} cached model(s) requiring non-executable native protocols (e.g. Google Gemini /google/v1beta) to prevent mis-routing.",
+  },
+  "gate.batch.filteredUnmappedHint": {
+    "zh-CN": "另有 {count} 个缓存模型尚未归位到已启用的兼容协议端点，请先在供应商页启用对应协议并保存模型映射后再导入。",
+    en: "{count} cached model(s) require enabling a compatible protocol and saving their model mappings on the provider first.",
+  },
   "gate.batch.emptyModels": { "zh-CN": "该供应商暂无已声明或已缓存的模型；可先在「供应商」页刷新远端模型列表，或手动新建模型。", en: "No declared or cached models found for this provider. Refresh remote models in the Providers tab or add models manually." },
   "gate.batch.noSearchMatch": { "zh-CN": "没有匹配「{query}」的候选模型，试试清空筛选关键词。", en: "No candidate models match \"{query}\". Try clearing the filter." },
   "gate.batch.passthroughWarnTitle": { "zh-CN": "导入将切换为多模型模式", en: "Importing Switches to Multi-Model Mode" },
@@ -2012,6 +2121,14 @@ export const GATE_MESSAGES = {
   "gate.models.ctxHint": {
     "zh-CN": "上下文窗口支持预设（128K / 200K / 256K / 512K / 1M）或自定义正整数，留空继承默认；修改模型名时自动保留已填上下文与输出上限。",
     en: "Context window supports presets (128K / 200K / 256K / 512K / 1M) or any custom positive integer (blank inherits default). Editing model names preserves configured limits.",
+  },
+  "gate.models.incompatibleModelBlocked": {
+    "zh-CN": "已阻止写入不兼容模型「{model}」：当前目录已明确其不支持 {proto} 协议。",
+    en: "Blocked incompatible model \"{model}\": the active catalog declares it unsupported on {proto}.",
+  },
+  "gate.models.mappingConflictHint": {
+    "zh-CN": "检测到已有映射与当前刷新目录不兼容（{models} 不支持 {proto}）：保留在下方供修改或删除，已自动从默认模型与路由候选中排除。",
+    en: "Existing mapping(s) conflict with the refreshed catalog ({models} unsupported on {proto}): kept below for editing or removal, and excluded from default-model and route candidates.",
   },
   "gate.models.maxOutPh": { "zh-CN": "默认", en: "Default" },
   "gate.models.maxOutAria": { "zh-CN": "声明最大输出 Token（可选）", en: "Declared max output tokens (optional)" },
