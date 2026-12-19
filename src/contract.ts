@@ -189,7 +189,7 @@ export const PLUGIN_MANIFEST: PluginManifest = {
   protocolMajor: PLUGIN_PROTOCOL_MAJOR,
   id: PLUGIN_ID,
   name: PLUGIN_NAME,
-  version: "0.1.1",
+  version: "0.1.2",
   kind: "composite",
   platforms: ["any"],
   activation: "eager",
