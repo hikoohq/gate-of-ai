@@ -135,6 +135,16 @@ class FakeElement extends FakeNode {
     this.checked = false;
     this.disabled = false;
   }
+  get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+  get classList() {
+    const list = () => (this.getAttribute("class") || "").split(/\s+/).filter(Boolean);
+    return {
+      contains: (name) => list().includes(name),
+      add: () => {},
+      remove: () => {},
+      toggle: () => {},
+    };
+  }
   get id() { return this.attributes.get("id") ?? ""; }
   set id(v) { this.attributes.set("id", String(v)); }
   get className() { return this.attributes.get("class") ?? ""; }
@@ -758,4 +768,146 @@ test("B03 (static): GatewayApp isolates Proxy discard confirmation from provider
   assert.match(src, /setProxyResetSeq/);
   assert.match(src, /resetSeq=\{proxyResetSeq\}/);
   assert.doesNotMatch(src, /ctrl\.requestDiscard\(\(\) => \{\s*setProxyDirty\(false\)/);
+});
+
+test("AD (DOM): unsaved nodes show save-first probe hints, bottom save bar prompts, and four-part SOCKS5 maps to socks5h", async () => {
+  const {
+    EMPTY_NETWORK_ROUTING,
+    PaperToastProvider,
+    ProxyTabView,
+    UiBridgeProvider,
+    fourPartProtocolOption,
+    fourPartProtocolValue,
+    GATE_MESSAGES,
+    gt,
+    i18n,
+  } = await loadBundle();
+  const { useUiBridge } = await import("@hikoo-core/ai-weaver-ui/react");
+  void useUiBridge;
+  const prevLocale = i18n.get();
+  i18n.set("zh-CN");
+  try {
+    // Copy keys exist in both languages and never reuse the routing-rules dirty hint.
+    for (const key of ["gate.proxyTab.probeNeedSave", "gate.proxyTab.probeAllUnsaved", "gate.proxyTab.saveBarUnsavedNodes", "gate.proxyTab.fourPartProtoSocks5"]) {
+      assert.ok(key in GATE_MESSAGES, `${key} must exist`);
+      i18n.set("zh-CN");
+      assert.match(gt(key, { count: 1 }), /保存|远程 DNS/);
+      i18n.set("en");
+      assert.ok(gt(key, { count: 1 }).length > 0);
+    }
+    i18n.set("zh-CN");
+    assert.match(gt("gate.proxyTab.probeNeedSave"), /页面底部保存/);
+    assert.doesNotMatch(gt("gate.proxyTab.probeNeedSave"), /路由规则有未保存修改/);
+    i18n.set("en");
+    assert.match(gt("gate.proxyTab.probeNeedSave"), /Save at the bottom/);
+
+    await withFakeDom(async ({ container }) => {
+      const { bridge } = makeBridge((method) => {
+        if (method === "gateway.network.kernel.status") return { installed: true, pinnedVersion: "v1.0.0" };
+        return {};
+      });
+      const root = createRoot(container);
+      const baseProps = {
+        active: true,
+        revealActive: true,
+        secretResetTick: 0,
+        resetSeq: 0,
+        proxyStatus: { running: true, port: 18321, actualPort: 18321, configuredPort: 18321, activeLeases: 0, inFlight: 0 },
+        routing: {
+          ...EMPTY_NETWORK_ROUTING,
+          nodes: [{ id: "n-saved", name: "Saved Node", protocol: "http", host: "127.0.0.1", port: 7890, hasAuth: false, enabled: true }],
+        },
+        routingLoaded: true,
+        egressPresets: [],
+        gateways: [],
+        nodeTags: {},
+        onProxyStatusChange: () => {},
+        onRoutingSaved: () => {},
+        onJumpProvider: () => {},
+        onDirtyChange: () => {},
+      };
+      const renderProxy = async (overrides = {}) => {
+        await act(async () => {
+          root.render(
+            createElement(
+              UiBridgeProvider,
+              { bridge, scrollbars: "native" },
+              createElement(PaperToastProvider, null, createElement(ProxyTabView, { ...baseProps, ...overrides })),
+            ),
+          );
+          await flush();
+        });
+      };
+      try {
+        await renderProxy();
+        // Saved-only routing: probe-all enabled with no save-first title.
+        let probeAll = container.findAll((el) => el.getAttribute("data-action") === "probe-all-nodes")[0];
+        assert.ok(probeAll);
+        assert.equal(probeAll.disabled, false);
+        assert.ok(!probeAll.getAttribute("title"), "no hint needed when all nodes are saved");
+
+        // Add a node via the editor dialog (draft state, not yet saved).
+        const addBtn = container.findAll((el) => el.getAttribute("data-action") === "add-proxy-node")[0];
+        await act(async () => {
+          reactProps(addBtn).onClick({ currentTarget: addBtn });
+          await flush();
+        });
+        const doc = container.ownerDocument;
+        const nameInput = doc.body.findAll((el) => el.id && el.id.endsWith("-node-name"))[0];
+        const urlInput = doc.body.findAll((el) => el.id && el.id.endsWith("-node-url"))[0];
+        assert.ok(nameInput && urlInput, "node editor dialog must render");
+        await act(async () => {
+          reactProps(nameInput).onChange({ target: { value: "Draft SOCKS" } });
+          reactProps(urlInput).onChange({ target: { value: "198.51.100.10:1080:user:pass" } });
+          await flush();
+        });
+        // Four-part default protocol control offers HTTP and SOCKS5 (remote DNS).
+        const segButtons = doc.body.findAll((el) => el.tagName === "BUTTON" && (el.textContent === "HTTP" || el.textContent.includes("SOCKS5")));
+        assert.ok(segButtons.some((el) => (el.textContent || "").includes("SOCKS5")), "four-part protocol segmented control must include SOCKS5");
+        const socksBtn = segButtons.find((el) => (el.textContent || "").includes("SOCKS5"));
+        await act(async () => {
+          reactProps(socksBtn)?.onClick?.();
+          await flush();
+        });
+        const saveNodeBtn = doc.body.findAll((el) => el.getAttribute("data-action") === "save-proxy-node")[0];
+        assert.ok(saveNodeBtn);
+        await act(async () => {
+          reactProps(saveNodeBtn).onClick();
+          await flush();
+        });
+
+        // Draft node is listed, probe buttons are disabled with the dedicated save-first hint.
+        probeAll = container.findAll((el) => el.getAttribute("data-action") === "probe-all-nodes")[0];
+        assert.equal(probeAll.disabled, true, "probe-all disabled while an unsaved node exists");
+        assert.match(probeAll.getAttribute("title") || "", /保存/);
+        assert.doesNotMatch(probeAll.getAttribute("title") || "", /路由规则有未保存修改/);
+        const probeButtons = container.findAll((el) => el.tagName === "BUTTON" && el.textContent === "测延迟");
+        assert.equal(probeButtons.length, 2, "saved + draft node probe buttons must render");
+        const draftProbe = probeButtons.find((el) => el.disabled);
+        assert.ok(draftProbe, "draft node probe button must be disabled");
+        assert.match(draftProbe.getAttribute("title") || "", /页面底部保存/);
+        assert.doesNotMatch(draftProbe.getAttribute("title") || "", /路由规则有未保存修改/);
+        const savedProbe = probeButtons.find((el) => !el.disabled);
+        assert.ok(savedProbe, "saved node probe button stays enabled");
+        assert.ok(!savedProbe.getAttribute("title"), "saved node probe has no save-first hint");
+
+        // Bottom save bar clearly flags the pending node save.
+        const saveBar = container.findAll((el) => el.getAttribute("data-page-save-bar") === "true")[0];
+        assert.ok(saveBar);
+        assert.equal(saveBar.getAttribute("data-dirty"), "true");
+        assert.match(saveBar.textContent, /待保存/);
+      } finally {
+        await act(async () => { root.unmount(); });
+      }
+    });
+
+    // Protocol mapping helpers: SOCKS5 option -> socks5h, legacy socks5 still readable as SOCKS5.
+    assert.equal(fourPartProtocolValue("socks5"), "socks5h");
+    assert.equal(fourPartProtocolValue("http"), "http");
+    assert.equal(fourPartProtocolOption("socks5"), "socks5");
+    assert.equal(fourPartProtocolOption("socks5h"), "socks5");
+    assert.equal(fourPartProtocolOption("http"), "http");
+  } finally {
+    i18n.set(prevLocale);
+  }
 });

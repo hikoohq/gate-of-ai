@@ -51,4 +51,12 @@ test("four-part parser, encrypted badge formatter, and detail code extractor han
   );
   assert.equal(mod.localizeEgressPresetLabel("constructor", "My Adapter"), "My Adapter");
   assert.equal(mod.localizeEgressPresetLabel("toString", "Custom Label"), "Custom Label");
+
+  // Four-part SOCKS5 option maps to remote-DNS socks5h; legacy socks5 stays editable as SOCKS5.
+  assert.equal(mod.fourPartProtocolValue("http"), "http");
+  assert.equal(mod.fourPartProtocolValue("socks5"), "socks5h");
+  assert.equal(mod.fourPartProtocolOption("socks5"), "socks5");
+  assert.equal(mod.fourPartProtocolOption("socks5h"), "socks5");
+  assert.equal(mod.fourPartProtocolOption("http"), "http");
+  assert.equal(mod.fourPartProtocolOption("vless"), "http");
 });

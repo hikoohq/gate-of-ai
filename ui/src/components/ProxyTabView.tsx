@@ -31,6 +31,8 @@ import {
   formatProxyNodeSelectLabel,
   formatProxyProtocolBadge,
   formatProxyXraySummary,
+  fourPartProtocolOption,
+  fourPartProtocolValue,
   getErrorDetailCode,
   isEncryptedProxyProtocol,
   localizeEgressPresetLabel,
@@ -38,6 +40,7 @@ import {
   proxyNodeLabel,
   resolveNextPendingNodeAuth,
   splitProxyUrlCredentials,
+  type FourPartProtocolOption,
   type EgressPreset,
   type NetworkRoutingConfig,
   type PendingNodeAuthEntry,
@@ -91,10 +94,22 @@ interface NodeEditorDraft {
   clearProxyAuth: boolean;
   hasAuth: boolean;
   fourPartDetected: boolean;
-  fourPartProtocol: "http" | "socks5";
+  /** HTTP or the SOCKS5 option; the SOCKS5 option always maps to remote-DNS `socks5h`. */
+  fourPartProtocol: FourPartProtocolOption;
   userTags: string[];
   xray?: ProxyNodeXrayOptions;
 }
+
+type FourPartProtocol = "http" | "socks5h";
+
+const FOUR_PART_PROTO_OPTION_VALUES: ReadonlyArray<{
+  value: FourPartProtocolOption;
+  labelKey: "gate.proxyTab.fourPartProtoHttp" | "gate.proxyTab.fourPartProtoSocks5";
+  titleKey: "gate.proxyTab.fourPartProtoHttpTitle" | "gate.proxyTab.fourPartProtoSocks5Title";
+}> = [
+  { value: "http", labelKey: "gate.proxyTab.fourPartProtoHttp", titleKey: "gate.proxyTab.fourPartProtoHttpTitle" },
+  { value: "socks5", labelKey: "gate.proxyTab.fourPartProtoSocks5", titleKey: "gate.proxyTab.fourPartProtoSocks5Title" },
+];
 
 const EMPTY_NODE_DRAFT: NodeEditorDraft = {
   editingId: null,
@@ -111,11 +126,6 @@ const EMPTY_NODE_DRAFT: NodeEditorDraft = {
   fourPartProtocol: "http",
   userTags: [],
 };
-
-const FOUR_PART_PROTO_OPTIONS = [
-  { value: "http", label: "HTTP" },
-  { value: "socks5", label: "SOCKS5" },
-] as const;
 
 function toIdSlug(raw: string): string {
   return raw
@@ -720,7 +730,7 @@ export function ProxyTabView({
       clearProxyAuth: stagedAuth === null,
       hasAuth: Boolean(serverNode?.hasAuth || node.hasAuth),
       fourPartDetected: false,
-      fourPartProtocol: node.protocol === "socks5" ? "socks5" : "http",
+      fourPartProtocol: fourPartProtocolOption(node.protocol),
       userTags: [...(draftNodeTagsRef.current[node.id] ?? [])],
       ...(node.xray ? { xray: node.xray } : {}),
     };
@@ -840,7 +850,9 @@ export function ProxyTabView({
       focusFormField(`${idPrefix}-node-url`);
       return;
     }
-    const { protocol, host, port } = split;
+    const { protocol: parsedProtocol, host, port } = split;
+    // Four-part SOCKS5 defaults to remote-DNS `socks5h`; explicit URL schemes keep their typed protocol.
+    const protocol = split.fourPart && parsedProtocol === "socks5" ? fourPartProtocolValue("socks5") : parsedProtocol;
     const name = nodeEditor.name.trim() || formatProxyHostPort(host, port);
     const pastedUser = split.username ?? "";
     const pastedPass = split.password ?? "";
@@ -1065,6 +1077,27 @@ export function ProxyTabView({
 
   const providers = useMemo(() => gateways.filter((g) => g.entryKind !== "group" && g.entryKind !== "external"), [gateways]);
   const hasSavedNodes = useMemo(() => draft.nodes.some((n) => savedNodeIds.has(n.id)), [draft.nodes, savedNodeIds]);
+  const unsavedNodeCount = useMemo(
+    () => draft.nodes.filter((n) => !savedNodeIds.has(n.id)).length,
+    [draft.nodes, savedNodeIds],
+  );
+  const hasUnsavedNodes = unsavedNodeCount > 0;
+  const probeAllTitle = hasUnsavedNodes
+    ? hasSavedNodes
+      ? gt("gate.proxyTab.probeAllUnsaved", { count: unsavedNodeCount })
+      : gt("gate.proxyTab.probeNeedSave")
+    : undefined;
+  const fourPartProtoOptions = useMemo(
+    () =>
+      FOUR_PART_PROTO_OPTION_VALUES.map((opt) => ({
+        value: opt.value,
+        label: gt(opt.labelKey),
+        title: gt(opt.titleKey),
+      })),
+    [locale],
+  );
+  const saveBarStatusText =
+    dirty && hasUnsavedNodes ? gt("gate.proxyTab.saveBarUnsavedNodes", { count: unsavedNodeCount }) : undefined;
 
   const dirtySections = useMemo<PageSaveBarDirtySection[]>(() => {
     void locale;
@@ -1190,7 +1223,8 @@ export function ProxyTabView({
               size="small"
               variant="quiet"
               data-action="probe-all-nodes"
-              disabled={!hasSavedNodes}
+              disabled={!hasSavedNodes || hasUnsavedNodes}
+              title={probeAllTitle}
               onClick={() => void probeAllNodes()}
             >
               {gt("gate.proxyTab.probeAll")}
@@ -1275,7 +1309,7 @@ export function ProxyTabView({
                       size="small"
                       variant="quiet"
                       disabled={!isSavedNode}
-                      title={!isSavedNode ? gt("gate.proxyTab.rulesFootDirty") : undefined}
+                      title={!isSavedNode ? gt("gate.proxyTab.probeNeedSave") : undefined}
                       onClick={() => void probeOneNode(node.id)}
                     >
                       {gt("gate.proxyTab.probeBtn")}
@@ -1554,6 +1588,7 @@ export function ProxyTabView({
         saving={saving}
         canSave={routingLoaded}
         dirtySections={dirtySections}
+        statusText={saveBarStatusText}
         errorText={
           !routingLoaded && routingError
             ? (routingError || gt("gate.proxyTab.err.routingLoadFailed"))
@@ -1675,11 +1710,18 @@ export function ProxyTabView({
                         setNodeEditor((prev) => {
                           if (!prev) return prev;
                           const split = splitProxyUrlCredentials(raw, prev.fourPartProtocol);
+                          const splitProtocol =
+                            split?.fourPart && split.protocol === "socks5"
+                              ? fourPartProtocolValue("socks5")
+                              : split?.protocol;
                           if (split && (split.username || split.password)) {
                             return {
                               ...prev,
-                              url: split.cleanUrl,
-                              protocol: split.protocol ?? prev.protocol,
+                              url:
+                                split.fourPart && splitProtocol && split.host && split.port
+                                  ? `${splitProtocol}://${formatProxyHostPort(split.host, split.port)}`
+                                  : split.cleanUrl,
+                              protocol: splitProtocol ?? prev.protocol,
                               host: split.host ?? prev.host,
                               port: split.port ? String(split.port) : prev.port,
                               proxyUsername: split.username ?? prev.proxyUsername,
@@ -1692,7 +1734,7 @@ export function ProxyTabView({
                             ...prev,
                             url: raw,
                             fourPartDetected: false,
-                            ...(split?.protocol ? { protocol: split.protocol } : {}),
+                            ...(splitProtocol ? { protocol: splitProtocol } : {}),
                             ...(split?.host ? { host: split.host } : {}),
                             ...(split?.port ? { port: String(split.port) } : {}),
                           };
@@ -1709,23 +1751,24 @@ export function ProxyTabView({
                       size="small"
                       overflow="wrap"
                       ariaLabel={gt("gate.proxyTab.fourPartProtoLabel")}
-                      options={FOUR_PART_PROTO_OPTIONS}
+                      options={fourPartProtoOptions}
                       value={nodeEditor.fourPartProtocol}
-                      onChange={(nextProto) =>
+                      onChange={(nextProto) => {
+                        const nextProtocol = fourPartProtocolValue(nextProto);
                         setNodeEditor((prev) => {
                           if (!prev) return prev;
                           const nextUrl =
                             prev.host && prev.port
-                              ? `${nextProto}://${formatProxyHostPort(prev.host, Number(prev.port))}`
-                              : prev.url.replace(/^(?:http|socks5):\/\//i, `${nextProto}://`);
+                              ? `${nextProtocol}://${formatProxyHostPort(prev.host, Number(prev.port))}`
+                              : prev.url.replace(/^(?:https?|socks5h?):\/\//i, `${nextProtocol}://`);
                           return {
                             ...prev,
                             fourPartProtocol: nextProto,
-                            protocol: nextProto,
+                            protocol: nextProtocol,
                             url: nextUrl,
                           };
-                        })
-                      }
+                        });
+                      }}
                     />
                   </div>
                 )}

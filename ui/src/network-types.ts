@@ -150,6 +150,22 @@ export function proxyNodeLabel(nodeId: string, nodes: readonly ProxyNode[]): str
   return found ? formatProxyNodeSelectLabel(found) : nodeId;
 }
 
+export type FourPartProtocolOption = "http" | "socks5";
+export type FourPartStoredProtocol = "http" | "socks5h";
+
+/**
+ * Maps the four-part protocol option to the stored proxy protocol.
+ * SOCKS5 uses remote DNS (`socks5h`), matching `parseProxyImport` in vortex-of-ai.
+ */
+export function fourPartProtocolValue(option: FourPartProtocolOption): FourPartStoredProtocol {
+  return option === "socks5" ? "socks5h" : "http";
+}
+
+/** Maps a stored proxy protocol back to the four-part option (legacy `socks5` stays editable as SOCKS5). */
+export function fourPartProtocolOption(protocol: ProxyNodeProtocol | string): FourPartProtocolOption {
+  return protocol === "socks5" || protocol === "socks5h" ? "socks5" : "http";
+}
+
 export interface ParsedFourPartProxy {
   protocol: "http" | "socks5";
   host: string;

@@ -1064,6 +1064,28 @@ export const GATE_MESSAGES = {
   "gate.proxyTab.vaultAuthBadge": { "zh-CN": "Vault 凭据", en: "Vault Secret" },
   "gate.proxyTab.nodeTagsAria": { "zh-CN": "节点我的标签", en: "Node local tags" },
   "gate.proxyTab.probeBtn": { "zh-CN": "测延迟", en: "Probe" },
+  "gate.proxyTab.probeNeedSave": {
+    "zh-CN": "请先点击页面底部保存按钮，保存节点后再测延迟。",
+    en: "Click Save at the bottom of the page to save this node before probing its latency.",
+  },
+  "gate.proxyTab.probeAllUnsaved": {
+    "zh-CN": "还有 {count} 个节点未保存，请先点击页面底部保存按钮，保存后再全部测延迟。",
+    en: "{count} node(s) are not saved yet. Click Save at the bottom of the page before probing all.",
+  },
+  "gate.proxyTab.saveBarUnsavedNodes": {
+    "zh-CN": "有 {count} 个节点待保存，保存后才能测延迟。",
+    en: "{count} node(s) pending save — save to enable latency probes.",
+  },
+  "gate.proxyTab.fourPartProtoHttp": { "zh-CN": "HTTP", en: "HTTP" },
+  "gate.proxyTab.fourPartProtoHttpTitle": {
+    "zh-CN": "HTTP 代理（明文 HTTP 隧道）",
+    en: "HTTP proxy (plain HTTP tunneling)",
+  },
+  "gate.proxyTab.fourPartProtoSocks5": { "zh-CN": "SOCKS5（远程 DNS）", en: "SOCKS5 (Remote DNS)" },
+  "gate.proxyTab.fourPartProtoSocks5Title": {
+    "zh-CN": "SOCKS5 走远程 DNS（socks5h）：由代理服务端解析目标域名",
+    en: "SOCKS5 with remote DNS (socks5h): the proxy server resolves target hostnames",
+  },
   "gate.proxyTab.probing": { "zh-CN": "测速中…", en: "Probing…" },
   "gate.proxyTab.probeFail": { "zh-CN": "超时/失败", en: "Timeout/Error" },
   "gate.proxyTab.probeUnreachable": { "zh-CN": "不可达", en: "Unreachable" },

@@ -88,7 +88,7 @@ test("gateway.network.kernel.* and importParse/importCommit/setAuth bridge RPCs 
         return { ...SAMPLE_KERNEL, installed: false, state: "missing", source: "none", version: null, binaryPath: null };
       }
       if (method === "network.nodes.importParse") {
-        const protocol: StandardProxyProtocol = input.defaultFourPartProtocol === "socks5" ? "socks5" : "http";
+        const protocol: StandardProxyProtocol = input.defaultFourPartProtocol === "socks5" ? "socks5h" : "http";
         return {
           importToken: "tok-demo-1",
           nodes: [{
@@ -133,7 +133,7 @@ test("gateway.network.kernel.* and importParse/importCommit/setAuth bridge RPCs 
     ui,
   );
   assert.equal(preview.importToken, "tok-demo-1");
-  assert.equal(preview.nodes[0].node.protocol, "socks5");
+  assert.equal(preview.nodes[0].node.protocol, "socks5h");
 
   const committed = await app.call<ProxyImportCommitResult>(
     "gateway.network.nodes.importCommit",

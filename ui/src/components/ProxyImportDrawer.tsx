@@ -17,10 +17,12 @@ import {
   formatProxyNodeAddress,
   formatProxyProtocolBadge,
   formatProxyXraySummary,
+  fourPartProtocolValue,
   getErrorDetailCode,
   isEncryptedProxyProtocol,
   parseFourPartProxyLine,
   splitProxyUrlCredentials,
+  type FourPartProtocolOption,
   type ProxyImportCommitResult,
   type ProxyImportPreviewItem,
   type ProxyImportPreviewResult,
@@ -45,10 +47,10 @@ const NON_XRAY_SCHEMES = new Set([
   "ssr", "hysteria", "hysteria2", "hy2", "tuic", "wireguard", "anytls", "snell",
 ]);
 
-const FOUR_PART_OPTIONS = [
-  { value: "http", label: "HTTP" },
-  { value: "socks5", label: "SOCKS5" },
-] as const;
+const FOUR_PART_OPTION_VALUES: ReadonlyArray<{ value: FourPartProtocolOption; labelKey: "gate.proxyTab.fourPartProtoHttp" | "gate.proxyTab.fourPartProtoSocks5" }> = [
+  { value: "http", labelKey: "gate.proxyTab.fourPartProtoHttp" },
+  { value: "socks5", labelKey: "gate.proxyTab.fourPartProtoSocks5" },
+];
 
 function parseLocallyFallback(
   raw: string,
@@ -78,7 +80,7 @@ function parseLocallyFallback(
         node: {
           id,
           name: formatProxyHostPort(fourPart.host, fourPart.port),
-          protocol: fourPart.protocol,
+          protocol: fourPartProtocolValue(fourPart.protocol),
           host: fourPart.host,
           port: fourPart.port,
           hasAuth: true,
@@ -165,7 +167,7 @@ export function ProxyImportDrawer({
 
   const effectiveFourPartProtocol = (entry: ProxyImportPreviewItem): "http" | "socks5" =>
     rowProtocols[entry.candidateId] ??
-    (entry.node.protocol === "socks5" ? "socks5" : fourPartDefault);
+    (entry.node.protocol === "socks5" || entry.node.protocol === "socks5h" ? "socks5" : fourPartDefault);
 
   const handleFourPartDefaultChange = (next: "http" | "socks5") => {
     setFourPartDefault(next);
@@ -226,10 +228,15 @@ export function ProxyImportDrawer({
     }
     setImporting(true);
     try {
-      const items = parsed.nodes.map((entry) => ({
-        candidateId: entry.candidateId,
-        ...(entry.fourPart ? { protocol: effectiveFourPartProtocol(entry) } : {}),
-      }));
+      const items = parsed.nodes.map((entry) => {
+        if (!entry.fourPart) return { candidateId: entry.candidateId };
+        const effective = effectiveFourPartProtocol(entry);
+        // Keep the backend's four-part parse result (remote-DNS socks5h) unless the user overrode it.
+        const previewOption = entry.node.protocol === "socks5" || entry.node.protocol === "socks5h" ? "socks5" : "http";
+        return effective === previewOption
+          ? { candidateId: entry.candidateId }
+          : { candidateId: entry.candidateId, protocol: effective };
+      });
       const committed = await bridge.invoke<ProxyImportCommitResult>("gateway.network.nodes.importCommit", {
         importToken: parsed.importToken,
         items,
@@ -342,8 +349,9 @@ export function ProxyImportDrawer({
                 <span className="gate-import-fourpart-label">{gt("gate.import.fourPartDefaultLabel")}</span>
                 <PaperSegmented
                   size="small"
+                  overflow="wrap"
                   ariaLabel={gt("gate.import.fourPartDefaultLabel")}
-                  options={FOUR_PART_OPTIONS}
+                  options={FOUR_PART_OPTION_VALUES.map((opt) => ({ value: opt.value, label: gt(opt.labelKey) }))}
                   value={fourPartDefault}
                   disabled={importing}
                   onChange={handleFourPartDefaultChange}
@@ -358,7 +366,7 @@ export function ProxyImportDrawer({
                   const xraySummary = formatProxyXraySummary(entry.node);
                   const fourPartProto = entry.fourPart ? effectiveFourPartProtocol(entry) : undefined;
                   const displayAddr = fourPartProto
-                    ? `${fourPartProto}://${formatProxyHostPort(entry.node.host, entry.node.port)}`
+                    ? `${fourPartProtocolValue(fourPartProto)}://${formatProxyHostPort(entry.node.host, entry.node.port)}`
                     : formatProxyNodeAddress(entry.node);
                   return (
                     <div className="gate-import-row" key={entry.candidateId}>
@@ -378,8 +386,9 @@ export function ProxyImportDrawer({
                         {entry.fourPart && fourPartProto && (
                           <PaperSegmented
                             size="small"
+                            overflow="wrap"
                             ariaLabel={gt("gate.import.fourPartRowAria", { name: entry.node.name })}
-                            options={FOUR_PART_OPTIONS}
+                            options={FOUR_PART_OPTION_VALUES.map((opt) => ({ value: opt.value, label: gt(opt.labelKey) }))}
                             value={fourPartProto}
                             disabled={importing}
                             onChange={(nextProto) =>
