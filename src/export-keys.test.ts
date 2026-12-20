@@ -343,7 +343,7 @@ test("port conflicts fall back on startup and hot switching drains only previous
   assert.equal(before.configuredPort, port);
   assert.equal(before.port, before.actualPort);
   assert.notEqual(before.actualPort, port);
-  assert.equal(before.portWarning?.code, "PORT_IN_USE");
+  assert.deepEqual(before.portWarning, { code: "PORT_IN_USE", message: `端口 ${port} 已被占用，当前使用 ${before.actualPort}。` });
   assert.equal(before.portFallback, true);
   const setPort = (port: number) => app.call<GatewayRuntimeStatus>("gateway.port.set", { port }, ui);
   await assert.rejects(setPort(port), { details: { code: "PORT_IN_USE" } });

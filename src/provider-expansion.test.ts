@@ -72,6 +72,10 @@ test("Cloudflare discovery and connection testing use the account catalog rather
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://fixture.invalid");
     requests.push([url.pathname, req.headers.authorization]);
+    if (!req.headers.authorization) {
+      res.writeHead(401).end();
+      return;
+    }
     const page = Number(url.searchParams.get("page"));
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({
@@ -90,8 +94,10 @@ test("Cloudflare discovery and connection testing use the account catalog rather
   const catalog = await fetchUpstreamModels(gw, spec, "fixture-key");
   assert.equal(catalog.ok, true);
   assert.deepEqual(catalog.models.map(model => model.id), ["@cf/example/1", "@cf/example/2"]);
-  assert.equal((await probeUpstream(gw, "fixture-key", undefined, undefined, undefined, undefined, false, spec)).ok, true);
-  assert.deepEqual(requests, Array.from({ length: 3 }, () => [path + "/models/search", "Bearer fixture-key"]));
+  const checked = await probeUpstream(gw, "fixture-key", undefined, undefined, undefined, undefined, false, spec);
+  assert.deepEqual([checked.ok, checked.authVerified, checked.verificationMode], [true, true, "models-auth"]);
+  assert.deepEqual(requests, [...Array.from({ length: 3 }, () => [path + "/models/search", "Bearer fixture-key"]),
+    [path + "/models/search", undefined]]);
 });
 
 test("model discovery deadline covers adapter planning and parsing", async t => {

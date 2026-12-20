@@ -269,11 +269,12 @@ test("local adapter RPCs manage references, model tests, quotas and fallback aft
   const models = () => app.call<GatewayModelListResult>("gateways.listModels", { id: gatewayId }, ui);
   const quota = async (refresh = false) => (await app.call<GatewayQuotaQueryResult>("gateways.quota.get", { ids: [gatewayId], refresh })).snapshots[0];
 
-  assert.equal((await probe()).ok, true);
+  const checked = await probe();
+  assert.deepEqual([checked.ok, checked.authVerified, checked.verificationMode], [true, true, "models-auth"]);
   assert.equal((await models()).models[0]?.id, "fixture");
   const balance = await quota(true);
   assert.deepEqual([balance.state, balance.remaining, balance.limit], ["low", 0.75, 8]);
-  assert.deepEqual(paths, ["GET /api/catalog", "GET /api/catalog", "GET /balance"]);
+  assert.deepEqual(paths, ["GET /api/catalog", "GET /api/catalog", "GET /api/catalog", "GET /balance"]);
 
   const { adapter: edited } = await save(id, { ...declaration, models: { enabled: false }, quotaMode: "manual-only", quotaQuery: undefined }, false);
   assert.deepEqual(edited.referencedBy, referencedBy);

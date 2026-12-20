@@ -97,7 +97,7 @@ export class HealthTracker {
       lastSuccessAt: new Date().toISOString(),
     };
     this.entries.set(gatewayId, next);
-    if (prev.status !== "healthy") this.notify(gatewayId, next);
+    if (prev.status !== "healthy" || prev.lastHttpStatus === 401 || prev.lastHttpStatus === 403) this.notify(gatewayId, next);
     return { ...next };
   }
 
@@ -154,7 +154,7 @@ export class HealthTracker {
     }
 
     this.entries.set(gatewayId, base);
-    if (base.status !== "healthy" || prev.status !== base.status) {
+    if (base.status !== "healthy" || prev.status !== base.status || classification.kind === "auth_error") {
       this.notify(gatewayId, base);
     }
     return { ...base };

@@ -43,6 +43,7 @@ const protocolHeaders = [
 export const UPSTREAM_REDIRECT = "GATEWAY_UPSTREAM_REDIRECT";
 export const UPSTREAM_TIMEOUT = "GATEWAY_UPSTREAM_TIMEOUT";
 export const UPSTREAM_HTTP_ERROR = "GATEWAY_UPSTREAM_HTTP_ERROR";
+export const UPSTREAM_AUTH_ERROR = "GATEWAY_AUTH_ERROR";
 export const UPSTREAM_UNAVAILABLE = "GATEWAY_UPSTREAM_UNAVAILABLE";
 export const UPSTREAM_INVALID_RESPONSE = "GATEWAY_INVALID_RESPONSE";
 export const UPSTREAM_QUOTA_EXHAUSTED = "GATEWAY_QUOTA_EXHAUSTED";
@@ -73,6 +74,7 @@ export function copyUpstreamHeaders(
 }
 
 export function errorCodeFromClassification(classified: ProviderErrorClassification): string {
+  if (classified.kind === "auth_error") return UPSTREAM_AUTH_ERROR;
   return classified.kind === "quota_exhausted"
     ? UPSTREAM_QUOTA_EXHAUSTED
     : classified.kind === "rate_limited"
@@ -473,6 +475,53 @@ function describeProbeHttpError(status: number, headers: Headers, bodySnippet: s
   };
 }
 
+type AuthCheckResult = { status: number; verified: boolean };
+export type ProbeAuthChecks = Map<string, Promise<AuthCheckResult | undefined>>;
+const authRejected = (status: number) => status === 401 || status === 403;
+const rejectedKeyMessage = "接口端点可达，但供应商拒绝了当前 API Key，请核对密钥。";
+const authProbeTimeoutMs = 5_000;
+
+async function checkProviderKey(
+  gateway: ProviderGateway, apiKey: string, adapter: ResolvedProviderAdapter | undefined,
+  proxy: ResolvedProxyConfig | undefined, shared: ProbeAuthChecks,
+): Promise<AuthCheckResult | undefined> {
+  if (adapter?.info.source !== "builtin" || !adapter.planQuotaQuery) return;
+  const rawPlan = await adapter.planQuotaQuery(gateway);
+  if (!rawPlan || rawPlan.includeAuth === false) return;
+  const plan = sanitizeAdapterPlan(gateway, rawPlan, false);
+  const headers = upstreamHeaders(gateway, apiKey, {}, plan.body !== undefined, plan.headers, true, plan.authScheme);
+  const requestKey = JSON.stringify([adapter.info.id, plan.url, plan.method, plan.body, [...headers]]);
+  let check = shared.get(requestKey);
+  if (!check) {
+    check = (async () => {
+      const response = await dispatchUpstreamRequest({
+        url: plan.url, method: plan.method, body: plan.body, headers, proxy,
+        lookup: await adapter.resolveQuotaLookup?.(plan.url), timeoutMs: authProbeTimeoutMs,
+      });
+      if (authRejected(response.status)) {
+        response.destroy();
+        return { status: response.status, verified: false };
+      }
+      if (blockRedirect(response)) return;
+      const body = await readBoundedBody(response, PROBE_BYTE_LIMIT);
+      const classified = await adapter.classifyError(gateway, response.status, response.headers, body.text);
+      if (classified.kind === "auth_error") return { status: response.status, verified: false };
+      if (response.status === 200 && isValidProbeApiResponse(response, body))
+        return { status: response.status, verified: true };
+    })();
+    shared.set(requestKey, check);
+  }
+  return check;
+}
+
+async function modelsRequireAuth(
+  url: string, method: AdapterRequestPlan["method"] | undefined, headers: Headers, proxy: ResolvedProxyConfig | undefined,
+): Promise<boolean> {
+  const response = await dispatchUpstreamRequest({ url, method, headers, proxy, timeoutMs: authProbeTimeoutMs });
+  response.destroy();
+  return authRejected(response.status);
+}
+
 export async function probeUpstream(
   gateway: ProviderGateway,
   apiKey?: string,
@@ -482,6 +531,7 @@ export async function probeUpstream(
   refreshAccessToken?: RefreshAccessToken,
   requireChatCompletion = false,
   modelListAdapter?: ResolvedProviderAdapter,
+  sharedAuthChecks: ProbeAuthChecks = new Map(),
 ): Promise<GatewayTestResult> {
   const subscription = gateway.authMode === "subscription";
   const modelUsed = overrideUpstreamModel ?? selectModel(gateway, model ?? gateway.defaultModel ?? gateway.models?.[0]?.id).upstreamModel;
@@ -489,8 +539,13 @@ export async function probeUpstream(
   const secrets = [apiKey];
   const started = performance.now();
   let httpStatus: number | undefined;
+  let authVerified = false;
+  let verificationMode: GatewayTestResult["verificationMode"] = modelUsed === undefined ? "models-public" : "inference";
   const result = (ok: boolean, errorCode?: string, error?: string): GatewayTestResult => ({
     ok,
+    endpointReachable: httpStatus !== undefined,
+    authVerified,
+    verificationMode,
     latencyMs: Math.round(performance.now() - started),
     testedUrl,
     ...(modelUsed !== undefined ? { modelUsed: redactSecrets(modelUsed, secrets) } : {}),
@@ -500,7 +555,8 @@ export async function probeUpstream(
 
   if (subscription && !modelUsed) return result(false, "MODEL_REQUIRED", "订阅模式测连通需先填写默认模型或测试模型。");
   try {
-    const adapter = !subscription && modelUsed === undefined && !modelListAdapter?.isExternal ? modelListAdapter : undefined;
+    const adapter = !subscription && modelUsed === undefined && !modelListAdapter?.isExternal
+      ? modelListAdapter ?? builtinAdapterFor(gateway) : undefined;
     if (adapter?.info.capabilities.listModels === false) {
       return result(false, "MODEL_REQUIRED", "该上游需填写默认模型或测试模型才能测连通。");
     }
@@ -513,9 +569,11 @@ export async function probeUpstream(
         : { messages: [{ role: "user", content: "ping" }], max_tokens: 1 };
     const request = { ...input, model: modelUsed, stream: false };
     const body = modelUsed === undefined ? undefined : upstreamRequestBody(gateway, JSON.stringify(request), request, modelUsed);
+    const headersFor = (token?: string) =>
+      upstreamHeaders(gatewayForRequestHeaders(gateway, plan), token, {}, body !== undefined, plan?.headers, plan?.includeAuth, plan?.authScheme);
     const response = await dispatchWithSubscriptionRefresh((token) => dispatchUpstreamRequest({
       url: testedUrl,
-      headers: upstreamHeaders(gatewayForRequestHeaders(gateway, plan), token, {}, body !== undefined, plan?.headers, plan?.includeAuth, plan?.authScheme),
+      headers: headersFor(token),
       body,
       method: plan?.method,
       timeoutMs: 15_000,
@@ -530,11 +588,16 @@ export async function probeUpstream(
         const fail = describeProbeHttpError(response.status, response.headers, errBody.text);
         return result(false, fail.code, fail.message);
       }
-      return await probeSubscriptionResponse(response)
-        ? result(true) : result(false, UPSTREAM_INVALID_RESPONSE, "接口地址未返回有效的模型响应，请检查接口配置后重试。");
+      authVerified = await probeSubscriptionResponse(response);
+      return authVerified ? result(true)
+        : result(false, UPSTREAM_INVALID_RESPONSE, "接口地址未返回有效的模型响应，请检查接口配置后重试。");
     }
-    const probeBody = await readBoundedBody(response, PROBE_BYTE_LIMIT);
+    const probeBody = await readBoundedBody(response, PROBE_BYTE_LIMIT).catch(error => {
+      if (response.ok) throw error;
+      return { text: "", bytes: 0, truncated: false };
+    });
     if (!response.ok) {
+      if (modelUsed === undefined && authRejected(response.status)) verificationMode = "models-auth";
       const fail = describeProbeHttpError(response.status, response.headers, probeBody.text);
       return result(false, fail.code, fail.message);
     }
@@ -544,6 +607,21 @@ export async function probeUpstream(
         UPSTREAM_INVALID_RESPONSE,
         "接口地址返回的不是模型 API 内容（可能是普通网页）。请检查「接口地址」是否填写正确，通常需要包含 /v1 等接口路径。",
       );
+    }
+    if (modelUsed !== undefined) {
+      authVerified = true;
+    } else if ((gateway.authMode ?? "api-key") === "api-key" && apiKey && plan?.includeAuth !== false) {
+      const authCheck = await checkProviderKey(gateway, apiKey, adapter, proxy, sharedAuthChecks).catch(() => undefined);
+      if (authCheck) {
+        httpStatus = authCheck.status;
+        authVerified = authCheck.verified;
+        verificationMode = "auth-check";
+        if (!authVerified) return result(false, UPSTREAM_AUTH_ERROR, rejectedKeyMessage);
+      } else {
+        // Omit just the supplied key. Other headers must still match the original request.
+        authVerified = await modelsRequireAuth(testedUrl, plan?.method, headersFor(), proxy).catch(() => false);
+        if (authVerified) verificationMode = "models-auth";
+      }
     }
     return result(true);
   } catch (error) {

@@ -1,3 +1,4 @@
+import { invalidArgument } from "@hikoo-core/ai-law-contracts";
 import {
   collectGroupModels, getProviderNativeProtocols, isExternalGateway, isGatewayGroup, isProviderGateway,
   projectProviderEndpoint, resolveProviderModelEndpoint, resolveProviderProtocolEndpoints,
@@ -32,30 +33,75 @@ export function findReferencingGroups(targetId: string, allGateways: readonly Ga
     .map((gw) => gw.id);
 }
 
+type RouteField = {
+  field: "routes" | "gatewayId" | "model";
+  routeIndex?: number;
+  virtualModelIndex?: number;
+};
+
+type RouteIssue = RouteField & { reason: string; message: string };
+
+export function validateGroupDraftFields(document: unknown): void {
+  if (!document || typeof document !== "object" || !("entryKind" in document) || document.entryKind !== "group") return;
+  const row = document as { routes?: unknown; virtualModels?: unknown };
+  const virtualModels = Array.isArray(row.virtualModels) ? row.virtualModels : [];
+  const invalid = (message: string, location: RouteField) =>
+    invalidArgument(message, { code: "GATEWAY_GROUP_INVALID", ...location });
+  const validate = (routes: unknown, required: boolean, virtualModelIndex?: number) => {
+    const location = virtualModelIndex === undefined ? {} : { virtualModelIndex };
+    if (required && (!Array.isArray(routes) || !routes.length))
+      throw invalid("请至少添加一条供应商路线。", { ...location, field: "routes" });
+    if (!Array.isArray(routes)) return;
+    for (const [routeIndex, route] of routes.entries()) {
+      const target = route as { gatewayId?: unknown; model?: unknown } | null;
+      if (typeof target?.gatewayId !== "string" || !target.gatewayId.trim())
+        throw invalid("请选择这条路线的目标供应商。", { ...location, routeIndex, field: "gatewayId" });
+      if (target.model !== undefined && (typeof target.model !== "string" || !target.model.trim()))
+        throw invalid("请填写这条路线的目标模型。", { ...location, routeIndex, field: "model" });
+    }
+  };
+  validate(row.routes, virtualModels.length === 0);
+  virtualModels.forEach((model, virtualModelIndex) => validate(model?.routes, true, virtualModelIndex));
+}
+
+function locatedRoutes(group: ModelGroupGateway) {
+  return group.virtualModels?.length
+    ? group.virtualModels.flatMap((model, virtualModelIndex) => model.routes.map((route, routeIndex) => ({ route, routeIndex, virtualModelIndex })))
+    : group.routes.map((route, routeIndex) => ({ route, routeIndex }));
+}
+
 export function validateGroupRoutes(
   group: ModelGroupGateway, allGateways: readonly Gateway[], includeDisabled = false,
-): string[] {
-  const virtual = Boolean(group.virtualModels?.length);
-  const routes = groupRoutes(group);
+): RouteIssue[] {
+  const routes = locatedRoutes(group);
   const byId = new Map(allGateways.map((g) => [g.id, g]));
-  const reasons: string[] = routes.some((route) => route.enabled !== false) ? [] : ["NO_ENABLED_ROUTES"];
-  if (virtual) {
-    for (const route of group.routes) {
+  const issues: RouteIssue[] = [];
+  if (!routes.some(({ route }) => route.enabled !== false)) {
+    issues.push({ field: "routes", reason: "NO_ENABLED_ROUTES", message: "请至少启用一条供应商路线。" });
+  }
+  const external = (gatewayId: string) => ({
+    reason: `ROUTE_EXTERNAL_UNSUPPORTED:${gatewayId}`, message: "模型组路线暂不支持外部网关。",
+  });
+  if (group.virtualModels?.length) {
+    for (const [routeIndex, route] of group.routes.entries()) {
       const target = byId.get(route.gatewayId);
-      if (target && isExternalGateway(target)) reasons.push(`ROUTE_EXTERNAL_UNSUPPORTED:${route.gatewayId}`);
+      if (target && isExternalGateway(target)) issues.push({ field: "gatewayId", routeIndex, ...external(route.gatewayId) });
     }
   }
-  for (const route of routes) {
+  for (const { route, ...position } of routes) {
+    const location = { ...position, field: "gatewayId" } as const;
     const target = byId.get(route.gatewayId);
     if (target && isExternalGateway(target)) {
-      reasons.push(`ROUTE_EXTERNAL_UNSUPPORTED:${route.gatewayId}`);
+      issues.push({ ...location, ...external(route.gatewayId) });
       continue;
     }
     if (!includeDisabled && route.enabled === false) continue;
-    if (!target) reasons.push(`ROUTE_TARGET_NOT_FOUND:${route.gatewayId}`);
-    else if (isGatewayGroup(target)) reasons.push(`ROUTE_NESTED_GROUP:${route.gatewayId}`);
+    if (!target) issues.push({ ...location, reason: `ROUTE_TARGET_NOT_FOUND:${route.gatewayId}`,
+      message: `未找到目标供应商「${route.gatewayId}」，请重新选择。` });
+    else if (isGatewayGroup(target)) issues.push({ ...location, reason: `ROUTE_NESTED_GROUP:${route.gatewayId}`,
+      message: "请选择供应商作为路线目标。" });
   }
-  return reasons;
+  return issues;
 }
 
 export function collectGroupModelIds(
@@ -169,15 +215,24 @@ export async function probeModelGroup(
 ): Promise<GatewayTestResult> {
   const started = performance.now();
   const virtual = Boolean(group.virtualModels?.length);
+  const routes = locatedRoutes(group);
+  if (requireChatCompletion) {
+    const missing = routes.find(({ route }) => !route.model);
+    if (missing) {
+      const { route: _route, ...location } = missing;
+      throw invalidArgument("Chat Completions verification requires a model group with explicit route models.",
+        { code: "GATEWAY_GROUP_INVALID", field: "model", ...location });
+    }
+  }
   const groupResults: GatewayRouteTestResult[] = await Promise.all(
-    groupRoutes(group).map(async (route): Promise<GatewayRouteTestResult> => {
+    routes.map(async ({ route, ...location }): Promise<GatewayRouteTestResult> => {
       const enabled = route.enabled !== false;
-      const base = { gatewayId: route.gatewayId, ...(route.model ? { model: route.model } : {}), enabled };
+      const base = { gatewayId: route.gatewayId, ...(route.model ? { model: route.model } : {}), enabled, ...location };
       if (!enabled) return { ...base, ok: true, latencyMs: 0 };
 
       const target = byId.get(route.gatewayId);
       if (!target) {
-        return { ...base, ok: false, latencyMs: 0, errorCode: "GATEWAY_ROUTE_NOT_READY", error: `未找到目标供应商「${route.gatewayId}」。` };
+        return { ...base, field: "gatewayId", ok: false, latencyMs: 0, errorCode: "GATEWAY_ROUTE_NOT_READY", error: `未找到目标供应商「${route.gatewayId}」。` };
       }
       if (isGatewayGroup(target)) {
         return { ...base, ok: false, latencyMs: 0, errorCode: "GATEWAY_GROUP_INVALID", error: "模型组路线不能嵌套指向另一个模型组。" };
@@ -225,6 +280,9 @@ export async function probeModelGroup(
         ok: res.ok,
         latencyMs: res.latencyMs,
         testedUrl: res.testedUrl,
+        endpointReachable: res.endpointReachable,
+        authVerified: res.authVerified,
+        verificationMode: res.verificationMode,
         ...(res.modelUsed !== undefined ? { modelUsed: res.modelUsed } : {}),
         ...(res.httpStatus !== undefined ? { httpStatus: res.httpStatus } : {}),
         ...(res.errorCode ? { errorCode: res.errorCode, error: res.error } : {}),
@@ -249,6 +307,8 @@ export async function probeModelGroup(
   const firstErr = enabledResults.find((r) => !r.ok);
   return {
     ok: allOk,
+    endpointReachable: enabledResults.every(route => route.endpointReachable === true),
+    authVerified: enabledResults.every(route => route.authVerified === true),
     latencyMs: totalLatency,
     testedUrl: `group://${group.id}`,
     ...(allOk

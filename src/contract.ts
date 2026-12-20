@@ -407,8 +407,17 @@ export interface GatewayMergeResult {
   migratedExportKeyIds: string[];
 }
 
-export interface GatewayRouteTestResult {
+interface GatewayProbeVerification {
+  endpointReachable?: boolean;
+  authVerified?: boolean;
+  verificationMode?: "inference" | "auth-check" | "models-auth" | "models-public";
+}
+
+export interface GatewayRouteTestResult extends GatewayProbeVerification {
   gatewayId: string;
+  routeIndex?: number;
+  virtualModelIndex?: number;
+  field?: "gatewayId";
   model?: string;
   enabled: boolean;
   upstreamProtocol?: GatewayProtocol;
@@ -423,7 +432,7 @@ export interface GatewayRouteTestResult {
   error?: string;
 }
 
-export interface GatewayTestResult {
+export interface GatewayTestResult extends GatewayProbeVerification {
   ok: boolean;
   latencyMs: number;
   httpStatus?: number;

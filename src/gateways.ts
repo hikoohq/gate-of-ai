@@ -20,12 +20,12 @@ import {
   type GatewayDestinationChangedField, type GatewayDestinationSummarySide, type GatewayKeyDestinationChangedDetails,
   type GatewayRouteValidationIssue, type GatewaySecretRevealResult, type GatewayTestResult,
 } from "./contract.js";
-import { collectGroupModelIds, deriveGroupProtocol, findReferencingGroups, groupRoutes, probeModelGroup, validateGroupRoutes } from "./groups.js";
+import { collectGroupModelIds, deriveGroupProtocol, findReferencingGroups, groupRoutes, probeModelGroup, validateGroupDraftFields, validateGroupRoutes } from "./groups.js";
 import type { HealthTracker } from "./health.js";
 import { ModelsCacheStore, resolveModelCaches, type ModelsCacheFile } from "./models-cache.js";
 import { splitProxyUrl, type ProviderProxyAuthInput, type SettingsStore } from "./settings.js";
 import { callGatewayCore, Subscriptions, type SubscriptionAuthorizationOptions } from "./subscriptions.js";
-import { fetchUpstreamModels, probeUpstream, type RefreshAccessToken } from "./upstream.js";
+import { fetchUpstreamModels, probeUpstream, type ProbeAuthChecks, type RefreshAccessToken } from "./upstream.js";
 
 interface VaultStatus {
   gatewayId: string; confirmedDigest: string | null; apiKeyConfigured: boolean; subscriptionAuthorized?: boolean;
@@ -67,6 +67,7 @@ function assertManagedGateway(gateway: Gateway): asserts gateway is ManagedGatew
 function draftGateway(id: string, document: unknown): { gateway: ManagedGateway; pastedAuth?: ProviderProxyAuthInput["pastedAuth"] } {
   const row = document as { entryKind?: unknown; proxy?: { mode?: unknown; url?: unknown } } | undefined;
   if (row?.entryKind === "external") throw externalReadOnly();
+  validateGroupDraftFields(document);
   try {
     const { proxy } = row ?? {};
     if (proxy?.mode === "custom" && typeof proxy.url === "string") {
@@ -486,10 +487,11 @@ export class Gateways {
   async validateGroupReadyForIssue(group: ModelGroupGateway): Promise<{ models: string[]; virtual: boolean; byId: Map<string, Gateway> }> {
     const rows = await this.readAllGateways();
     const virtual = Boolean(group.virtualModels?.length);
-    const reasons = validateGroupRoutes(group, rows, virtual);
-    if (reasons.length > 0) {
-      throw failedPrecondition("模型组存在无效的启用路线，请先在「万径通」修复。", {
-        code: "GATEWAY_GROUP_NO_READY_ROUTE", gatewayId: group.id, reasons,
+    const issues = validateGroupRoutes(group, rows, virtual);
+    if (issues.length > 0) {
+      const { reason: _reason, message, ...location } = issues[0];
+      throw failedPrecondition(message, {
+        code: "GATEWAY_GROUP_NO_READY_ROUTE", gatewayId: group.id, reasons: issues.map(issue => issue.reason), ...location,
       });
     }
     const byId = new Map(rows.map((g) => [g.id, g]));
@@ -651,9 +653,10 @@ export class Gateways {
       }
       const existingAll = await this.readAllGateways();
       if (isGatewayGroup(gateway)) {
-        const reasons = validateGroupRoutes(gateway, existingAll, true);
-        if (reasons.length > 0) {
-          throw invalidArgument(`模型组路线无效：${reasons.join("、")}`, { code: "GATEWAY_GROUP_INVALID", reasons });
+        const issues = validateGroupRoutes(gateway, existingAll, true);
+        if (issues.length > 0) {
+          const { reason: _reason, message, ...location } = issues[0];
+          throw invalidArgument(message, { code: "GATEWAY_GROUP_INVALID", reasons: issues.map(issue => issue.reason), ...location });
         }
         const byId = new Map(existingAll.map((g) => [g.id, g]));
         const derivedProtocol = deriveGroupProtocol(gateway, byId);
@@ -785,9 +788,7 @@ export class Gateways {
     const { id } = params;
     if (id) await this.assertEditableId(id);
     const { gateway, pastedAuth } = draftGateway(id ?? "draft", params.document);
-    if (params.requireChatCompletion && (
-      !isGatewayGroup(gateway) || groupRoutes(gateway).some(route => !route.model)
-    )) {
+    if (params.requireChatCompletion && !isGatewayGroup(gateway)) {
       throw invalidArgument("Chat Completions verification requires a model group with explicit route models.");
     }
     if (isGatewayGroup(gateway)) {
@@ -820,15 +821,16 @@ export class Gateways {
     const { apiKey } = await this.resolveProviderApiKeyForDraft(id, gateway, params.apiKey);
     const proxy = await this.settings.resolveEffectiveProxy(gateway, proxyInput);
     const protocols = params.protocol ? [params.protocol] : getProviderNativeProtocols(gateway);
+    const sharedAuthChecks: ProbeAuthChecks = new Map();
     const probe = async (protocol: GatewayProtocol) => {
       const endpoint = projectProviderEndpoint(gateway, protocol);
-      return probeUpstream(endpoint, apiKey, model, undefined, proxy, undefined, false, await this.adapters.resolve(endpoint));
+      return probeUpstream(endpoint, apiKey, model, undefined, proxy, undefined, false, await this.adapters.resolve(endpoint), sharedAuthChecks);
     };
     if (protocols.length === 1) return probe(protocols[0]);
     const started = performance.now();
     const protocolResults = await Promise.all(protocols.map(async protocol => ({ ...await probe(protocol), protocol })));
     const failure = protocolResults.find(result => !result.ok);
-    const { protocol: _protocol, ...summary } = failure ?? protocolResults[0];
+    const { protocol: _protocol, ...summary } = failure ?? protocolResults.find(result => !result.authVerified) ?? protocolResults[0];
     return { ...summary, latencyMs: Math.round(performance.now() - started), protocolResults };
   }
 

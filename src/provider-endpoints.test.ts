@@ -17,6 +17,60 @@ test("gateway draft RPCs return a validation error without echoing the rejected 
   }
 });
 
+test("model groups identify missing routes, suppliers and explicit route models", async t => {
+  const app = await setup(t);
+  for (const [document, fields] of [
+    [group([]), { field: "routes" }],
+    [group([""]), { field: "gatewayId", routeIndex: 0 }],
+    [group(["missing"]), { field: "gatewayId", routeIndex: 0, reasons: ["ROUTE_TARGET_NOT_FOUND:missing"] }],
+    [group([], { virtualModels: [{ id: "assistant", routes: [{ gatewayId: "missing", model: "  " }] }] }),
+      { field: "model", routeIndex: 0, virtualModelIndex: 0 }],
+  ] as const) {
+    await assert.rejects(app.save("draft", document), {
+      code: "INVALID_ARGUMENT", details: { code: "GATEWAY_GROUP_INVALID", ...fields },
+    });
+  }
+});
+
+test("public model lists cannot verify a key and a provider auth check is shared across protocols", async t => {
+  let keyChecks = 0;
+  const origin = await http(t, (req, res) => {
+    const valid = req.headers.authorization === "Bearer " + apiKey;
+    if (req.url === "/api/v1/key") {
+      keyChecks++;
+      return json(res, valid ? { data: { label: "fixture" } } : { error: { message: "Invalid API key" } }, valid ? 200 : 401);
+    }
+    if (req.url === "/protected/models" && !valid) return json(res, {}, 403);
+    if (req.method === "POST" && !valid) return json(res, {}, 401);
+    return json(res, { data: [{ id: "model" }] });
+  });
+  const app = await setup(t);
+  const testDraft = (document: Document, key = apiKey, model?: string) =>
+    app.call<GatewayTestResult>("gateways.test", { document, apiKey: key, model }, ui);
+  const openrouter = provider(origin + "/api/v1", {
+    defaultModel: undefined,
+    authMode: "api-key", authHeader: "Authorization", authPrefix: "Bearer ", adapter: "openrouter",
+    endpoints: {
+      "openai-responses": { upstreamUrl: origin + "/api/v1" },
+      "anthropic-messages": { upstreamUrl: origin + "/api" },
+    },
+  });
+  const project = ({ ok, endpointReachable, authVerified, verificationMode }: GatewayTestResult) =>
+    [ok, endpointReachable, authVerified, verificationMode];
+  const rejected = await testDraft(openrouter, "fixture-bad-key");
+  assert.deepEqual(rejected.protocolResults?.map(project), Array(3).fill([false, true, false, "auth-check"]));
+  assert.deepEqual([rejected.errorCode, rejected.httpStatus, keyChecks], ["GATEWAY_AUTH_ERROR", 401, 1]);
+  const verified = await testDraft(openrouter);
+  assert.deepEqual(verified.protocolResults?.map(project), Array(3).fill([true, true, true, "auth-check"]));
+  assert.equal(keyChecks, 2);
+
+  const open = provider(origin + "/public", { authMode: "api-key", authPrefix: "Bearer ", defaultModel: undefined });
+  assert.deepEqual(project(await testDraft(open, "fixture-bad-key")), [true, true, false, "models-public"]);
+  assert.deepEqual(project(await testDraft({ ...open, upstreamUrl: origin + "/protected" })), [true, true, true, "models-auth"]);
+  assert.deepEqual(project(await testDraft(open, "fixture-bad-key", "model")), [false, true, false, "inference"]);
+  assert.deepEqual(project(await testDraft(open, apiKey, "model")), [true, true, true, "inference"]);
+});
+
 test("one provider serves native endpoint protocols, bridges a model, and keeps model discovery scoped", async t => {
   const requests: Array<{ url?: string; model?: string; key?: string }> = [];
   const origin = await http(t, async (req, res) => {
