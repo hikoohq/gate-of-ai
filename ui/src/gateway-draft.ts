@@ -656,6 +656,87 @@ export function validateProviderEndpointsForSave(
   return null;
 }
 
+export interface GroupRouteValidationError {
+  fieldId: string;
+  label: string;
+  message: string;
+  kind: "no-routes" | "empty-vm-id" | "empty-vm-routes" | "empty-route-provider";
+  virtualModelIndex?: number;
+  routeIndex?: number;
+}
+
+/**
+ * Validates model-group virtual models and routes before saving so empty routes
+ * or missing virtual-model IDs point directly to the exact offending field via PageSaveBar.
+ */
+export function validateGroupRoutesForSave(
+  draft: Pick<GatewayDraft, "entryKind" | "routes" | "virtualModels">,
+): GroupRouteValidationError[] {
+  if (draft.entryKind !== "group") return [];
+  const issues: GroupRouteValidationError[] = [];
+
+  if (draft.virtualModels.length > 0) {
+    draft.virtualModels.forEach((vm, vmIdx) => {
+      const vmLabel = vm.id.trim() || `#${vmIdx + 1}`;
+      if (!vm.id.trim()) {
+        issues.push({
+          fieldId: `gate-group-vm-id-${vmIdx}`,
+          label: gt("gate.group.vmIdLabel"),
+          message: gt("gate.group.val.emptyVmId", { n: vmIdx + 1 }),
+          kind: "empty-vm-id",
+          virtualModelIndex: vmIdx,
+        });
+      }
+      if (vm.routes.length === 0) {
+        issues.push({
+          fieldId: `gate-group-vm-routes-${vmIdx}`,
+          label: vmLabel,
+          message: gt("gate.group.val.emptyVmRoutes", { name: vmLabel }),
+          kind: "empty-vm-routes",
+          virtualModelIndex: vmIdx,
+        });
+      } else {
+        vm.routes.forEach((route, rIdx) => {
+          if (!route.gatewayId.trim()) {
+            issues.push({
+              fieldId: `gate-group-vm-${vmIdx}-route-${rIdx}-provider`,
+              label: `${vmLabel} #${rIdx + 1}`,
+              message: gt("gate.group.val.emptyVmRouteProvider", { name: vmLabel, n: rIdx + 1 }),
+              kind: "empty-route-provider",
+              virtualModelIndex: vmIdx,
+              routeIndex: rIdx,
+            });
+          }
+        });
+      }
+    });
+    return issues;
+  }
+
+  if (draft.routes.length === 0) {
+    issues.push({
+      fieldId: "gate-group-routes-card",
+      label: gt("gate.group.card2.title"),
+      message: gt("gate.group.val.noRoutes"),
+      kind: "no-routes",
+    });
+    return issues;
+  }
+
+  draft.routes.forEach((route, rIdx) => {
+    if (!route.gatewayId.trim()) {
+      issues.push({
+        fieldId: `gate-group-legacy-route-${rIdx}-provider`,
+        label: gt("gate.group.route.providerAria", { n: rIdx + 1 }),
+        message: gt("gate.group.val.emptyRouteProvider", { n: rIdx + 1 }),
+        kind: "empty-route-provider",
+        routeIndex: rIdx,
+      });
+    }
+  });
+  return issues;
+}
+
 export function syncDraftPrimaryFields(draft: GatewayDraft): GatewayDraft {
   if (draft.entryKind === "group") return draft;
   const primary = draft.endpoints[draft.protocol] ?? createEmptyEndpointDraft(true);

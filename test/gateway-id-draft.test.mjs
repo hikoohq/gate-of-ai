@@ -33,6 +33,7 @@ const {
   errorText,
   isGatewaySectionDirty,
   suggestDerivedGroupId,
+  validateGroupRoutesForSave,
 } = await import(draftModuleUrl);
 
 test("preset IDs normalize invalid characters and avoid reserved or occupied names", () => {
@@ -139,4 +140,45 @@ test("gateway userTags participate in unified section dirty tracking and section
   const copied = copyGatewaySection(base, edited, "tags");
   assert.deepEqual(copied.draftUserTags, ["staging"]);
   assert.notEqual(copied.draftUserTags, edited.draftUserTags);
+});
+
+test("Wave C1 B: validateGroupRoutesForSave produces field-level validation issues for empty routes and virtual models", () => {
+  i18n.set("zh-CN");
+  const emptyIssues = validateGroupRoutesForSave({
+    entryKind: "group",
+    routes: [],
+    virtualModels: [],
+  });
+  assert.deepEqual(emptyIssues.map((i) => i.fieldId), ["gate-group-routes-card"]);
+
+  const legacyEmptyProvider = validateGroupRoutesForSave({
+    entryKind: "group",
+    routes: [{ gatewayId: "", model: "" }],
+    virtualModels: [],
+  });
+  assert.deepEqual(legacyEmptyProvider.map((i) => i.fieldId), ["gate-group-legacy-route-0-provider"]);
+
+  const vmIssues = validateGroupRoutesForSave({
+    entryKind: "group",
+    routes: [],
+    virtualModels: [
+      { id: "", routes: [] },
+      { id: "coding-fast", routes: [{ gatewayId: "", model: "gpt-5" }] },
+    ],
+  });
+  assert.deepEqual(
+    vmIssues.map((i) => i.fieldId),
+    [
+      "gate-group-vm-id-0",
+      "gate-group-vm-routes-0",
+      "gate-group-vm-1-route-0-provider",
+    ],
+  );
+
+  const okIssues = validateGroupRoutesForSave({
+    entryKind: "group",
+    routes: [{ gatewayId: "openrouter", model: "claude-4" }],
+    virtualModels: [{ id: "coding-fast", routes: [{ gatewayId: "openrouter", model: "claude-4" }] }],
+  });
+  assert.deepEqual(okIssues, []);
 });

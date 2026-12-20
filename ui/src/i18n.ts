@@ -50,7 +50,7 @@ export const GATE_MESSAGES = {
   "gate.tab.providers": { "zh-CN": "供应商", en: "Providers" },
   "gate.tab.groups": { "zh-CN": "模型组", en: "Model Groups" },
   "gate.tab.proxy": { "zh-CN": "网络代理", en: "Network Proxy" },
-  "gate.tab.usage": { "zh-CN": "用量与诊断", en: "Usage & Diagnostics" },
+  "gate.tab.usage": { "zh-CN": "网关用量与诊断", en: "Gateway Usage & Diagnostics" },
   "gate.tab.market": { "zh-CN": "市场", en: "Market" },
   "gate.tab.identities": { "zh-CN": "身份", en: "Identities" },
   "gate.tab.cliWorkbench": { "zh-CN": "CLI 工作台", en: "CLI Bench" },
@@ -85,6 +85,10 @@ export const GATE_MESSAGES = {
   "gate.port.busyText": {
     "zh-CN": "配置端口 {configured} 已被其他进程占用，当前临时回落至 127.0.0.1:{actual}，可修改为空闲端口后立即生效。",
     en: "Configured port {configured} is in use by another process; temporarily listening on 127.0.0.1:{actual}. Pick an available port to apply immediately.",
+  },
+  "gate.port.conflictInline": {
+    "zh-CN": "端口 {configured} 已被占用，当前临时回落至 127.0.0.1:{actual}（修改空闲端口并保存即可切换）。",
+    en: "Port {configured} is in use; running on fallback 127.0.0.1:{actual} (save an available port to switch).",
   },
   "gate.port.fieldLabel": { "zh-CN": "固定监听端口（1024–65535，默认 18321）", en: "Fixed Listening Port (1024–65535, Default 18321)" },
   "gate.port.applyBtn": { "zh-CN": "应用端口（热切换）", en: "Apply Port (Live)" },
@@ -997,6 +1001,20 @@ export const GATE_MESSAGES = {
   "gate.diag.groupFailPrefix": { "zh-CN": "模型组探测存在异常（耗时 ", en: "Model group probe reported errors (" },
   "gate.diag.groupTestDone": { "zh-CN": "已并发完成全部启用供应商路线探测。", en: "Completed concurrent probe across all active provider routes." },
   "gate.diag.singlePassTitle": { "zh-CN": "连通测试通过", en: "Connectivity Test Passed" },
+  "gate.diag.singleVerifiedTitle": { "zh-CN": "连通测试通过（端点可达 · 密钥有效）", en: "Connection Verified (Endpoint Reachable · Key Valid)" },
+  "gate.diag.singleUnverifiedTitle": { "zh-CN": "端点可达 · 密钥尚未验证", en: "Endpoint Reachable · Key Not Verified" },
+  "gate.diag.singleUnverifiedDesc": {
+    "zh-CN": "该接口仅返回了公开模型列表（/models 不校验密钥），无法确认 API Key 是否有效；请填写测试模型后再测以验证凭据。",
+    en: "The endpoint only returned a public /models list without verifying the API key. Configure a test model and retest to verify credentials.",
+  },
+  "gate.diag.singleAuthFailedTitle": { "zh-CN": "端点可达，但密钥无效或被拒绝", en: "Endpoint Reachable · API Key Rejected" },
+  "gate.diag.groupUnverifiedPrefix": { "zh-CN": "路线端点可达，但部分路线密钥尚未验证（耗时 ", en: "Routes reachable, some keys unverified (" },
+  "gate.diag.groupUnverifiedDone": {
+    "zh-CN": "部分启用路线仅响应了公开模型列表，尚未校验 API Key；请为对应供应商填写测试模型后再测。",
+    en: "Some enabled routes only returned a public model list without validating the API key. Configure a test model on those providers to verify.",
+  },
+  "gate.diag.badgeVerified": { "zh-CN": "已验证 ({code})", en: "Verified ({code})" },
+  "gate.diag.badgeUnverified": { "zh-CN": "端点可达 · 密钥未验", en: "Reachable · Unverified" },
   "gate.diag.singleFailTitleCode": { "zh-CN": "连通测试未通过", en: "Connectivity Test Failed" },
   "gate.diag.singleFailTitle": { "zh-CN": "连通测试未通过", en: "Connectivity Test Failed" },
   "gate.diag.singleFailFallback": { "zh-CN": "无法连接到供应商服务器。请检查接口地址拼写、网络连接或「网络出口」代理设置后再试。", en: "Could not reach the provider server. Check the endpoint URL, network, or proxy settings." },
@@ -1102,6 +1120,8 @@ export const GATE_MESSAGES = {
   },
   "gate.proxyTab.fourPartProtoLabel": { "zh-CN": "四段式默认协议", en: "Four-part Default Protocol" },
   "gate.proxyTab.encryptedMetaTitle": { "zh-CN": "加密节点参数（只读）", en: "Encrypted Node Config (Read-only)" },
+  "gate.proxyTab.advancedKernelSummary": { "zh-CN": "高级 · 加密代理内核（Xray / VLESS 等）", en: "Advanced · Encrypted Proxy Kernel (Xray / VLESS)" },
+  "gate.proxyTab.advancedParamsSummary": { "zh-CN": "高级参数（Xray / VLESS / 传输与安全）", en: "Advanced Parameters (Xray / VLESS / Transport)" },
   "gate.proxyTab.encryptedMetaHint": {
     "zh-CN": "协议、传输层与安全参数已保留；如需更换节点拓扑请重新导入。",
     en: "Protocol, transport, and security options are preserved on save; re-import to change topology.",
@@ -1312,10 +1332,10 @@ export const GATE_MESSAGES = {
   "gate.usage.runningBadge": { "zh-CN": "模型网关运行中（内部会话注入）", en: "Gateway Running (Session Injection)" },
   "gate.usage.stoppedBadge": { "zh-CN": "模型网关未监听", en: "Gateway Not Listening" },
   "gate.usage.activeLeases": { "zh-CN": "活跃会话 {leases} · 在途 {inFlight}", en: "Active Leases {leases} · In-flight {inFlight}" },
-  "gate.usage.obsCardTitle": { "zh-CN": "网关账单与成本观测台", en: "Gateway Billing & Cost Observatory" },
+  "gate.usage.obsCardTitle": { "zh-CN": "网关用量与成本观测台", en: "Gateway Usage & Cost Observatory" },
   "gate.usage.obsCardSub": {
-    "zh-CN": "聚焦流经万径通 的网关流量、API 费用估算、价格与预算告警、导出 Key 与延迟/故障诊断；官方账号池与全站本机消耗请在主应用「用量」总账查看。",
-    en: "Focuses on traffic routed through Gate of AI: API cost estimates, pricing & budget alerts, export keys, and latency/error diagnostics. View full local & account-pool usage in the main Usage ledger.",
+    "zh-CN": "聚焦流经「网关」的 API 流量、费用估算、价格与预算告警及延迟/故障诊断；本机身份与官方账号池消耗请见「身份 → 身份用量」，跨来源完整汇总请前往主应用「全站用量总账」。",
+    en: "Focuses on Gateway API traffic, cost estimates, pricing/budget alerts, and latency/error diagnostics. View local identity & account-pool usage in Identities → Identity Usage, or the full cross-source total in Global Usage Ledger.",
   },
   "gate.usage.diagCardTitle": { "zh-CN": "脱敏请求诊断", en: "Redacted Request Diagnostics" },
   "gate.usage.diagCardSub": {
@@ -1329,7 +1349,7 @@ export const GATE_MESSAGES = {
   "gate.usage.diagEmptyOne": { "zh-CN": "所选网关暂无请求记录。", en: "No requests recorded for the selected gateway." },
 
   "gate.usage.src.all": { "zh-CN": "全部汇总", en: "All Sources" },
-  "gate.usage.src.gateway": { "zh-CN": "仅万径通网关", en: "Gateway Only" },
+  "gate.usage.src.gateway": { "zh-CN": "仅网关用量", en: "Gateway Usage Only" },
   "gate.usage.src.native": { "zh-CN": "仅本机原生", en: "Local Native Only" },
   "gate.usage.srcAria": { "zh-CN": "数据源筛选", en: "Data Source Filter" },
   "gate.usage.range.today": { "zh-CN": "今日", en: "Today" },
@@ -1785,6 +1805,11 @@ export const GATE_MESSAGES = {
   "gate.proto.subtabRouting": { "zh-CN": "网络与共享头", en: "Network & Headers" },
   "gate.diag.pcol.proto": { "zh-CN": "协议", en: "Protocol" },
   "gate.diag.protoPassTitle": { "zh-CN": "多协议连通测试全部通过（{ok}/{total}，总耗时 ", en: "All protocols passed ({ok}/{total}, " },
+  "gate.diag.protoUnverifiedTitle": { "zh-CN": "端点可达（{ok}/{total}），但 {unverified} 个协议密钥尚未验证（耗时 ", en: "Endpoints reachable ({ok}/{total}), {unverified} key(s) unverified (" },
+  "gate.diag.protoUnverifiedDone": {
+    "zh-CN": "部分协议仅响应了公开模型列表，未验证 API Key；请配置测试模型后再测。",
+    en: "Some protocols only probed a public list without verifying the API key. Configure a test model to verify.",
+  },
   "gate.diag.protoFailTitle": { "zh-CN": "多协议连通测试存在异常（{ok}/{total} 通过，总耗时 ", en: "Some protocols failed ({ok}/{total} passed, " },
   "gate.diag.protoTestDone": { "zh-CN": "已逐一探测各已启用协议端点。", en: "Probed every enabled protocol endpoint." },
   "gate.diag.singleProtoPass": { "zh-CN": "{proto} 连通测试通过", en: "{proto} connection passed" },
@@ -2448,6 +2473,26 @@ export const GATE_MESSAGES = {
   "gate.group.route.emptyMatrix": {
     "zh-CN": "尚未添加供应商路线，点击下方按钮新增。",
     en: "No provider routes yet. Add a route below.",
+  },
+  "gate.group.val.noRoutes": {
+    "zh-CN": "请至少添加 1 条有效供应商路线或虚拟模型路线后再保存。",
+    en: "Add at least one provider route or virtual model route before saving.",
+  },
+  "gate.group.val.emptyVmId": {
+    "zh-CN": "请填写第 {n} 个虚拟模型的公开模型 ID。",
+    en: "Enter a public model ID for virtual model #{n}.",
+  },
+  "gate.group.val.emptyVmRoutes": {
+    "zh-CN": "虚拟模型「{name}」尚未配置启用路线，请至少添加 1 条有效路线。",
+    en: 'Virtual model "{name}" has no enabled provider route. Add at least one route.',
+  },
+  "gate.group.val.emptyRouteProvider": {
+    "zh-CN": "第 {n} 条路线未选择供应商，请选择供应商或删除该空路线。",
+    en: "Route #{n} has no provider selected. Choose a provider or remove the empty row.",
+  },
+  "gate.group.val.emptyVmRouteProvider": {
+    "zh-CN": "虚拟模型「{name}」第 {n} 条路线未选择供应商，请选择供应商或删除该空路线。",
+    en: 'Route #{n} in virtual model "{name}" has no provider selected.',
   },
   "gate.group.route.unsavedProvider": {
     "zh-CN": "请先选择已保存的供应商",

@@ -33,6 +33,7 @@ import {
   resolveRemoteModelExecutableProtocols,
   type GatewayDraft,
   type GatewayListItem,
+  type GroupRouteValidationError,
   type ProviderAdapterInfo,
   type RouteRow,
   type VirtualModelDraft,
@@ -67,6 +68,8 @@ export interface ModelGroupFormProps {
   idFieldId?: string;
   showIdEmptyError?: boolean;
   idResetKey?: string | number;
+  routeErrors?: readonly GroupRouteValidationError[];
+  showRouteErrors?: boolean;
   testing?: boolean;
   quotaRefreshingIds: ReadonlySet<string>;
   onDraftChange: DraftUpdater;
@@ -241,6 +244,8 @@ export function ModelGroupForm({
   idFieldId,
   showIdEmptyError = false,
   idResetKey,
+  routeErrors = [],
+  showRouteErrors = false,
   testing = false,
   quotaRefreshingIds,
   onDraftChange,
@@ -264,6 +269,55 @@ export function ModelGroupForm({
   useEffect(() => {
     setExpandedRowIds({});
   }, [selected?.id, creating]);
+
+  const routeErrorByField = useMemo(() => {
+    const map = new Map<string, GroupRouteValidationError>();
+    if (!showRouteErrors) return map;
+    for (const err of routeErrors) map.set(err.fieldId, err);
+    return map;
+  }, [routeErrors, showRouteErrors]);
+
+  useEffect(() => {
+    if (!showRouteErrors || routeErrors.length === 0) return;
+    const vmIndices = new Set<number>();
+    const rowKeys = new Set<string>();
+    for (const err of routeErrors) {
+      if (err.virtualModelIndex !== undefined) {
+        vmIndices.add(err.virtualModelIndex);
+        if (err.routeIndex !== undefined) {
+          rowKeys.add(`vm:${err.virtualModelIndex}:${err.routeIndex}`);
+        }
+      } else if (err.routeIndex !== undefined) {
+        rowKeys.add(`legacy:${err.routeIndex}`);
+      }
+    }
+    if (vmIndices.size > 0) {
+      setExpandedVms((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const idx of vmIndices) {
+          if (!next[idx]) {
+            next[idx] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    if (rowKeys.size > 0) {
+      setExpandedRowIds((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const key of rowKeys) {
+          if (!next[key]) {
+            next[key] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [routeErrors, showRouteErrors]);
 
   const strategyOptions = useMemo(() => getStrategyOptions(), [locale]);
   const vmStrategyOptions = useMemo<SelectOptionItem[]>(
@@ -797,14 +851,31 @@ export function ModelGroupForm({
           const targetRemote = target ? (cachedByProvider[target.id] ?? collectProviderCachedModels(target)) : undefined;
           const effectiveGroupProto = handlers.isVirtualModel ? undefined : draft.protocol;
           const modelOptions = buildRouteModelOptions(target, targetRemote, effectiveGroupProto);
+          const providerFieldId = prefix.startsWith("vm:")
+            ? `gate-group-vm-${prefix.slice(3)}-route-${idx}-provider`
+            : `gate-group-legacy-route-${idx}-provider`;
+          const providerErr = routeErrorByField.get(providerFieldId);
           return (
-            <div className="gate-chain-fields" data-route-editor={row.id}>
-              <Select
-                ariaLabel={gt("gate.group.route.providerAria", { n: idx + 1 })}
-                options={providerOptionsFor(route.gatewayId)}
-                value={route.gatewayId}
-                onChange={(value) => handlers.onUpdate(idx, { gatewayId: value })}
-              />
+            <div
+              className={`gate-chain-fields${providerErr ? " has-route-error" : ""}`}
+              data-route-editor={row.id}
+            >
+              <div data-route-provider-select="">
+                <Select
+                  id={providerFieldId}
+                  ariaLabel={gt("gate.group.route.providerAria", { n: idx + 1 })}
+                  options={providerOptionsFor(route.gatewayId)}
+                  value={route.gatewayId}
+                  invalid={Boolean(providerErr)}
+                  ariaDescribedBy={providerErr ? `${providerFieldId}-err` : undefined}
+                  onChange={(value) => handlers.onUpdate(idx, { gatewayId: value })}
+                />
+                {providerErr && (
+                  <p id={`${providerFieldId}-err`} className="gate-route-field-error" role="alert">
+                    {providerErr.message}
+                  </p>
+                )}
+              </div>
               <div className="gate-chain-model-input">
                 <CascadingModelSelect
                   ariaLabel={gt("gate.group.route.modelAria", { n: idx + 1 })}
@@ -995,7 +1066,10 @@ export function ModelGroupForm({
         count={draft.virtualModels.length || draft.routes.length}
         dirty={isRoutesDirty}
       >
-        <div className="sp-form">
+        <div className="sp-form" id="gate-group-routes-card" tabIndex={-1}>
+          {routeErrorByField.get("gate-group-routes-card") && (
+            <Notice tone="error" text={routeErrorByField.get("gate-group-routes-card")!.message} />
+          )}
           {allProviders.length === 0 && (
             <Notice tone="warn" text={gt("gate.group.noProvidersWarn")} />
           )}
@@ -1105,13 +1179,24 @@ export function ModelGroupForm({
                         </div>
 
                         <AnimatedCollapse open={isOpen}>
-                          <div className="gate-vm-body">
+                          <div className="gate-vm-body" id={`gate-group-vm-routes-${vmIdx}`} tabIndex={-1}>
+                            {routeErrorByField.get(`gate-group-vm-routes-${vmIdx}`) && (
+                              <Notice tone="error" text={routeErrorByField.get(`gate-group-vm-routes-${vmIdx}`)!.message} />
+                            )}
                             <div className="gate-vm-meta-grid">
-                              <Field label={gt("gate.group.vmIdLabel")} htmlFor={`${idPrefix}-vm-id-${vmIdx}`} required>
+                              <Field
+                                label={gt("gate.group.vmIdLabel")}
+                                htmlFor={`gate-group-vm-id-${vmIdx}`}
+                                required
+                                error={routeErrorByField.get(`gate-group-vm-id-${vmIdx}`)?.message}
+                                messageId={`gate-group-vm-id-${vmIdx}-err`}
+                              >
                                 <input
-                                  id={`${idPrefix}-vm-id-${vmIdx}`}
+                                  id={`gate-group-vm-id-${vmIdx}`}
                                   className="sp-input sp-input--mono"
                                   value={vm.id}
+                                  aria-invalid={routeErrorByField.has(`gate-group-vm-id-${vmIdx}`) ? "true" : undefined}
+                                  aria-describedby={routeErrorByField.has(`gate-group-vm-id-${vmIdx}`) ? `gate-group-vm-id-${vmIdx}-err` : undefined}
                                   placeholder={gt("gate.group.defModel.ph")}
                                   onChange={(e) => updateVm(vmIdx, { id: e.target.value })}
                                 />

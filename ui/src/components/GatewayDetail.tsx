@@ -47,6 +47,7 @@ import {
   readGatewayMarketCategories,
   resolveGroupModelNativeProtocols,
   summarizeGroupRoutes,
+  validateGroupRoutesForSave,
   validateProviderEndpointsForSave,
   type GatewayDraft,
   type GatewayListItem,
@@ -229,12 +230,23 @@ export function GatewayDetail(props: GatewayDetailProps) {
       focusFormField(idFieldId);
       return;
     }
+    if (isGroup && groupRouteErrors.length > 0) {
+      toast.push({ tone: "error", text: groupRouteErrors[0].message });
+      focusFormField(groupRouteErrors[0].fieldId);
+      return;
+    }
     if (!validateEndpointsOrFocus()) return;
     onSave();
   };
 
   const handleEditSave = () => {
     if (groupExternalBlocked || saving) return;
+    if (isGroup && groupRouteErrors.length > 0) {
+      setSubmitAttempted(true);
+      toast.push({ tone: "error", text: groupRouteErrors[0].message });
+      focusFormField(groupRouteErrors[0].fieldId);
+      return;
+    }
     if (!validateEndpointsOrFocus()) return;
     onSave();
   };
@@ -305,6 +317,10 @@ export function GatewayDetail(props: GatewayDetailProps) {
     () => (isGroup ? findExternalRouteGateways(draft, allGateways) : []),
     [allGateways, draft, isGroup],
   );
+  const groupRouteErrors = useMemo(
+    () => (isGroup ? validateGroupRoutesForSave(draft) : []),
+    [draft, isGroup],
+  );
   const groupExternalBlocked = isGroup && externalRouteRefs.length > 0;
   const groupExternalBlockedMessage = useMemo(() => {
     if (!groupExternalBlocked) return "";
@@ -339,8 +355,17 @@ export function GatewayDetail(props: GatewayDetailProps) {
         message: groupExternalBlockedMessage,
       });
     }
+    if (isGroup && (creating || dirty || submitAttempted)) {
+      for (const issue of groupRouteErrors) {
+        list.push({
+          fieldId: issue.fieldId,
+          label: issue.label,
+          message: issue.message,
+        });
+      }
+    }
     return list;
-  }, [creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, idFieldId, isGroup, liveEndpointUrlError, liveIdCheck, locale, subtabPrefix]);
+  }, [creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, groupRouteErrors, idFieldId, isGroup, liveEndpointUrlError, liveIdCheck, locale, submitAttempted, subtabPrefix]);
 
   const connHasError =
     (submitAttempted || Boolean(endpointUrlError) || dirty) &&
@@ -802,6 +827,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
               idFieldId={creating ? idFieldId : undefined}
               showIdEmptyError={submitAttempted}
               idResetKey={creating ? `${editorKey}:${presetResetTick}` : editorKey}
+              routeErrors={groupRouteErrors}
+              showRouteErrors={submitAttempted || dirty}
               testing={testing}
               quotaRefreshingIds={quotaRefreshingIds}
               onRefreshProviderQuota={onRefreshProviderQuota}
@@ -1067,7 +1094,13 @@ export function GatewayDetail(props: GatewayDetailProps) {
         dirtySections={dirtySections}
         validationIssues={validationIssues}
         onSwitchTab={!isGroup && !creating ? (tabId) => setSubTab(tabId as ProviderSubTab) : undefined}
-        errorText={groupExternalBlocked ? groupExternalBlockedMessage : effectiveUrlError?.message}
+        errorText={
+          groupExternalBlocked
+            ? groupExternalBlockedMessage
+            : isGroup && (submitAttempted || dirty) && groupRouteErrors[0]
+              ? groupRouteErrors[0].message
+              : effectiveUrlError?.message
+        }
         changeToken={draftChangeToken}
         saveLabel={creating ? gt("gate.common.saveAndCreate") : undefined}
         cancelLabel={creating ? gt("gate.common.cancel") : undefined}

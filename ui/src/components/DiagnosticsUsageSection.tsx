@@ -103,8 +103,8 @@ export function formatProbeFailureSummary(input: {
       message: hasCleanZh
         ? raw
         : zh
-          ? "无法连接到供应商服务器，代理认证失败。请前往「万径通 → 网络代理」核对代理凭据后再试。"
-          : "Proxy authentication failed. Check proxy credentials in Gate of AI → Network Proxy.",
+          ? "无法连接到供应商服务器，代理认证失败。请前往「网关 → 网络代理」核对代理凭据后再试。"
+          : "Proxy authentication failed. Check proxy credentials in Gateway → Network Proxy.",
     };
   }
   if (errorCode === "GATEWAY_UPSTREAM_UNAVAILABLE") {
@@ -191,10 +191,20 @@ export function getDiagColumns(
   ];
 }
 
+function isUnverifiedProbe(r: { ok: boolean; authVerified?: boolean; verificationMode?: string }): boolean {
+  return r.ok && (r.authVerified === false || r.verificationMode === "models-public");
+}
+
+function isAuthRejectedReachable(r: { ok: boolean; endpointReachable?: boolean; authVerified?: boolean; httpStatus?: number }): boolean {
+  if (r.ok) return false;
+  if (r.endpointReachable === true && r.authVerified === false) return true;
+  return r.httpStatus === 401 || r.httpStatus === 403;
+}
+
 export function formatTestResultSummary(
   testResult: GatewayTestResultView,
   locale: string,
-): { tone: "ok" | "error"; title: string; text: string } {
+): { tone: "ok" | "warn" | "error"; title: string; text: string } {
   const latencyText = `${Math.round(testResult.latencyMs)}ms`;
   const closeParen = locale.toLowerCase().startsWith("zh") ? "）" : ")";
   if (testResult.groupResults) {
@@ -203,6 +213,14 @@ export function formatTestResultSummary(
           proto: PROTOCOL_SHORT[testResult.testedIngressProtocol] ?? testResult.testedIngressProtocol,
         })
       : null;
+    const hasUnverified = testResult.groupResults.some((r) => r.enabled && isUnverifiedProbe(r));
+    if (testResult.ok && (hasUnverified || isUnverifiedProbe(testResult))) {
+      return {
+        tone: "warn",
+        title: `${gt("gate.diag.groupUnverifiedPrefix")}${latencyText}${closeParen}${ingressLabel ? ` · ${ingressLabel}` : ""}`,
+        text: testResult.error ?? gt("gate.diag.groupUnverifiedDone"),
+      };
+    }
     const prefix = testResult.ok ? gt("gate.diag.groupPassPrefix") : gt("gate.diag.groupFailPrefix");
     return {
       tone: testResult.ok ? "ok" : "error",
@@ -213,6 +231,14 @@ export function formatTestResultSummary(
   const protoResults = testResult.protocolResults;
   if (protoResults && protoResults.length > 1) {
     const okCount = protoResults.filter((r) => r.ok).length;
+    const unverifiedCount = protoResults.filter((r) => isUnverifiedProbe(r)).length;
+    if (testResult.ok && unverifiedCount > 0) {
+      return {
+        tone: "warn",
+        title: `${gt("gate.diag.protoUnverifiedTitle", { ok: okCount, total: protoResults.length, unverified: unverifiedCount })}${latencyText}${closeParen}`,
+        text: testResult.error ?? gt("gate.diag.protoUnverifiedDone"),
+      };
+    }
     const prefix = testResult.ok
       ? gt("gate.diag.protoPassTitle", { ok: okCount, total: protoResults.length })
       : gt("gate.diag.protoFailTitle", { ok: okCount, total: protoResults.length });
@@ -234,15 +260,22 @@ export function formatTestResultSummary(
   const latencyPart = `${gt("gate.diag.latencyPrefix")}${latencyText}`;
   const meta = summaryParts.length > 0 ? `${summaryParts.join(" · ")} · ${latencyPart}` : latencyPart;
   if (testResult.ok) {
+    if (isUnverifiedProbe(testResult)) {
+      return {
+        tone: "warn",
+        title: gt("gate.diag.singleUnverifiedTitle"),
+        text: `${gt("gate.diag.singleUnverifiedDesc")} (${meta})`,
+      };
+    }
     return {
       tone: "ok",
-      title: gt("gate.diag.singlePassTitle"),
+      title: testResult.authVerified === true ? gt("gate.diag.singleVerifiedTitle") : gt("gate.diag.singlePassTitle"),
       text: meta,
     };
   }
   return {
     tone: "error",
-    title: gt("gate.diag.singleFailTitle"),
+    title: isAuthRejectedReachable(testResult) ? gt("gate.diag.singleAuthFailedTitle") : gt("gate.diag.singleFailTitle"),
     text: `${formatProbeFailureSummary(testResult).message} (${meta})`,
   };
 }
@@ -268,9 +301,17 @@ export function TestResultDialog({
         key: "result",
         header: gt("gate.diag.rcol.status"),
         render: (r) =>
-          r.ok ? (
+          isUnverifiedProbe(r) ? (
+            <StatusBadge tone="waiting">
+              {gt("gate.diag.badgeUnverified")}
+            </StatusBadge>
+          ) : r.ok ? (
             <StatusBadge tone="ok">
-              {r.httpStatus ? gt("gate.diag.passHttp", { code: r.httpStatus }) : gt("gate.diag.pass")}
+              {r.authVerified === true && r.httpStatus
+                ? gt("gate.diag.badgeVerified", { code: r.httpStatus })
+                : r.httpStatus
+                  ? gt("gate.diag.passHttp", { code: r.httpStatus })
+                  : gt("gate.diag.pass")}
             </StatusBadge>
           ) : (
             <StatusBadge tone="error">
@@ -320,9 +361,15 @@ export function TestResultDialog({
         render: (r) =>
           !r.enabled ? (
             <StatusBadge tone="idle">{gt("gate.common.disabled")}</StatusBadge>
+          ) : isUnverifiedProbe(r) ? (
+            <StatusBadge tone="waiting">{gt("gate.diag.badgeUnverified")}</StatusBadge>
           ) : r.ok ? (
             <StatusBadge tone="ok">
-              {r.httpStatus ? gt("gate.diag.passHttp", { code: r.httpStatus }) : gt("gate.diag.pass")}
+              {r.authVerified === true && r.httpStatus
+                ? gt("gate.diag.badgeVerified", { code: r.httpStatus })
+                : r.httpStatus
+                  ? gt("gate.diag.passHttp", { code: r.httpStatus })
+                  : gt("gate.diag.pass")}
             </StatusBadge>
           ) : (
             <StatusBadge tone="error">
@@ -365,6 +412,8 @@ export function TestResultDialog({
   const showProtoTable = Boolean(!isGroupResult && protoResults && protoResults.length > 1);
   const open = Boolean(testResult && (isGroupResult || showProtoTable));
   const protoPassCount = protoResults ? protoResults.filter((r) => r.ok).length : 0;
+  const protoUnverifiedCount = protoResults ? protoResults.filter((r) => isUnverifiedProbe(r)).length : 0;
+  const groupHasUnverified = Boolean(testResult?.groupResults?.some((r) => r.enabled && isUnverifiedProbe(r)));
   const closeParen = locale.toLowerCase().startsWith("zh") ? "）" : ")";
   const ingressLabel = testResult?.testedIngressProtocol
     ? gt("gate.diag.ingressTag", {
@@ -390,16 +439,20 @@ export function TestResultDialog({
           {testResult.groupResults ? (
             <div className="gate-group-test-wrap">
               <Notice
-                tone={testResult.ok ? "ok" : "error"}
+                tone={!testResult.ok ? "error" : groupHasUnverified ? "warn" : "ok"}
                 title={
                   <>
-                    {testResult.ok ? gt("gate.diag.groupPassPrefix") : gt("gate.diag.groupFailPrefix")}
+                    {!testResult.ok
+                      ? gt("gate.diag.groupFailPrefix")
+                      : groupHasUnverified
+                        ? gt("gate.diag.groupUnverifiedPrefix")
+                        : gt("gate.diag.groupPassPrefix")}
                     <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
                     {closeParen}
                     {ingressLabel ? ` · ${ingressLabel}` : ""}
                   </>
                 }
-                text={testResult.error ?? gt("gate.diag.groupTestDone")}
+                text={testResult.error ?? (groupHasUnverified && testResult.ok ? gt("gate.diag.groupUnverifiedDone") : gt("gate.diag.groupTestDone"))}
               />
               <DataTable
                 columns={routeColumns}
@@ -410,17 +463,19 @@ export function TestResultDialog({
           ) : showProtoTable && protoResults ? (
             <div className="gate-group-test-wrap">
               <Notice
-                tone={testResult.ok ? "ok" : "error"}
+                tone={!testResult.ok ? "error" : protoUnverifiedCount > 0 ? "warn" : "ok"}
                 title={
                   <>
-                    {testResult.ok
-                      ? gt("gate.diag.protoPassTitle", { ok: protoPassCount, total: protoResults.length })
-                      : gt("gate.diag.protoFailTitle", { ok: protoPassCount, total: protoResults.length })}
+                    {!testResult.ok
+                      ? gt("gate.diag.protoFailTitle", { ok: protoPassCount, total: protoResults.length })
+                      : protoUnverifiedCount > 0
+                        ? gt("gate.diag.protoUnverifiedTitle", { ok: protoPassCount, total: protoResults.length, unverified: protoUnverifiedCount })
+                        : gt("gate.diag.protoPassTitle", { ok: protoPassCount, total: protoResults.length })}
                     <CountUpMetric value={testResult.latencyMs} format={(n) => `${Math.round(n)}ms`} />
                     {closeParen}
                   </>
                 }
-                text={testResult.error ?? gt("gate.diag.protoTestDone")}
+                text={testResult.error ?? (protoUnverifiedCount > 0 && testResult.ok ? gt("gate.diag.protoUnverifiedDone") : gt("gate.diag.protoTestDone"))}
               />
               <DataTable
                 columns={protocolColumns}

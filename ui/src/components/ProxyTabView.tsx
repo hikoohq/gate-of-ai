@@ -7,7 +7,6 @@ import {
   EmptyState,
   Field,
   LightDialog,
-  Notice,
   PageSaveBar,
   PaperSegmented,
   Select,
@@ -1188,23 +1187,15 @@ export function ProxyTabView({
           dirty={portDirty}
           badge={
             <StatusBadge tone={proxyStatus.portFallback ? "waiting" : proxyStatus.running ? "ok" : "idle"}>
-              {proxyStatus.portFallback
-                ? gt("gate.port.fallbackBadge", { port: actualPort })
-                : `127.0.0.1:${actualPort || configuredPort}`}
+              {`127.0.0.1:${actualPort || configuredPort}`}
             </StatusBadge>
           }
         >
           <div className="gate-port-card" id="gate-local-port-card">
             {proxyStatus.portFallback && (
-              <Notice
-                tone="warn"
-                title={gt("gate.port.busyTitle")}
-                text={
-                  proxyStatus.portWarning?.message && locale.toLowerCase().startsWith("zh")
-                    ? proxyStatus.portWarning.message
-                    : gt("gate.port.busyText", { configured: configuredPort, actual: actualPort })
-                }
-              />
+              <p className="gate-port-conflict-inline" role="status" data-port-conflict="inline">
+                {gt("gate.port.conflictInline", { configured: configuredPort, actual: actualPort })}
+              </p>
             )}
             <div className="gate-port-row">
               <Field
@@ -1262,16 +1253,34 @@ export function ProxyTabView({
           count={draft.nodes.length + 2}
           dirty={nodesDirty}
         >
-          <ProxyKernelCard
-            variant="bar"
-            status={kernelStatus}
-            hasEncryptedNodes={hasEncryptedNodes}
-            promptInstall={kernelPrompted}
-            busy={kernelBusy}
-            onInstallDownload={handleKernelInstallDownload}
-            onBindLocalPath={handleKernelBindLocal}
-            onUninstall={handleKernelUninstall}
-          />
+          {hasEncryptedNodes || kernelPrompted || kernelStatus?.state === "error" ? (
+            <ProxyKernelCard
+              variant="bar"
+              status={kernelStatus}
+              hasEncryptedNodes={hasEncryptedNodes}
+              promptInstall={kernelPrompted}
+              busy={kernelBusy}
+              onInstallDownload={handleKernelInstallDownload}
+              onBindLocalPath={handleKernelBindLocal}
+              onUninstall={handleKernelUninstall}
+            />
+          ) : (
+            <details className="gate-advanced-fold" data-proxy-advanced="kernel">
+              <summary>{gt("gate.proxyTab.advancedKernelSummary")}</summary>
+              <div className="gate-advanced-fold-body">
+                <ProxyKernelCard
+                  variant="bar"
+                  status={kernelStatus}
+                  hasEncryptedNodes={hasEncryptedNodes}
+                  promptInstall={kernelPrompted}
+                  busy={kernelBusy}
+                  onInstallDownload={handleKernelInstallDownload}
+                  onBindLocalPath={handleKernelBindLocal}
+                  onUninstall={handleKernelUninstall}
+                />
+              </div>
+            </details>
+          )}
 
           <div className="gate-section-toolbar">
             <Button size="small" variant="primary" data-action="add-proxy-node" disabled={mutationsLocked} onClick={(e) => openAddNode(e.currentTarget)}>
@@ -1356,7 +1365,10 @@ export function ProxyTabView({
                       {renderProbeBadge(node.id)}
                     </div>
                     {xraySummary && (
-                      <span className="sp-meta sp-mono gate-node-xray-meta">{xraySummary}</span>
+                      <details className="gate-node-xray-fold" data-proxy-advanced="node-xray">
+                        <summary>{gt("gate.proxyTab.advancedParamsSummary")}</summary>
+                        <span className="sp-meta sp-mono gate-node-xray-meta">{xraySummary}</span>
+                      </details>
                     )}
                     {tags.length > 0 && (
                       <div className="sp-tags" aria-label={gt("gate.proxyTab.nodeTagsAria")}>
@@ -1709,25 +1721,28 @@ export function ProxyTabView({
                   />
                 </Field>
 
-                <div className="gate-encrypted-meta-box">
-                  <div className="gate-encrypted-meta-head">
-                    <span className="gate-encrypted-meta-title">{gt("gate.proxyTab.encryptedMetaTitle")}</span>
-                    {formatProxyProtocolBadge({ protocol: nodeEditor.protocol, xray: nodeEditor.xray }) && (
-                      <span className="gate-badge gate-badge--encrypted">
-                        {formatProxyProtocolBadge({ protocol: nodeEditor.protocol, xray: nodeEditor.xray })}
+                <details className="gate-advanced-fold" data-proxy-advanced="editor-xray">
+                  <summary>{gt("gate.proxyTab.advancedParamsSummary")}</summary>
+                  <div className="gate-encrypted-meta-box gate-advanced-fold-body">
+                    <div className="gate-encrypted-meta-head">
+                      <span className="gate-encrypted-meta-title">{gt("gate.proxyTab.encryptedMetaTitle")}</span>
+                      {formatProxyProtocolBadge({ protocol: nodeEditor.protocol, xray: nodeEditor.xray }) && (
+                        <span className="gate-badge gate-badge--encrypted">
+                          {formatProxyProtocolBadge({ protocol: nodeEditor.protocol, xray: nodeEditor.xray })}
+                        </span>
+                      )}
+                    </div>
+                    <code className="sp-mono gate-node-addr">
+                      {formatProxyHostPort(nodeEditor.host, Number(nodeEditor.port) || 0)}
+                    </code>
+                    {formatProxyXraySummary({ protocol: nodeEditor.protocol, xray: nodeEditor.xray }) && (
+                      <span className="sp-meta sp-mono gate-node-xray-meta">
+                        {formatProxyXraySummary({ protocol: nodeEditor.protocol, xray: nodeEditor.xray })}
                       </span>
                     )}
+                    <span className="sp-field-hint">{gt("gate.proxyTab.encryptedMetaHint")}</span>
                   </div>
-                  <code className="sp-mono gate-node-addr">
-                    {formatProxyHostPort(nodeEditor.host, Number(nodeEditor.port) || 0)}
-                  </code>
-                  {formatProxyXraySummary({ protocol: nodeEditor.protocol, xray: nodeEditor.xray }) && (
-                    <span className="sp-meta sp-mono gate-node-xray-meta">
-                      {formatProxyXraySummary({ protocol: nodeEditor.protocol, xray: nodeEditor.xray })}
-                    </span>
-                  )}
-                  <span className="sp-field-hint">{gt("gate.proxyTab.encryptedMetaHint")}</span>
-                </div>
+                </details>
 
                 <ProxyCredentialsFields
                   scope="node"
