@@ -282,6 +282,7 @@ export async function probeModelGroup(
         testedUrl: res.testedUrl,
         endpointReachable: res.endpointReachable,
         authVerified: res.authVerified,
+        ...(res.authRejected === true && { authRejected: true }),
         verificationMode: res.verificationMode,
         ...(res.modelUsed !== undefined ? { modelUsed: res.modelUsed } : {}),
         ...(res.httpStatus !== undefined ? { httpStatus: res.httpStatus } : {}),
@@ -309,6 +310,8 @@ export async function probeModelGroup(
     ok: allOk,
     endpointReachable: enabledResults.every(route => route.endpointReachable === true),
     authVerified: enabledResults.every(route => route.authVerified === true),
+    ...(enabledResults.every(route => route.authRejected === true) && { authRejected: true }),
+    ...(enabledResults.every(route => route.verificationMode === "auth-not-required") && { verificationMode: "auth-not-required" }),
     latencyMs: totalLatency,
     testedUrl: `group://${group.id}`,
     ...(allOk

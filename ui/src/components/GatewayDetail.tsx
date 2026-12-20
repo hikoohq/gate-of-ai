@@ -52,6 +52,7 @@ import {
   type GatewayDraft,
   type GatewayListItem,
   type GatewaySection,
+  type GroupRouteValidationError,
   type ProviderAdapterInfo,
   type SubscriptionTargetInfo,
 } from "../gateway-draft.js";
@@ -90,6 +91,7 @@ export interface GatewayDetailProps {
   allUserTags: string[];
   draft: GatewayDraft;
   dirty: boolean;
+  backendGroupError?: GroupRouteValidationError | null;
   sectionDirty: Record<GatewaySection, boolean>;
   draftChangeToken: number;
   routing: NetworkRoutingConfig;
@@ -150,6 +152,7 @@ export interface GatewayDetailProps {
 export function GatewayDetail(props: GatewayDetailProps) {
   const {
     active, secretResetTick, editorKey, creating, createExiting = false, justCreated = false, selected, allGateways, allUserTags, draft, dirty,
+    backendGroupError = null,
     sectionDirty, draftChangeToken, routing,
     adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
@@ -317,10 +320,19 @@ export function GatewayDetail(props: GatewayDetailProps) {
     () => (isGroup ? findExternalRouteGateways(draft, allGateways) : []),
     [allGateways, draft, isGroup],
   );
-  const groupRouteErrors = useMemo(
-    () => (isGroup ? validateGroupRoutesForSave(draft) : []),
-    [draft, isGroup],
-  );
+  const groupRouteErrors = useMemo(() => {
+    if (!isGroup) return [];
+    const local = validateGroupRoutesForSave(draft);
+    if (!backendGroupError) return local;
+    if (local.some((item) => item.fieldId === backendGroupError.fieldId)) return local;
+    return [backendGroupError, ...local];
+  }, [backendGroupError, draft, isGroup]);
+
+  useEffect(() => {
+    if (!isGroup || !backendGroupError) return;
+    setSubmitAttempted(true);
+    focusFormField(backendGroupError.fieldId);
+  }, [backendGroupError, isGroup]);
   const groupExternalBlocked = isGroup && externalRouteRefs.length > 0;
   const groupExternalBlockedMessage = useMemo(() => {
     if (!groupExternalBlocked) return "";
@@ -355,7 +367,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
         message: groupExternalBlockedMessage,
       });
     }
-    if (isGroup && (creating || dirty || submitAttempted)) {
+    if (isGroup && (creating || dirty || submitAttempted || Boolean(backendGroupError))) {
       for (const issue of groupRouteErrors) {
         list.push({
           fieldId: issue.fieldId,
@@ -365,7 +377,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
       }
     }
     return list;
-  }, [creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, groupRouteErrors, idFieldId, isGroup, liveEndpointUrlError, liveIdCheck, locale, submitAttempted, subtabPrefix]);
+  }, [backendGroupError, creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, groupRouteErrors, idFieldId, isGroup, liveEndpointUrlError, liveIdCheck, locale, submitAttempted, subtabPrefix]);
 
   const connHasError =
     (submitAttempted || Boolean(endpointUrlError) || dirty) &&
@@ -828,7 +840,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               showIdEmptyError={submitAttempted}
               idResetKey={creating ? `${editorKey}:${presetResetTick}` : editorKey}
               routeErrors={groupRouteErrors}
-              showRouteErrors={submitAttempted || dirty}
+              showRouteErrors={submitAttempted || dirty || Boolean(backendGroupError)}
               testing={testing}
               quotaRefreshingIds={quotaRefreshingIds}
               onRefreshProviderQuota={onRefreshProviderQuota}
@@ -1093,11 +1105,12 @@ export function GatewayDetail(props: GatewayDetailProps) {
         canSave={!(creating && createExiting)}
         dirtySections={dirtySections}
         validationIssues={validationIssues}
+        onValidationBlocked={() => setSubmitAttempted(true)}
         onSwitchTab={!isGroup && !creating ? (tabId) => setSubTab(tabId as ProviderSubTab) : undefined}
         errorText={
           groupExternalBlocked
             ? groupExternalBlockedMessage
-            : isGroup && (submitAttempted || dirty) && groupRouteErrors[0]
+            : isGroup && (submitAttempted || dirty || Boolean(backendGroupError)) && groupRouteErrors[0]
               ? groupRouteErrors[0].message
               : effectiveUrlError?.message
         }

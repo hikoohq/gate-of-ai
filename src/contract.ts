@@ -410,7 +410,9 @@ export interface GatewayMergeResult {
 interface GatewayProbeVerification {
   endpointReachable?: boolean;
   authVerified?: boolean;
-  verificationMode?: "inference" | "auth-check" | "models-auth" | "models-public";
+  /** Set only when the upstream explicitly rejects a credential sent by the probe. */
+  authRejected?: boolean;
+  verificationMode?: "inference" | "auth-check" | "models-auth" | "models-public" | "auth-not-required";
 }
 
 export interface GatewayRouteTestResult extends GatewayProbeVerification {

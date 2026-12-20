@@ -829,7 +829,7 @@ export class Gateways {
     if (protocols.length === 1) return probe(protocols[0]);
     const started = performance.now();
     const protocolResults = await Promise.all(protocols.map(async protocol => ({ ...await probe(protocol), protocol })));
-    const failure = protocolResults.find(result => !result.ok);
+    const failure = protocolResults.find(result => result.authRejected === true) ?? protocolResults.find(result => !result.ok);
     const { protocol: _protocol, ...summary } = failure ?? protocolResults.find(result => !result.authVerified) ?? protocolResults[0];
     return { ...summary, latencyMs: Math.round(performance.now() - started), protocolResults };
   }

@@ -3,9 +3,10 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { failedPrecondition, type HarnessModelEndpoint } from "@hikoo-core/ai-law-contracts";
-import { readResource, writeResource, type Document, type GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
+import { isProviderGateway, readResource, validateGateway, writeResource, type Document, type GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import type { GatewayListItem, GatewayMergeCandidateGroup, GatewayMergePlan, GatewayMergeResult, GatewayModelListResult, GatewayTestResult } from "./contract.js";
 import { apiKey, group, http, json, post, provider, setup, ui } from "./gateway.test.js";
+import { probeUpstream } from "./upstream.js";
 
 test("gateway draft RPCs return a validation error without echoing the rejected value", async t => {
   const app = await setup(t);
@@ -34,10 +35,12 @@ test("model groups identify missing routes, suppliers and explicit route models"
 
 test("public model lists cannot verify a key and a provider auth check is shared across protocols", async t => {
   let keyChecks = 0;
+  let balanceDenied = false;
   const origin = await http(t, (req, res) => {
     const valid = req.headers.authorization === "Bearer " + apiKey;
     if (req.url === "/api/v1/key") {
       keyChecks++;
+      if (balanceDenied) return json(res, { error: { message: "insufficient account balance" } }, 403);
       return json(res, valid ? { data: { label: "fixture" } } : { error: { message: "Invalid API key" } }, valid ? 200 : 401);
     }
     if (req.url === "/protected/models" && !valid) return json(res, {}, 403);
@@ -59,16 +62,115 @@ test("public model lists cannot verify a key and a provider auth check is shared
     [ok, endpointReachable, authVerified, verificationMode];
   const rejected = await testDraft(openrouter, "fixture-bad-key");
   assert.deepEqual(rejected.protocolResults?.map(project), Array(3).fill([false, true, false, "auth-check"]));
+  assert.equal(rejected.authRejected, true);
+  assert.ok(rejected.protocolResults?.every(result => result.authRejected === true));
   assert.deepEqual([rejected.errorCode, rejected.httpStatus, keyChecks], ["GATEWAY_AUTH_ERROR", 401, 1]);
   const verified = await testDraft(openrouter);
   assert.deepEqual(verified.protocolResults?.map(project), Array(3).fill([true, true, true, "auth-check"]));
+  assert.ok(verified.protocolResults?.every(result => result.authRejected === undefined));
   assert.equal(keyChecks, 2);
+
+  balanceDenied = true;
+  const inconclusive = await testDraft(openrouter);
+  assert.deepEqual(inconclusive.protocolResults?.map(project), Array(3).fill([true, true, false, "models-public"]));
+  assert.ok(inconclusive.protocolResults?.every(result => result.authRejected === undefined));
+  assert.equal(keyChecks, 3);
 
   const open = provider(origin + "/public", { authMode: "api-key", authPrefix: "Bearer ", defaultModel: undefined });
   assert.deepEqual(project(await testDraft(open, "fixture-bad-key")), [true, true, false, "models-public"]);
   assert.deepEqual(project(await testDraft({ ...open, upstreamUrl: origin + "/protected" })), [true, true, true, "models-auth"]);
   assert.deepEqual(project(await testDraft(open, "fixture-bad-key", "model")), [false, true, false, "inference"]);
   assert.deepEqual(project(await testDraft(open, apiKey, "model")), [true, true, true, "inference"]);
+});
+
+test("gateway tests distinguish rejected keys from HTTP, response and no-auth outcomes", async t => {
+  let status = 200, malformed = false, sentKey: string | undefined, errorMessage = "Invalid API key";
+  const origin = await http(t, (req, res) => {
+    sentKey = req.headers.authorization;
+    if (req.url?.startsWith("/requires-auth/")) return json(res, { error: { message: "Invalid API key" } }, 401);
+    if (malformed) return res.writeHead(200, { "content-type": "text/html" }).end("<html>Not the model API</html>");
+    if (status === 200) return json(res, { choices: [{ message: { role: "assistant", content: "OK" } }] });
+    return json(res, { error: { message: errorMessage } }, status);
+  });
+  const app = await setup(t);
+  const document = provider(origin + "/v1", { authMode: "api-key" });
+  const probe = (doc: Document = document) => app.call<GatewayTestResult>("gateways.test", { document: doc, apiKey }, ui);
+
+  for (const [httpStatus, errorCode, authRejected] of [
+    [401, "GATEWAY_AUTH_ERROR", true],
+    [403, "GATEWAY_AUTH_ERROR", true],
+    [404, "GATEWAY_UPSTREAM_HTTP_ERROR", undefined],
+    [429, "GATEWAY_RATE_LIMITED", undefined],
+    [500, "GATEWAY_UPSTREAM_HTTP_ERROR", undefined],
+    [200, "GATEWAY_INVALID_RESPONSE", undefined],
+  ] as const) {
+    status = httpStatus;
+    malformed = httpStatus === 200;
+    const result = await probe();
+    assert.deepEqual([result.ok, result.endpointReachable, result.authVerified, result.httpStatus, result.errorCode, result.authRejected],
+      [false, true, false, httpStatus, errorCode, authRejected]);
+    assert.equal(sentKey, "Bearer " + apiKey);
+  }
+  status = 404;
+  malformed = false;
+  const mixed = await probe({ ...document, endpoints: { "openai-responses": { upstreamUrl: origin + "/requires-auth/v1" } } });
+  assert.deepEqual([mixed.httpStatus, mixed.authRejected], [401, true]);
+  assert.deepEqual(mixed.protocolResults?.map(({ httpStatus, authRejected }) => [httpStatus, authRejected]),
+    [[404, undefined], [401, true]]);
+
+  status = 403;
+  errorMessage = "insufficient account balance";
+  const quota = await probe();
+  assert.deepEqual([quota.errorCode, quota.authRejected], ["GATEWAY_QUOTA_EXHAUSTED", undefined]);
+
+  status = 401;
+  const noAuth = provider(origin + "/v1", { authMode: "none" });
+  const missingAuth = await probe(noAuth);
+  assert.deepEqual([missingAuth.errorCode, missingAuth.authRejected, sentKey], ["GATEWAY_UPSTREAM_HTTP_ERROR", undefined, undefined]);
+
+  status = 200;
+  const withoutKey = await probe(noAuth);
+  assert.deepEqual([withoutKey.ok, withoutKey.endpointReachable, withoutKey.authVerified, withoutKey.verificationMode, sentKey],
+    [true, true, false, "auth-not-required", undefined]);
+  const apiGateway = validateGateway("draft", document);
+  assert.ok(isProviderGateway(apiGateway));
+  const withoutToken = await probeUpstream(apiGateway);
+  assert.deepEqual([withoutToken.ok, withoutToken.authVerified, withoutToken.verificationMode], [true, false, "auth-not-required"]);
+
+  const saved = await app.save("no-auth", noAuth);
+  const modelGroup = group([saved.id]);
+  const groupResult = await probe(modelGroup);
+  assert.deepEqual([groupResult.authVerified, groupResult.verificationMode, groupResult.groupResults?.[0].verificationMode],
+    [false, "auth-not-required", "auth-not-required"]);
+  const keyed = await app.save("needs-key", document, { apiKey });
+  status = 401;
+  const groupRejection = await probe(group([keyed.id]));
+  assert.deepEqual([groupRejection.authRejected, groupRejection.groupResults?.[0].authRejected], [true, true]);
+});
+
+test("gateway probe timeouts keep credential verification unknown", async t => {
+  let received!: () => void;
+  const requestSeen = new Promise<void>(resolve => { received = resolve; });
+  const origin = await http(t, () => { received(); });
+  const gateway = validateGateway("draft", provider(origin + "/v1", { authMode: "api-key" }));
+  assert.ok(isProviderGateway(gateway));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const probing = probeUpstream(gateway, apiKey);
+  await requestSeen;
+  t.mock.timers.tick(15_000);
+  const result = await probing;
+  assert.deepEqual([result.ok, result.endpointReachable, result.authVerified, result.authRejected, result.errorCode],
+    [false, false, false, undefined, "GATEWAY_UPSTREAM_TIMEOUT"]);
+});
+
+test("proxy authentication failure points to the gateway proxy settings", async t => {
+  const proxy = await http(t, (_req, res) => { res.writeHead(407).end(); });
+  const gateway = validateGateway("draft", provider(proxy + "/v1", { authMode: "api-key" }));
+  assert.ok(isProviderGateway(gateway));
+  const result = await probeUpstream(gateway, apiKey, undefined, undefined, { mode: "custom", url: proxy });
+  assert.equal(result.errorCode, "PROXY_AUTH_FAILED");
+  assert.equal(result.authRejected, undefined);
+  assert.match(result.error ?? "", /「网关 → 网络代理」/);
 });
 
 test("one provider serves native endpoint protocols, bridges a model, and keeps model discovery scoped", async t => {

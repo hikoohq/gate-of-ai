@@ -616,7 +616,7 @@ function GatewayAppInner() {
                           }
                         }}
                       >
-                        {gt("gate.market.configureLocal") || "前往万径通配置密钥并启用"}
+                        {gt("gate.market.configureLocal") || "前往网关配置密钥并启用"}
                       </Button>
                     ))}
                     {surface !== "standalone" && (

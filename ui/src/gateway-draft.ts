@@ -656,11 +656,12 @@ export function validateProviderEndpointsForSave(
   return null;
 }
 
+export { formatProbeFailureSummary, formatTestResultSummary } from "./probe-summary.js";
+
 export interface GroupRouteValidationError {
   fieldId: string;
   label: string;
   message: string;
-  kind: "no-routes" | "empty-vm-id" | "empty-vm-routes" | "empty-route-provider";
   virtualModelIndex?: number;
   routeIndex?: number;
 }
@@ -683,7 +684,6 @@ export function validateGroupRoutesForSave(
           fieldId: `gate-group-vm-id-${vmIdx}`,
           label: gt("gate.group.vmIdLabel"),
           message: gt("gate.group.val.emptyVmId", { n: vmIdx + 1 }),
-          kind: "empty-vm-id",
           virtualModelIndex: vmIdx,
         });
       }
@@ -692,7 +692,6 @@ export function validateGroupRoutesForSave(
           fieldId: `gate-group-vm-routes-${vmIdx}`,
           label: vmLabel,
           message: gt("gate.group.val.emptyVmRoutes", { name: vmLabel }),
-          kind: "empty-vm-routes",
           virtualModelIndex: vmIdx,
         });
       } else {
@@ -702,7 +701,6 @@ export function validateGroupRoutesForSave(
               fieldId: `gate-group-vm-${vmIdx}-route-${rIdx}-provider`,
               label: `${vmLabel} #${rIdx + 1}`,
               message: gt("gate.group.val.emptyVmRouteProvider", { name: vmLabel, n: rIdx + 1 }),
-              kind: "empty-route-provider",
               virtualModelIndex: vmIdx,
               routeIndex: rIdx,
             });
@@ -718,7 +716,6 @@ export function validateGroupRoutesForSave(
       fieldId: "gate-group-routes-card",
       label: gt("gate.group.card2.title"),
       message: gt("gate.group.val.noRoutes"),
-      kind: "no-routes",
     });
     return issues;
   }
@@ -729,12 +726,70 @@ export function validateGroupRoutesForSave(
         fieldId: `gate-group-legacy-route-${rIdx}-provider`,
         label: gt("gate.group.route.providerAria", { n: rIdx + 1 }),
         message: gt("gate.group.val.emptyRouteProvider", { n: rIdx + 1 }),
-        kind: "empty-route-provider",
         routeIndex: rIdx,
       });
     }
   });
   return issues;
+}
+
+/**
+ * Maps structured backend group validation errors (`field` / `routeIndex` / `virtualModelIndex`)
+ * onto existing ModelGroupForm field IDs so PageSaveBar can expand & focus the exact offending row.
+ */
+export function parseBackendGroupRouteError(
+  error: unknown,
+  draft: Pick<GatewayDraft, "entryKind" | "virtualModels">,
+): GroupRouteValidationError | null {
+  if (draft.entryKind !== "group" || !error || typeof error !== "object") return null;
+  const details = (error as { details?: Record<string, unknown> }).details;
+  if (!details || typeof details !== "object") return null;
+  const field = typeof details.field === "string" ? details.field : undefined;
+  const vmIdx =
+    typeof details.virtualModelIndex === "number" && Number.isInteger(details.virtualModelIndex) && details.virtualModelIndex >= 0
+      ? details.virtualModelIndex
+      : undefined;
+  const rIdx =
+    typeof details.routeIndex === "number" && Number.isInteger(details.routeIndex) && details.routeIndex >= 0
+      ? details.routeIndex
+      : undefined;
+  if (!field && vmIdx === undefined && rIdx === undefined) return null;
+
+  const message = error instanceof Error ? error.message : String(error);
+  if (vmIdx !== undefined) {
+    const vmLabel = draft.virtualModels[vmIdx]?.id?.trim() || `#${vmIdx + 1}`;
+    if (rIdx !== undefined) {
+      return {
+        fieldId: `gate-group-vm-${vmIdx}-route-${rIdx}-provider`,
+        label: `${vmLabel} #${rIdx + 1}`,
+        message,
+        virtualModelIndex: vmIdx,
+        routeIndex: rIdx,
+      };
+    }
+    return {
+      fieldId: field === "routes" ? `gate-group-vm-routes-${vmIdx}` : `gate-group-vm-id-${vmIdx}`,
+      label: field === "routes" ? vmLabel : gt("gate.group.vmIdLabel"),
+      message,
+      virtualModelIndex: vmIdx,
+    };
+  }
+  if (rIdx !== undefined) {
+    return {
+      fieldId: `gate-group-legacy-route-${rIdx}-provider`,
+      label: gt("gate.group.route.providerAria", { n: rIdx + 1 }),
+      message,
+      routeIndex: rIdx,
+    };
+  }
+  if (field === "routes" || field === "virtualModels" || field === "gatewayId") {
+    return {
+      fieldId: "gate-group-routes-card",
+      label: gt("gate.group.card2.title"),
+      message,
+    };
+  }
+  return null;
 }
 
 export function syncDraftPrimaryFields(draft: GatewayDraft): GatewayDraft {

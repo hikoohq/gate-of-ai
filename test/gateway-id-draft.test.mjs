@@ -31,7 +31,10 @@ const {
   createDraftFromGateway,
   createInitialAutoPresetMeta,
   errorText,
+  formatProbeFailureSummary,
+  formatTestResultSummary,
   isGatewaySectionDirty,
+  parseBackendGroupRouteError,
   suggestDerivedGroupId,
   validateGroupRoutesForSave,
 } = await import(draftModuleUrl);
@@ -181,4 +184,69 @@ test("Wave C1 B: validateGroupRoutesForSave produces field-level validation issu
     virtualModels: [{ id: "coding-fast", routes: [{ gatewayId: "openrouter", model: "claude-4" }] }],
   });
   assert.deepEqual(okIssues, []);
+
+  // R-13: backend structured errors (deleted provider / all disabled routes) map cleanly onto form field IDs
+  const deletedProviderErr = parseBackendGroupRouteError(
+    {
+      message: "未找到目标供应商「gone-gw」，请重新选择。",
+      details: { code: "GATEWAY_GROUP_INVALID", field: "gatewayId", virtualModelIndex: 0, routeIndex: 1 },
+    },
+    { entryKind: "group", virtualModels: [{ id: "coding-fast", routes: [] }] },
+  );
+  assert.equal(deletedProviderErr?.fieldId, "gate-group-vm-0-route-1-provider");
+  assert.equal(deletedProviderErr?.virtualModelIndex, 0);
+  assert.equal(deletedProviderErr?.routeIndex, 1);
+
+  const allDisabledErr = parseBackendGroupRouteError(
+    {
+      message: "请至少启用一条供应商路线。",
+      details: { code: "GATEWAY_GROUP_INVALID", field: "routes" },
+    },
+    { entryKind: "group", virtualModels: [] },
+  );
+  assert.equal(allDisabledErr?.fieldId, "gate-group-routes-card");
+});
+
+test("Wave C1 R-5: formatTestResultSummary classifies 401/403/404/429/500/invalid/public/verified/no-auth honestly", () => {
+  i18n.set("zh-CN");
+  const base = { latencyMs: 42, testedUrl: "https://api.example.com/v1/chat/completions", endpointReachable: true };
+
+  // 1. Explicit credential rejection (401/403 with authRejected: true)
+  const r401 = formatTestResultSummary({ ...base, ok: false, httpStatus: 401, authVerified: false, authRejected: true, errorCode: "UPSTREAM_AUTH_ERROR" }, "zh-CN");
+  assert.equal(r401.tone, "error");
+  assert.match(r401.title, /密钥无效或被拒绝/);
+
+  const r403 = formatTestResultSummary({ ...base, ok: false, httpStatus: 403, authVerified: false, authRejected: true, errorCode: "UPSTREAM_AUTH_ERROR" }, "zh-CN");
+  assert.equal(r403.tone, "error");
+  assert.match(r403.title, /密钥无效或被拒绝/);
+
+  // 2. Non-auth failures must NEVER claim invalid key
+  for (const [label, payload] of [
+    ["404", { ...base, ok: false, httpStatus: 404, authVerified: false, errorCode: "UPSTREAM_HTTP_ERROR" }],
+    ["429", { ...base, ok: false, httpStatus: 429, authVerified: false, errorCode: "GATEWAY_RATE_LIMITED" }],
+    ["500", { ...base, ok: false, httpStatus: 500, authVerified: false, errorCode: "UPSTREAM_HTTP_ERROR" }],
+    ["invalid-json-200", { ...base, ok: false, httpStatus: 200, authVerified: false, errorCode: "GATEWAY_INVALID_RESPONSE" }],
+    ["no-key-401", { ...base, ok: false, httpStatus: 401, authVerified: false, authRejected: false, errorCode: "UPSTREAM_HTTP_ERROR" }],
+  ]) {
+    const out = formatTestResultSummary(payload, "zh-CN");
+    assert.equal(out.tone, "error", label);
+    assert.doesNotMatch(out.title, /密钥无效|被拒绝/, `${label} must not blame API key`);
+  }
+  assert.match(formatProbeFailureSummary({ httpStatus: 401, authRejected: false }).badge, /需要鉴权/);
+
+  // 3. Public /models without verified key -> warn
+  const rPublic = formatTestResultSummary({ ...base, testedUrl: "https://api.example.com/v1/models", ok: true, httpStatus: 200, authVerified: false, verificationMode: "models-public" }, "zh-CN");
+  assert.equal(rPublic.tone, "warn");
+  assert.match(rPublic.title, /密钥尚未验证/);
+
+  // 4. Verified key inference -> ok + key valid
+  const rVerified = formatTestResultSummary({ ...base, ok: true, httpStatus: 200, authVerified: true, verificationMode: "inference" }, "zh-CN");
+  assert.equal(rVerified.tone, "ok");
+  assert.match(rVerified.title, /密钥有效/);
+
+  // 5. Auth-not-required (authMode="none") -> ok, never claims key valid, never warns unverified
+  const rNoAuth = formatTestResultSummary({ ...base, ok: true, httpStatus: 200, authVerified: false, verificationMode: "auth-not-required" }, "zh-CN");
+  assert.equal(rNoAuth.tone, "ok");
+  assert.match(rNoAuth.title, /免鉴权/);
+  assert.doesNotMatch(rNoAuth.title, /密钥有效|尚未验证/);
 });

@@ -729,6 +729,7 @@ export function GatewayCatalogTab({
                 allUserTags={ctrl.allUserTags}
                 draft={ctrl.draft}
                 dirty={ctrl.dirty}
+                backendGroupError={ctrl.backendGroupError}
                 sectionDirty={ctrl.sectionDirty}
                 draftChangeToken={ctrl.draftChangeToken}
                 routing={ctrl.networkRouting}

@@ -1001,6 +1001,7 @@ export const GATE_MESSAGES = {
   "gate.diag.groupFailPrefix": { "zh-CN": "模型组探测存在异常（耗时 ", en: "Model group probe reported errors (" },
   "gate.diag.groupTestDone": { "zh-CN": "已并发完成全部启用供应商路线探测。", en: "Completed concurrent probe across all active provider routes." },
   "gate.diag.singlePassTitle": { "zh-CN": "连通测试通过", en: "Connectivity Test Passed" },
+  "gate.diag.singleNoAuthPassTitle": { "zh-CN": "连通测试通过（端点可达 · 免鉴权）", en: "Connection Passed (Endpoint Reachable · No Auth Required)" },
   "gate.diag.singleVerifiedTitle": { "zh-CN": "连通测试通过（端点可达 · 密钥有效）", en: "Connection Verified (Endpoint Reachable · Key Valid)" },
   "gate.diag.singleUnverifiedTitle": { "zh-CN": "端点可达 · 密钥尚未验证", en: "Endpoint Reachable · Key Not Verified" },
   "gate.diag.singleUnverifiedDesc": {
@@ -1014,6 +1015,8 @@ export const GATE_MESSAGES = {
     en: "Some enabled routes only returned a public model list without validating the API key. Configure a test model on those providers to verify.",
   },
   "gate.diag.badgeVerified": { "zh-CN": "已验证 ({code})", en: "Verified ({code})" },
+  "gate.diag.badgeNoAuth": { "zh-CN": "免鉴权 ({code})", en: "No Auth ({code})" },
+  "gate.diag.badgeNoAuthPlain": { "zh-CN": "免鉴权通过", en: "No Auth" },
   "gate.diag.badgeUnverified": { "zh-CN": "端点可达 · 密钥未验", en: "Reachable · Unverified" },
   "gate.diag.singleFailTitleCode": { "zh-CN": "连通测试未通过", en: "Connectivity Test Failed" },
   "gate.diag.singleFailTitle": { "zh-CN": "连通测试未通过", en: "Connectivity Test Failed" },
@@ -1723,7 +1726,7 @@ export const GATE_MESSAGES = {
     "zh-CN": "已卸载网关「{id}」，但本地列表刷新失败，请手动刷新。",
     en: "Uninstalled gateway \"{id}\", but refreshing the local list failed. Please refresh manually.",
   },
-  "gate.market.configureLocal": { "zh-CN": "前往万径通配置密钥并启用", en: "Configure API key & enable in Gate" },
+  "gate.market.configureLocal": { "zh-CN": "前往网关配置密钥并启用", en: "Configure API key & enable in Gateway" },
   "gate.market.goChat": { "zh-CN": "去对话中使用", en: "Use in chat" },
   "gate.market.localMissing": { "zh-CN": "本机网关与路由列表中未找到 {id}。", en: "The local gateway and route list does not contain {id}." },
   "gate.market.sourceAria": { "zh-CN": "AI 市集", en: "Market of AI" },
@@ -2110,7 +2113,7 @@ export const GATE_MESSAGES = {
   "gate.group.propUpstreamProtos": { "zh-CN": "上游原生覆盖", en: "Upstream Native" },
   "gate.group.sectionCustomTitle": { "zh-CN": "自定义模型组", en: "Custom Model Groups" },
   "gate.group.sectionDefaultTitle": { "zh-CN": "供应商默认模型组", en: "Provider Default Model Groups" },
-  "gate.group.sectionDefaultSub": { "zh-CN": "每个供应商自动投影的只读单路模型组（零冗余配置），直接支持命途绑定、导出 Key 与外部配置。", en: "Read-only single-route groups auto-projected from each provider—ready for identities, export keys, and external tools." },
+  "gate.group.sectionDefaultSub": { "zh-CN": "每个供应商自动投影的只读单路模型组（零冗余配置），直接支持身份绑定、导出 Key 与外部配置。", en: "Read-only single-route groups auto-projected from each provider—ready for identities, export keys, and external tools." },
   "gate.group.sectionCustomEmpty": { "zh-CN": "暂无自定义模型组；点击右上角新建，或从下方任意供应商默认组一键派生。", en: "No custom model groups yet. Create one above or derive from any provider default group below." },
   "gate.group.sectionDefaultEmpty": { "zh-CN": "尚无已登记的托管供应商；先在「供应商」页签接入一家厂商，这里会自动出现默认模型组。", en: "No managed providers yet. Add a provider in the Providers tab to see its auto-projected default model group here." },
   "gate.defaultGroup.cardMeta": { "zh-CN": "默认单路", en: "Default Single-Route" },
@@ -2581,8 +2584,8 @@ export const GATE_MESSAGES = {
     en: "{count} pending identities (including \"{identity}\") match models on \"{gateway}\". Open Path of AI to review (never auto-rebound).",
   },
   "gate.pendingMatch.toastAction": {
-    "zh-CN": "前往命途确认",
-    en: "Review in Path of AI",
+    "zh-CN": "前往身份确认",
+    en: "Review in Identities",
   },
 } as const satisfies MessageBundle;
 

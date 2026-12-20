@@ -436,7 +436,9 @@ function isValidProbeApiResponse(
   }
 }
 
-function describeProbeHttpError(status: number, headers: Headers, bodySnippet: string): { code: string; message: string } {
+function describeProbeHttpError(
+  status: number, headers: Headers, bodySnippet: string, sentCredential: boolean,
+): { code: string; message: string; authRejected?: true } {
   const classified = defaultClassifyHttpError(status, headers, bodySnippet);
   const code = errorCodeFromClassification(classified);
   if (classified.kind === "quota_exhausted") {
@@ -445,10 +447,13 @@ function describeProbeHttpError(status: number, headers: Headers, bodySnippet: s
       message: "测试未通过，供应商返回余额不足、欠费或消费限额已达。请到供应商控制台确认账单与额度。",
     };
   }
-  if (status === 401 || status === 403) {
-    return {
-      code,
+  if (isAuthStatus(status) && classified.kind === "auth_error") {
+    return sentCredential ? {
+      code, authRejected: true,
       message: "测试未通过，供应商拒绝了当前密钥。请检查 API Key 是否填错、过期或缺少该模型权限，修改后再测。",
+    } : {
+      code: UPSTREAM_HTTP_ERROR,
+      message: "测试未通过，供应商要求鉴权。请核对网关的鉴权配置。",
     };
   }
   if (status === 404) {
@@ -477,7 +482,7 @@ function describeProbeHttpError(status: number, headers: Headers, bodySnippet: s
 
 type AuthCheckResult = { status: number; verified: boolean };
 export type ProbeAuthChecks = Map<string, Promise<AuthCheckResult | undefined>>;
-const authRejected = (status: number) => status === 401 || status === 403;
+const isAuthStatus = (status: number) => status === 401 || status === 403;
 const rejectedKeyMessage = "接口端点可达，但供应商拒绝了当前 API Key，请核对密钥。";
 const authProbeTimeoutMs = 5_000;
 
@@ -498,15 +503,18 @@ async function checkProviderKey(
         url: plan.url, method: plan.method, body: plan.body, headers, proxy,
         lookup: await adapter.resolveQuotaLookup?.(plan.url), timeoutMs: authProbeTimeoutMs,
       });
-      if (authRejected(response.status)) {
+      if (response.status !== 200 && !isAuthStatus(response.status)) {
         response.destroy();
-        return { status: response.status, verified: false };
+        return;
       }
-      if (blockRedirect(response)) return;
-      const body = await readBoundedBody(response, PROBE_BYTE_LIMIT);
+      const body = await readBoundedBody(response, PROBE_BYTE_LIMIT).catch(error => {
+        if (response.ok) throw error;
+        return { text: "", truncated: false };
+      });
       const classified = await adapter.classifyError(gateway, response.status, response.headers, body.text);
-      if (classified.kind === "auth_error") return { status: response.status, verified: false };
-      if (response.status === 200 && isValidProbeApiResponse(response, body))
+      if (isAuthStatus(response.status) && classified.kind === "auth_error")
+        return { status: response.status, verified: false };
+      if (response.status === 200 && classified.kind !== "auth_error" && isValidProbeApiResponse(response, body))
         return { status: response.status, verified: true };
     })();
     shared.set(requestKey, check);
@@ -519,7 +527,7 @@ async function modelsRequireAuth(
 ): Promise<boolean> {
   const response = await dispatchUpstreamRequest({ url, method, headers, proxy, timeoutMs: authProbeTimeoutMs });
   response.destroy();
-  return authRejected(response.status);
+  return isAuthStatus(response.status);
 }
 
 export async function probeUpstream(
@@ -541,10 +549,11 @@ export async function probeUpstream(
   let httpStatus: number | undefined;
   let authVerified = false;
   let verificationMode: GatewayTestResult["verificationMode"] = modelUsed === undefined ? "models-public" : "inference";
-  const result = (ok: boolean, errorCode?: string, error?: string): GatewayTestResult => ({
+  const result = (ok: boolean, errorCode?: string, error?: string, authRejected = false): GatewayTestResult => ({
     ok,
     endpointReachable: httpStatus !== undefined,
     authVerified,
+    ...(authRejected && { authRejected: true }),
     verificationMode,
     latencyMs: Math.round(performance.now() - started),
     testedUrl,
@@ -571,37 +580,26 @@ export async function probeUpstream(
     const body = modelUsed === undefined ? undefined : upstreamRequestBody(gateway, JSON.stringify(request), request, modelUsed);
     const headersFor = (token?: string) =>
       upstreamHeaders(gatewayForRequestHeaders(gateway, plan), token, {}, body !== undefined, plan?.headers, plan?.includeAuth, plan?.authScheme);
-    const response = await dispatchWithSubscriptionRefresh((token) => dispatchUpstreamRequest({
-      url: testedUrl,
-      headers: headersFor(token),
-      body,
-      method: plan?.method,
-      timeoutMs: 15_000,
-      proxy,
-    }), apiKey, refreshAccessToken, secrets);
+    let sentCredential = false;
+    const response = await dispatchWithSubscriptionRefresh(token => {
+      sentCredential = Boolean(token) && gateway.authMode !== "none" && plan?.includeAuth !== false;
+      return dispatchUpstreamRequest({
+        url: testedUrl, headers: headersFor(token), body, method: plan?.method, timeoutMs: 15_000, proxy,
+      });
+    }, apiKey, refreshAccessToken, secrets);
     httpStatus = response.status;
     const redirect = blockRedirect(response);
     if (redirect) return result(false, UPSTREAM_REDIRECT, redirect);
-    if (subscription) {
-      if (!response.ok) {
-        const errBody = await readBoundedBody(response, ERROR_SNIPPET_BYTE_LIMIT).catch(() => ({ text: "", bytes: 0, truncated: false }));
-        const fail = describeProbeHttpError(response.status, response.headers, errBody.text);
-        return result(false, fail.code, fail.message);
-      }
-      authVerified = await probeSubscriptionResponse(response);
-      return authVerified ? result(true)
-        : result(false, UPSTREAM_INVALID_RESPONSE, "接口地址未返回有效的模型响应，请检查接口配置后重试。");
-    }
-    const probeBody = await readBoundedBody(response, PROBE_BYTE_LIMIT).catch(error => {
-      if (response.ok) throw error;
-      return { text: "", bytes: 0, truncated: false };
-    });
     if (!response.ok) {
-      if (modelUsed === undefined && authRejected(response.status)) verificationMode = "models-auth";
-      const fail = describeProbeHttpError(response.status, response.headers, probeBody.text);
-      return result(false, fail.code, fail.message);
+      const { text } = await readBoundedBody(response, ERROR_SNIPPET_BYTE_LIMIT).catch(() => ({ text: "" }));
+      const fail = describeProbeHttpError(response.status, response.headers, text, sentCredential);
+      if (modelUsed === undefined && fail.authRejected) verificationMode = "models-auth";
+      return result(false, fail.code, fail.message, fail.authRejected);
     }
-    if (!isValidProbeApiResponse(response, probeBody, requireChatCompletion)) {
+    if (subscription) {
+      if (!await probeSubscriptionResponse(response))
+        return result(false, UPSTREAM_INVALID_RESPONSE, "接口地址未返回有效的模型响应，请检查接口配置后重试。");
+    } else if (!isValidProbeApiResponse(response, await readBoundedBody(response, PROBE_BYTE_LIMIT), requireChatCompletion)) {
       return result(
         false,
         UPSTREAM_INVALID_RESPONSE,
@@ -609,14 +607,15 @@ export async function probeUpstream(
       );
     }
     if (modelUsed !== undefined) {
-      authVerified = true;
-    } else if ((gateway.authMode ?? "api-key") === "api-key" && apiKey && plan?.includeAuth !== false) {
+      authVerified = sentCredential;
+      if (!sentCredential) verificationMode = "auth-not-required";
+    } else if (apiKey && sentCredential) {
       const authCheck = await checkProviderKey(gateway, apiKey, adapter, proxy, sharedAuthChecks).catch(() => undefined);
       if (authCheck) {
         httpStatus = authCheck.status;
         authVerified = authCheck.verified;
         verificationMode = "auth-check";
-        if (!authVerified) return result(false, UPSTREAM_AUTH_ERROR, rejectedKeyMessage);
+        if (!authVerified) return result(false, UPSTREAM_AUTH_ERROR, rejectedKeyMessage, true);
       } else {
         // Omit just the supplied key. Other headers must still match the original request.
         authVerified = await modelsRequireAuth(testedUrl, plan?.method, headersFor(), proxy).catch(() => false);
@@ -631,7 +630,7 @@ export async function probeUpstream(
         false,
         error.code,
         error.code === "PROXY_AUTH_FAILED"
-          ? "无法连接到供应商服务器，代理认证失败。请前往「万径通 → 网络代理」核对代理凭据后再试。"
+          ? "无法连接到供应商服务器，代理认证失败。请前往「网关 → 网络代理」核对代理凭据后再试。"
           : error.message,
       );
     }
