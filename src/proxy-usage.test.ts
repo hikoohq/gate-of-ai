@@ -5,14 +5,37 @@ import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import type { GatewayUsageFeed } from "@hikoo-core/ai-law-contracts";
-import type { GatewayQuotaQueryResult } from "./contract.js";
+import type { GatewayUsageFeed, HarnessModelEndpoint } from "@hikoo-core/ai-law-contracts";
+import type { GatewayQuotaQueryResult, GatewayUsageLedgerResult, GatewayUsageSummary } from "./contract.js";
 import { apiKey, http, json, loopback, post, provider, setup, ui } from "./gateway.test.js";
 import { proxySecretKey, resolveSubscriptionRedirect, SettingsStore } from "./settings.js";
 import { dispatchUpstreamRequest, readBoundedBody } from "./transport.js";
 
 const auth = { proxyUsername: "fixture-proxy-user", proxyPassword: "fixture-proxy-pass" };
 const basic = "Basic " + Buffer.from(auth.proxyUsername + ":" + auth.proxyPassword).toString("base64");
+
+test("managed leases keep secretary and record dimensions in gateway buckets and ledger", async t => {
+  const origin = await http(t, (_, res) => json(res, { usage: { prompt_tokens: 7, completion_tokens: 3 } }));
+  const app = await setup(t);
+  await app.save("provider", provider(origin));
+  const core = { callerKind: "plugin", callerId: "vortex.core" } as const;
+  for (const recordId of ["first-record", "second-record"]) {
+    const { endpoint } = await app.call<{ endpoint: HarnessModelEndpoint }>("gateway.issueEndpoint",
+      { gatewayId: "provider", targetId: "fixture", secretaryId: "helper", recordId }, core);
+    assert.equal((await (await post(endpoint)).json() as { usage: { completion_tokens: number } }).usage.completion_tokens, 3);
+  }
+  const feed = await app.call<GatewayUsageFeed>("gateway.usage.feed", {}, core);
+  assert.deepEqual(feed.buckets.map(row => [row.secretaryId, row.recordId, row.requests]),
+    [["helper", "first-record", 1], ["helper", "second-record", 1]]);
+  const query = { secretaryId: "helper", recordId: "first-record" };
+  const [summary, ledger] = await Promise.all([
+    app.call<GatewayUsageSummary>("gateway.usage.summary", query, ui),
+    app.call<GatewayUsageLedgerResult>("gateway.usage.ledger", query, ui),
+  ]);
+  assert.deepEqual([summary.totals.totalTokens, summary.heatmap.reduce((sum, cell) => sum + cell.requests, 0)], [10, 1]);
+  assert.deepEqual(ledger.entries.map(row => [row.secretaryId, row.recordId]), [["helper", "first-record"]]);
+  await assert.rejects(app.call("gateway.usage.summary", query, { callerKind: "plugin", callerId: "fixture.other" }), { code: "FORBIDDEN" });
+});
 
 test("Vault-bound HTTP proxy authentication is split from proxy URLs and reused after address changes", { timeout: 5000 }, async (t) => {
   let directHits = 0;

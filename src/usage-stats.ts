@@ -198,8 +198,7 @@ export function budgetStatus(
   const dailyUsdRatio = ratio(todayUsd, config.dailyUsd), monthlyUsdRatio = ratio(monthUsd, config.monthlyUsd);
   const dailyTokensRatio = ratio(todayTokens, config.dailyTokens), monthlyTokensRatio = ratio(monthTokens, config.monthlyTokens);
   const highest = Math.max(dailyUsdRatio ?? 0, monthlyUsdRatio ?? 0, dailyTokensRatio ?? 0, monthlyTokensRatio ?? 0);
-  const usdKnown = (period: GatewayUsageTotals) =>
-    period.unpricedRequests === 0 && (period.usageKnownRequests === 0 || period.estimatedCostUsd !== null);
+  const usdKnown = (period: GatewayUsageTotals) => period.unpricedRequests === 0;
   return {
     config, todayUsd, todayTokens, monthUsd, monthTokens, dailyBurnUsd, dailyBurnTokens,
     todayUnpricedRequests: today.unpricedRequests, monthUnpricedRequests: month.unpricedRequests,

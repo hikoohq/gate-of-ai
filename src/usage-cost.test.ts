@@ -133,7 +133,7 @@ test("API and subscription billing stay separate through auth changes and reload
   const sub = validateGateway(api.id, provider(url, { authMode: "subscription", subscriptionTarget: "first" }));
   const entry = { gatewayId: api.id, model: "gpt-5", error: false, usage: { inputTokens: 1_000_000, outputTokens: 0 } };
   const summary = (store: UsageStore, gateway: typeof api) =>
-    store.summary({ groupBy: "model" }, { now, gateways: new Map([[gateway.id, gateway]]) });
+    store.summary({ groupBy: "model" }, { now, gateways: new Map([[gateway.id, gateway]]), budget: { specVersion: "1", dailyUsd: 2 } });
   const legacy = new UsageStore(home);
   legacy.record(entry, now);
   await legacy.dispose();
@@ -142,18 +142,37 @@ test("API and subscription billing stay separate through auth changes and reload
   assert.equal(summary(store, sub).totals.estimatedCostUsd, 1.25);
   store.record({ ...entry, billing: "subscription" }, now);
   store.record({ ...entry, model: "no-usage", billing: "subscription", usage: undefined }, now);
-  assert.equal(resolveBucketPrice({ ...entry, billing: "subscription" }, [{ id: "rule", ...rates(10), gatewayId: api.id }], api).price, null);
+  assert.equal(resolveBucketPrice({ ...entry, billing: "subscription" }, [{ id: "rule", ...rates(10), gatewayId: api.id }], api).price?.inputPerM, 10);
   await store.dispose();
   const reopened = new UsageStore(home);
   await reopened.load();
   const result = summary(reopened, api);
-  assert.deepEqual([result.totals.estimatedCostUsd, result.totals.requests, result.totals.unpricedRequests], [1.25, 3, 0]);
-  assert.deepEqual(result.rows.map(row => [row.priceSource, row.usageKnownRequests]), [["mixed", 2], ["subscription", 0]]);
+  assert.deepEqual([result.totals.estimatedCostUsd, result.totals.requests, result.totals.unpricedRequests], [2.5, 3, 0]);
+  assert.deepEqual(result.rows.map(row => [row.billing, row.priceSource, row.usageKnownRequests]),
+    [["mixed", "default", 2], ["subscription", "unpriced", 0]]);
+  assert.deepEqual([result.budgetStatus.todayUsd, result.budgetStatus.todayTokens, result.budgetStatus.alertLevel],
+    [1.25, 2_000_000, "none"]);
   for (const format of ["csv", "markdown"] as const) {
     const report = formatUsageReport(result, format);
-    assert.match(report, /API 参考价估算；订阅流量以账单为准/);
-    assert.match(report, /1\.25[\s\S]*订阅计费/);
+    assert.match(report, /等效 API 费用/);
+    assert.match(report, /2\.5[\s\S]*含订阅折算/);
   }
+});
+
+test("text usage exports keep one-decimal ratios and name the secretary and record filters", async t => {
+  const { home } = await setup(t), store = new UsageStore(home);
+  const filters = { secretaryId: "helper", recordId: "record-2" };
+  store.record({ gatewayId: "provider", model: "gpt-5", ...filters, error: false,
+    usage: { inputTokens: 130, outputTokens: 3, cacheReadTokens: 75, reasoningTokens: 2 } });
+  const summary = store.summary(filters);
+  for (const format of ["markdown", "csv"] as const) {
+    const report = formatUsageReport(summary, format, filters);
+    assert.match(report, /秘书 helper · 会话记录 record-2/);
+    assert.match(report, /57\.7%/);
+    assert.match(report, /66\.7%/);
+  }
+  assert.equal(JSON.parse(formatUsageReport(summary, "json")).totals.cacheHitRate, 75 / 130);
+  await store.dispose();
 });
 
 test("Direct and group requests record subscription billing at the provider", { timeout: 5000 }, async (t) => {
@@ -162,22 +181,27 @@ test("Direct and group requests record subscription billing at the provider", { 
   app.grants.set("metered", "first");
   const sub = await app.save("metered", provider(origin, { authMode: "subscription", subscriptionTarget: "first", protocol }));
   const pool = await app.save("pool", group([sub.id], { protocol }));
+  const { rules } = await app.call<GatewayPricingResponse>("gateway.pricing.save", { rules: [{ gatewayId: sub.id, ...rates(10) }] }, ui);
+  await app.call("gateway.usage.budget.save", { dailyUsd: 0.000001 }, ui);
   for (const gateway of [sub, pool]) {
     const { endpoint } = await app.issue(gateway);
     const response = await post(endpoint, { input: "fixture" });
     assert.equal(response.status, 200);
     await response.json();
   }
-  const { rows, totals, series } = await app.call<GatewayUsageSummary>("gateway.usage.summary");
+  const { rows, totals, series, budgetStatus } = await app.call<GatewayUsageSummary>("gateway.usage.summary");
   assert.deepEqual(rows.map(row => row.groupId ?? "direct").sort(), ["direct", "pool"]);
-  assert.ok(rows.every(row => row.gatewayId === sub.id && row.priceSource === "subscription"));
-  assert.deepEqual([totals.estimatedCostUsd, totals.usageKnownRequests, totals.unpricedRequests], [null, 2, 0]);
-  assert.ok(series.filter(point => point.requests).every(point => point.estimatedCostUsd === null));
+  assert.ok(rows.every(row => row.gatewayId === sub.id && row.billing === "subscription" && row.priceSource === "custom"));
+  assert.deepEqual([totals.estimatedCostUsd, totals.usageKnownRequests, totals.unpricedRequests], [0.0001, 2, 0]);
+  assert.ok(series.filter(point => point.requests).every(point => point.estimatedCostUsd === 0.0001));
+  assert.deepEqual([budgetStatus.todayUsd, budgetStatus.monthUsd, budgetStatus.todayUsdKnown, budgetStatus.todayTokens, budgetStatus.alertLevel],
+    [0, 0, true, 16, "none"]);
   const ledger = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger");
   const feed = await app.call<GatewayUsageFeed>("gateway.usage.feed", {}, { callerKind: "plugin", callerId: "vortex.core" });
+  assert.deepEqual(feed.customRules, rules);
   for (const records of [ledger.entries, feed.recentLedger, feed.buckets]) {
     assert.deepEqual(records.map(row => [row.billing, row.estimatedCostUsd, row.priceSource, row.unpricedRequests]),
-      [["subscription", null, "subscription", 0], ["subscription", null, "subscription", 0]]);
+      [["subscription", 0.00005, "custom", 0], ["subscription", 0.00005, "custom", 0]]);
   }
 });
 

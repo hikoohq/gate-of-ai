@@ -17,7 +17,7 @@ import { addCounts, budgetStatus, counts, dateStart, entryCounts, HOUR, inWindow
 export { createUsagePeek, type ExtractedUsage } from "./usage-peek.js";
 
 export type UsageAttribution = Pick<GatewayUsageLedgerEntry, "targetId" | "identityId" | "workspaceId" | "memberId" | "workspacePath"
-  | "accountId" | "accountLabel" | "externalKeyId" | "externalKeyName">;
+  | "accountId" | "accountLabel" | "externalKeyId" | "externalKeyName" | "secretaryId" | "recordId">;
 
 export interface UsageRecordInput extends UsageAttribution {
   gatewayId: string;
@@ -159,7 +159,7 @@ function usageNames(row: UsageAttribution, labels?: UsageLabels) {
 }
 
 const attributionFields = ["identityId", "memberId", "accountId", "externalKeyId"] as const;
-const usageFields = ["groupId", "model", "targetId"] as const;
+const usageFields = ["groupId", "model", "targetId", "secretaryId", "recordId"] as const;
 const filterFields = ["workspaceId", "workspacePath", ...attributionFields, ...usageFields] as const;
 function matchesUsage(row: UsageAttribution & { model: string; groupId?: string }, query: GatewayUsageFilters): boolean {
   if (query.workspaceId !== undefined && (query.workspaceId === UNATTRIBUTED_USAGE
@@ -213,16 +213,18 @@ function usageFacets(buckets: Iterable<UsageBucket>, labels: UsageLabels, gatewa
 
 function bucketKey(b: UsageBucket): string {
   return JSON.stringify([b.date, b.hour, b.gatewayId, b.groupId, b.model, b.upstreamModel, b.billing ?? "api",
-    b.targetId, b.workspaceId, b.workspacePath, b.identityId, b.memberId, b.protocol, b.accountId, b.externalKeyId]);
+    b.targetId, b.workspaceId, b.workspacePath, b.identityId, b.memberId, b.protocol, b.accountId, b.externalKeyId,
+    b.secretaryId, b.recordId]);
 }
 
 function bucketFor(entry: StoredUsageEntry): UsageBucket {
   const date = new Date(entry.ts);
   const { gatewayId, groupId, model, upstreamModel, billing, targetId, workspaceId, workspacePath, identityId, memberId, protocol,
-    accountId, accountLabel, externalKeyId, externalKeyName } = entry;
+    accountId, accountLabel, externalKeyId, externalKeyName, secretaryId, recordId } = entry;
   return {
     date: localDateKey(date), hour: date.getHours(), gatewayId: gatewayId ?? "", groupId, model, upstreamModel, billing,
     targetId, workspaceId, workspacePath, identityId, memberId, protocol, accountId, accountLabel, externalKeyId, externalKeyName,
+    secretaryId, recordId,
     ...entryCounts(entry),
   };
 }
@@ -237,6 +239,7 @@ function readBucket(item: Partial<UsageBucket>): UsageBucket | undefined {
     billing: accountId || item.billing === "subscription" ? "subscription" : item.billing === "api" ? "api" : undefined,
     targetId: optionalString(item.targetId), identityId: optionalString(item.identityId),
     workspaceId: optionalString(item.workspaceId), workspacePath: optionalString(item.workspacePath), memberId: optionalString(item.memberId),
+    secretaryId: optionalString(item.secretaryId), recordId: optionalString(item.recordId),
     accountId, accountLabel: optionalString(item.accountLabel),
     externalKeyId: optionalString(item.externalKeyId), externalKeyName: optionalString(item.externalKeyName),
     protocol: item.protocol === "openai-chat" || item.protocol === "openai-responses" || item.protocol === "anthropic-messages" ? item.protocol : undefined,
@@ -304,28 +307,32 @@ function rowIdentity(b: UsageBucket, groupBy: GatewayUsageGroupBy, { gateways, l
 }
 
 function priceBucket(b: UsageBucket, context: UsageContext, gateway = context.gateways?.get(b.gatewayId)) {
-  const { price, priceSource } = resolveBucketPrice(b, context.pricingRules ?? [], gateway);
+  const { price, priceSource } = resolveBucketPrice(b, context.pricingRules, gateway);
   const cost = b.usageKnownRequests && price ? computeBucketCost(b, price) : null;
-  const unpricedRequests = cost || priceSource === "subscription" ? 0 : b.usageKnownRequests;
+  const unpricedRequests = cost ? 0 : b.usageKnownRequests;
   return { bucket: b, priceSource, cost, unpricedRequests };
 }
 type PricedBucket = ReturnType<typeof priceBucket>;
 
 function pricedLedgerEntry(entry: StoredUsageEntry, { priceSource, cost, unpricedRequests }: PricedBucket): GatewayUsageLedgerEntry {
   const { usageKnown: _known, hasCacheRead: _read, hasCacheWrite: _write, ...row } = entry;
-  return { ...row, priceSource, unpricedRequests, estimatedCostUsd: cost?.estimatedCostUsd ?? null };
+  return { ...row, priceSource, unpricedRequests, estimatedCostUsd: cost?.estimatedCostUsd ?? null,
+    cacheSavedUsd: cost?.cacheSavedUsd ?? null };
 }
 
 class Aggregate {
   readonly stats = counts();
   priceSource?: GatewayPriceSource;
+  billing?: GatewayUsageRow["billing"];
   private costMicros: number | null = null;
   private savedMicros: number | null = null;
   private unpricedRequests = 0;
 
-  add({ bucket, priceSource, cost, unpricedRequests }: PricedBucket): void {
+  add({ bucket, priceSource, cost, unpricedRequests }: PricedBucket, includeCost = true): void {
     addCounts(this.stats, bucket);
-    if (!bucket.usageKnownRequests && priceSource !== "subscription") return;
+    const billing = bucket.billing ?? "api";
+    this.billing = !this.billing || this.billing === billing ? billing : "mixed";
+    if (!includeCost || !bucket.usageKnownRequests) return;
     this.priceSource = !this.priceSource || this.priceSource === priceSource ? priceSource : "mixed";
     this.unpricedRequests += unpricedRequests;
     if (cost) {
@@ -501,13 +508,15 @@ export class UsageStore {
   }
 
   feed(context: Pick<UsageContext, "now" | "gateways" | "pricingRules"> = {}): GatewayUsageFeed {
+    const pricingRules = context.pricingRules ?? this.currentPrices();
+    const pricingContext = { ...context, pricingRules };
     const from = shiftDays(context.now ?? new Date(), 1 - RETENTION_DAYS);
     const oldest = localDateKey(from);
     const buckets: GatewayUsageFeed["buckets"] = [];
     let earliestGatewayBucketMs: number | undefined;
     for (const { protocol: _protocol, ...bucket } of this.buckets.values()) {
       if (bucket.date < oldest) continue;
-      const { priceSource, cost, unpricedRequests } = priceBucket(bucket, context);
+      const { priceSource, cost, unpricedRequests } = priceBucket(bucket, pricingContext);
       buckets.push({ ...bucket, source: "gateway", priceSource, unpricedRequests,
         estimatedCostUsd: cost?.estimatedCostUsd ?? null, cacheSavedUsd: cost?.cacheSavedUsd ?? null });
       const start = dateStart(bucket.date);
@@ -515,10 +524,11 @@ export class UsageStore {
     }
     const cutoff = from.toISOString();
     const recentLedger = this.ledger.entries().filter(row => row.ts >= cutoff)
-      .map(row => pricedLedgerEntry(row, priceBucket(bucketFor(row), context)));
+      .map(row => pricedLedgerEntry(row, priceBucket(bucketFor(row), pricingContext)));
     const dayHours = Object.fromEntries(Object.entries(this.dayHours).filter(([date]) => date >= oldest));
     const gatewayNames = Object.fromEntries(Array.from(context.gateways ?? [], ([id, gateway]) => [id, gateway.name]));
-    return structuredClone({ buckets, recentLedger, dayHours, gatewayNames, earliestGatewayBucketMs, updatedAt: this.updatedAt });
+    return structuredClone({ buckets, recentLedger, dayHours, gatewayNames, earliestGatewayBucketMs, updatedAt: this.updatedAt,
+      customRules: [...pricingRules] });
   }
 
   private heatmap(window: UsageWindow, gatewayId?: string, selected?: readonly PricedBucket[]): GatewayUsageHeatmapCell[] {
@@ -560,9 +570,10 @@ export class UsageStore {
     const addBudget = (b: UsageBucket) => {
       if (b.date > dayKey || b.date < monthStart && b.date < weekStart) return;
       const item = priceBucket(b, context);
-      if (b.date === dayKey) today.add(item);
-      if (b.date >= monthStart) month.add(item);
-      if (b.date >= weekStart) week.add(item);
+      const billable = b.billing !== "subscription";
+      if (b.date === dayKey) today.add(item, billable);
+      if (b.date >= monthStart) month.add(item, billable);
+      if (b.date >= weekStart) week.add(item, billable);
     };
     for (const b of this.buckets.values()) addBudget(b);
 
@@ -594,7 +605,8 @@ export class UsageStore {
     }
     const byVolume = (a: GatewayUsageRow, b: GatewayUsageRow) => b.requests - a.requests || (b.totalTokens ?? -1) - (a.totalTokens ?? -1);
     const rows: GatewayUsageRow[] = [...grouped.values()]
-      .map(({ identity, acc }) => ({ ...identity, ...acc.totals(), priceSource: acc.priceSource ?? "unpriced", source: "gateway" as const }))
+      .map(({ identity, acc }) => ({ ...identity, ...acc.totals(), billing: acc.billing,
+        priceSource: acc.priceSource ?? "unpriced", source: "gateway" as const }))
       .sort((a, b) => groupBy === "detail" ? byVolume(a, b) || a.gatewayId.localeCompare(b.gatewayId)
         : (b.estimatedCostUsd ?? -1) - (a.estimatedCostUsd ?? -1) || byVolume(a, b) || a.key.localeCompare(b.key));
     return {

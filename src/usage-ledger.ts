@@ -52,6 +52,7 @@ export function createUsageEntry(
     externalKeyId: text(input.externalKeyId), externalKeyName: text(input.externalKeyName),
     accountId: text(input.accountId), accountLabel: text(input.accountLabel),
     identityId: text(input.identityId), workspaceId: text(input.workspaceId), memberId: text(input.memberId),
+    secretaryId: text(input.secretaryId), recordId: text(input.recordId, 256),
     workspacePath: text(input.workspacePath, 1024), protocol,
     model: text(input.model) ?? "(unknown)", upstreamModel: text(input.upstreamModel),
     billing: billing === "subscription" || billing === "api" ? billing : undefined,
@@ -87,7 +88,7 @@ function restoreUsageEntry(value: unknown): StoredUsageEntry | undefined {
       reasoningTokens: nonNegInt(row.reasoningTokens),
     } : undefined,
   }, ts, row.id.slice(0, 160));
-  if (entry.billing !== "subscription") entry.estimatedCostUsd = measured(row.estimatedCostUsd) ?? null;
+  entry.estimatedCostUsd = measured(row.estimatedCostUsd) ?? null;
   return entry;
 }
 

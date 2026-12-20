@@ -126,6 +126,7 @@ const usageSummarySchema = z.object({
   toDate: usageDate,
   workspaceId: z.union([hikooIdSchema, z.literal(UNATTRIBUTED_USAGE)]).optional(),
   workspacePath: z.string().max(1024).optional(), identityId: usageAttributionId, memberId: usageAttributionId, accountId: usageAttributionId,
+  secretaryId: hikooIdSchema.optional(), recordId: z.string().min(1).max(256).optional(),
   model: z.string().max(160).optional(), targetId: z.string().max(160).optional(),
 });
 
@@ -174,6 +175,8 @@ const issueEndpointSchema = z.object({
   identityId: hikooIdSchema.optional(),
   workspaceId: hikooIdSchema.optional(),
   memberId: hikooIdSchema.optional(),
+  secretaryId: hikooIdSchema.optional(),
+  recordId: z.string().min(1).max(256).optional(),
   workspacePath: z.string().max(4096).optional(),
 });
 
@@ -601,7 +604,7 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
           if (input.source && input.source !== "gateway" ||
               input.groupBy && ["workspace", "identity", "member", "account", "external-key"].includes(input.groupBy) ||
               input.workspaceId !== undefined || input.workspacePath !== undefined || input.identityId !== undefined || input.memberId !== undefined ||
-              input.accountId !== undefined || input.externalKeyId !== undefined) {
+              input.accountId !== undefined || input.externalKeyId !== undefined || input.secretaryId !== undefined || input.recordId !== undefined) {
             throw forbidden(FORBIDDEN_MSG);
           }
           const summary = usage.summary(input, await pricedUsageContext());

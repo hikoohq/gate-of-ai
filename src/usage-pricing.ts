@@ -1,95 +1,29 @@
 import { randomUUID } from "node:crypto";
 import { open, rename, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { invalidArgument } from "@hikoo-core/ai-law-contracts";
+import { computeEquivalentApiCost, invalidArgument, isLocalUsageFree, REFERENCE_MODEL_PRICES, resolveEffectiveModelPrice } from "@hikoo-core/ai-law-contracts";
 import { isProviderGateway, type Gateway } from "@hikoo-core/ai-scroll-spec";
 import { parseWithSchema, readJsonValidated, SerialQueue, hikooIdSchema, writeJsonAtomic, z } from "@hikoo-core/ai-tide-core";
 import type {
-  GatewayCustomPriceRule, GatewayDefaultPricePreset, GatewayModelPrice, GatewayPriceSource, GatewayPricingConfig,
+  GatewayCustomPriceRule, GatewayModelPrice, GatewayPricingConfig,
   GatewayPricingResponse, GatewayUsageFilters, GatewayUsageGroupBy, GatewayUsageReportFormat, GatewayUsageReportResult,
   GatewayUsageSummary, GatewayUsageTotals,
 } from "./contract.js";
 import type { UsageRecordInput } from "./usage.js";
 
-const makePrice = (inputPerM: number, outputPerM: number, cacheReadPerM: number, cacheWritePerM = inputPerM): GatewayModelPrice =>
-  ({ inputPerM, outputPerM, cacheReadPerM, cacheWritePerM });
-
-const preset = (pattern: string, label: string, price: GatewayModelPrice): GatewayDefaultPricePreset =>
-  ({ pattern, label, ...price });
-
-// Standard text reference prices. Claude uses 5-minute cache writes and Gemini uses the base context tier.
-export const DEFAULT_MODEL_PRICES = [
-  preset("gpt-5-nano", "GPT-5 nano", makePrice(0.05, 0.4, 0.005)),
-  preset("gpt-5-mini", "GPT-5 mini", makePrice(0.25, 2, 0.025)),
-  preset("gpt-5", "GPT-5", makePrice(1.25, 10, 0.125)),
-  preset("gpt-4.1-nano", "GPT-4.1 nano", makePrice(0.1, 0.4, 0.025)),
-  preset("gpt-4.1-mini", "GPT-4.1 mini", makePrice(0.4, 1.6, 0.1)),
-  preset("gpt-4.1", "GPT-4.1", makePrice(2, 8, 0.5)),
-  preset("gpt-4o-mini", "GPT-4o mini", makePrice(0.15, 0.6, 0.075)),
-  preset("gpt-4o", "GPT-4o", makePrice(2.5, 10, 1.25)),
-  preset("o4-mini", "o4-mini", makePrice(1.1, 4.4, 0.275)),
-  preset("o3", "o3", makePrice(2, 8, 0.5)),
-  preset("claude-opus-4", "Claude Opus 4", makePrice(15, 75, 1.5, 18.75)),
-  preset("claude-sonnet-4", "Claude Sonnet 4", makePrice(3, 15, 0.3, 3.75)),
-  preset("claude-haiku-4", "Claude Haiku 4.5", makePrice(1, 5, 0.1, 1.25)),
-  preset("claude-3-5-sonnet", "Claude 3.5 Sonnet", makePrice(3, 15, 0.3, 3.75)),
-  preset("claude-3-5-haiku", "Claude 3.5 Haiku", makePrice(0.8, 4, 0.08, 1)),
-  preset("gemini-2.5-pro", "Gemini 2.5 Pro", makePrice(1.25, 10, 0.125)),
-  preset("gemini-2.5-flash", "Gemini 2.5 Flash", makePrice(0.3, 2.5, 0.03)),
-  preset("gemini-3", "Gemini 3 (Pro reference)", makePrice(2, 12, 0.2)),
-  // The legacy chat and reasoner aliases use the Flash off-peak reference.
-  preset("deepseek-chat", "DeepSeek Chat", makePrice(0.15, 0.6, 0.003)),
-  preset("deepseek-reasoner", "DeepSeek Reasoner", makePrice(0.15, 0.6, 0.003)),
-];
-
-const zeroPrice = makePrice(0, 0, 0);
-const loopbackHosts = new Set(["127.0.0.1", "localhost", "[::1]"]);
-
-function defaultPrice(model?: string): GatewayDefaultPricePreset | undefined {
-  const name = model?.replace(/^[^/]+\//, "");
-  if (!name) return;
-  return DEFAULT_MODEL_PRICES.find(({ pattern }) => name === pattern ||
-    [pattern + "-", pattern + ".", pattern + "@"].some(prefix => name.startsWith(prefix)));
-}
-
 export function resolveBucketPrice(
   bucket: Pick<UsageRecordInput, "gatewayId" | "upstreamModel" | "billing"> & { model: string },
-  rules: readonly GatewayCustomPriceRule[],
+  rules: readonly GatewayCustomPriceRule[] | undefined,
   gateway?: Gateway,
-): { price: GatewayModelPrice | null; priceSource: Exclude<GatewayPriceSource, "mixed"> } {
-  if (bucket.billing === "subscription") {
-    return { price: null, priceSource: "subscription" };
-  }
-  const { gatewayId } = bucket;
-  const model = bucket.model.trim().toLowerCase();
-  const upstreamModel = bucket.upstreamModel?.trim().toLowerCase();
-  const find = (id?: string, name?: string) => rules.find(rule =>
-    rule.gatewayId === id && (rule.model?.trim().toLowerCase() || undefined) === name);
-  const custom = (model ? find(gatewayId, model) : undefined)
-    ?? (upstreamModel ? find(gatewayId, upstreamModel) : undefined)
-    ?? find(gatewayId)
-    ?? (model ? find(undefined, model) : undefined)
-    ?? (upstreamModel ? find(undefined, upstreamModel) : undefined);
-  if (custom) return { price: custom, priceSource: "custom" };
-  if (gateway && isProviderGateway(gateway) && (gateway.adapter === "ollama" ||
-      (gateway.authMode === "none" && loopbackHosts.has(new URL(gateway.upstreamUrl).hostname)))) {
-    return { price: zeroPrice, priceSource: "ollama-free" };
-  }
-  const price = defaultPrice(model) ?? defaultPrice(upstreamModel);
-  return { price: price ?? null, priceSource: price ? "default" : "unpriced" };
+) {
+  const isLocalFree = gateway && isProviderGateway(gateway) && isLocalUsageFree(gateway);
+  return resolveEffectiveModelPrice({ ...bucket, isLocalFree }, rules);
 }
 
 export function computeBucketCost(
-  bucket: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; hasCacheRead?: boolean },
-  price: GatewayModelPrice,
-): { estimatedCostUsd: number; cacheSavedUsd: number | null } {
-  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, hasCacheRead } = bucket;
-  const uncachedInput = Math.max(0, inputTokens - cacheReadTokens - cacheWriteTokens);
-  return {
-    estimatedCostUsd: (uncachedInput * price.inputPerM + cacheReadTokens * price.cacheReadPerM
-      + cacheWriteTokens * price.cacheWritePerM + outputTokens * price.outputPerM) / 1e6,
-    cacheSavedUsd: hasCacheRead ? cacheReadTokens * Math.max(0, price.inputPerM - price.cacheReadPerM) / 1e6 : null,
-  };
+  bucket: Parameters<typeof computeEquivalentApiCost>[0], price: GatewayModelPrice,
+) {
+  return computeEquivalentApiCost({ ...bucket, hasCacheRead: bucket.hasCacheRead === true }, price);
 }
 
 const optionalText = z.string().trim().transform(value => value || undefined).optional();
@@ -143,7 +77,7 @@ export class PricingStore {
 
   get(): GatewayPricingResponse {
     const { rules, updatedAt } = this.config;
-    return { defaults: DEFAULT_MODEL_PRICES, rules, updatedAt };
+    return { defaults: [...REFERENCE_MODEL_PRICES], rules, updatedAt };
   }
 
   async save(rules: z.input<typeof pricingRulesSchema>): Promise<GatewayPricingResponse> {
@@ -162,7 +96,7 @@ const DIMENSIONS: Record<GatewayUsageGroupBy, string> = {
   target: "按客户端引擎", workspace: "按项目组或工作区", identity: "按身份", member: "按席位", date: "按日期",
   account: "按账号", "external-key": "按外部 Key", source: "按来源",
 };
-const ESTIMATED_COST_LABEL = "预估花费（API 参考价估算；订阅流量以账单为准） (USD)";
+const ESTIMATED_COST_LABEL = "等效 API 费用（约 USD）";
 const REPORT_METRICS = [
   ["请求数", "requests"], ["失败数", "errors"], ["有用量请求", "usageKnownRequests"],
   ["用量未知请求", "usageUnknownRequests"], ["未定价请求", "unpricedRequests"], ["无感救场", "failoverSaves"],
@@ -195,12 +129,17 @@ export function formatUsageReport(summary: GatewayUsageSummary, format: GatewayU
   }
   const filtersLabel = ([
     ["工作区", filters.workspaceId], ["目录", filters.workspacePath], ["身份", filters.identityId],
+    ["秘书", filters.secretaryId], ["会话记录", filters.recordId],
     ["席位", filters.memberId], ["模型", filters.model], ["引擎", filters.targetId],
     ["账号", filters.accountId], ["模型组", filters.groupId], ["外部 Key", filters.externalKeyId],
   ] as const).flatMap(([label, value]) => value === undefined ? [] : [label + " " + (value || "未归因")]).join(" · ");
   const header = ["Token 排名", "名称", ...REPORT_METRICS.map(([label]) => label), "定价来源"];
-  const metrics = (usage: GatewayUsageTotals) => REPORT_METRICS.map(([, key]) => usage[key]);
-  const detail = rows.map((row, i) => [i + 1, row.label, ...metrics(row), row.priceSource === "subscription" ? "订阅计费" : row.priceSource]);
+  const metrics = (usage: GatewayUsageTotals) => REPORT_METRICS.map(([, key]) => {
+    const value = usage[key];
+    return typeof value === "number" && (key === "cacheHitRate" || key === "reasoningRatio") ? (value * 100).toFixed(1) + "%" : value;
+  });
+  const detail = rows.map((row, i) => [i + 1, row.label, ...metrics(row),
+    row.priceSource + (row.billing === "subscription" ? "（订阅折算）" : row.billing === "mixed" ? "（含订阅折算）" : "")]);
   const overall = [null, "合计", ...metrics(totals), null];
   const budget = [
     ["今日花费 (USD)", budgetStatus.todayUsd], ["每日预算 (USD)", budgetStatus.config.dailyUsd ?? null],

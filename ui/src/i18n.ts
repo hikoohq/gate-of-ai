@@ -1576,8 +1576,8 @@ export const GATE_MESSAGES = {
   "gate.budget.eyebrow": { "zh-CN": "Token 效能观测台 · 本地预算", en: "Observatory · Local Budget" },
   "gate.budget.title": { "zh-CN": "日 / 月预算与烧速预警", en: "Daily / Monthly Budget & Burn Alerts" },
   "gate.budget.info": {
-    "zh-CN": "预算仅保存在本机 dataDir（不上传云端），达到 80% / 100% 时仅作温和提醒，绝不中断正在进行的 AI 会话。",
-    en: "Budgets stay in local dataDir (never uploaded). Reaching 80% / 100% shows gentle alerts without interrupting AI sessions.",
+    "zh-CN": "美元预算上限仅统计真实 API 流量花费，不含订阅账号的等效 API 折算；预算仅保存在本机 dataDir（不上传云端），达到 80% / 100% 时仅作温和提醒，绝不中断正在进行的 AI 会话。",
+    en: "USD budget caps track real API traffic only (excluding subscription API-equivalent estimates). Stored locally only; reaching 80% / 100% shows gentle alerts without interrupting AI sessions.",
   },
   "gate.budget.todayUsed": { "zh-CN": "今日已用（本机全量）", en: "Used Today (Local Total)" },
   "gate.budget.monthUsed": { "zh-CN": "本月已用 / 月末预测", en: "Month Used / Projected" },
@@ -1636,8 +1636,8 @@ export const GATE_MESSAGES = {
   "gate.pricing.eyebrow": { "zh-CN": "用量与成本 · 万径通", en: "Usage & Cost · Gate of AI" },
   "gate.pricing.title": { "zh-CN": "模型单价设置（USD / 1M Token）", en: "Model Pricing (USD / 1M Tokens)" },
   "gate.pricing.info": {
-    "zh-CN": "仅用于 API 通道费用估算参考；订阅托管通道按订阅配额计费，不计入 API 美元估算。优先级：自定义（供应商+模型）> 自定义（供应商）> 自定义（模型）> 本地 Ollama 自动 $0 > 内置参考价 > 未定价。单价仅存本机，绝不随市场发布外泄。",
-    en: "Used for API cost estimation only (subscription channels are excluded). Priority: Custom(Provider+Model) > Custom(Provider) > Custom(Model) > Local Ollama $0 > Built-in Preset > Unpriced. Kept strictly local.",
+    "zh-CN": "统一驱动网关 API 费用与全站订阅/原生等效 API 费用估算（订阅折算不代表实际扣款）。优先级：自定义（供应商+模型）> 自定义（供应商）> 自定义（模型）> 本地 Ollama 自动 $0 > 原生实报 > 内置主流参考价 > 未定价。单价仅存本机，绝不随市场发布外泄。",
+    en: "Drives both gateway API cost and site-wide subscription/native API-equivalent estimates (not actual billing). Priority: Custom(Provider+Model) > Custom(Provider) > Custom(Model) > Local Ollama $0 > Native > Built-in Reference > Unpriced. Kept strictly local.",
   },
   "gate.pricing.allApiProviders": { "zh-CN": "全部 API 供应商（按模型匹配）", en: "All API Providers (match by model)" },
   "gate.pricing.subExcluded": { "zh-CN": "{name}（订阅通道，不计 API 估算）", en: "{name} (Subscription, excluded)" },
@@ -1695,8 +1695,8 @@ export const GATE_MESSAGES = {
   "gate.report.eyebrow": { "zh-CN": "Token 效能观测台 · 专业报表", en: "Observatory · Report Export" },
   "gate.report.title": { "zh-CN": "生成与导出观测报表", en: "Generate & Export Observatory Report" },
   "gate.report.info": {
-    "zh-CN": "报表包含 5 段 Token、Prompt Cache 命中率、P50/P95 延迟与 TPS、预算烧速及 Top 消耗排行（API 参考价估算；订阅流量以账单为准）；零提示词正文、零明文密钥。",
-    en: "Includes 5-segment tokens, cache hit rate, P50/P95 latency & TPS, budget burn, and top consumers. Zero prompts or secrets.",
+    "zh-CN": "报表包含 5 段 Token、Prompt Cache 命中率、P50/P95 延迟与 TPS、预算烧速及 Top 消耗排行（等效 API 费用按参考价估算，订阅流量不代表实际扣款）；零提示词正文、零明文密钥。",
+    en: "Includes 5-segment tokens, cache hit rate, P50/P95 latency & TPS, budget burn, and top consumers (API-equivalent estimates; subscriptions are not billed by API). Zero prompts or secrets.",
   },
   "gate.report.formatAria": { "zh-CN": "报表格式", en: "Report Format" },
   "gate.report.previewAria": { "zh-CN": "报表预览", en: "Report Preview" },

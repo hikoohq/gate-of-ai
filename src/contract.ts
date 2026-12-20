@@ -10,6 +10,9 @@ import {
   type ProviderQuotaMode,
   type ProviderRegionalEndpoint,
   type QuotaUnit,
+  type CustomModelPriceRule,
+  type ReferenceModelPricePreset,
+  type UsageModelPrice,
   type UnifiedUsageBudgetConfig,
   type UnifiedUsageBudgetStatus,
   type UnifiedUsageErrorBreakdown,
@@ -235,24 +238,9 @@ export type GatewayUsageFilters = UnifiedUsageFilters;
 export type GatewayUsageFacets = UnifiedUsageFacets;
 export type GatewayUsageErrorBreakdown = UnifiedUsageErrorBreakdown;
 
-export interface GatewayModelPrice {
-  inputPerM: number;
-  outputPerM: number;
-  cacheReadPerM: number;
-  cacheWritePerM: number;
-}
-
-export interface GatewayDefaultPricePreset extends GatewayModelPrice {
-  pattern: string;
-  label: string;
-}
-
-export interface GatewayCustomPriceRule extends GatewayModelPrice {
-  id: string;
-  gatewayId?: string;
-  model?: string;
-  note?: string;
-}
+export type GatewayModelPrice = UsageModelPrice;
+export type GatewayDefaultPricePreset = ReferenceModelPricePreset;
+export type GatewayCustomPriceRule = CustomModelPriceRule;
 
 export interface GatewayPricingConfig {
   specVersion: "1";
