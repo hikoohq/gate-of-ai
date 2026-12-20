@@ -7,6 +7,16 @@ import { readResource, writeResource, type Document, type GatewayProtocol } from
 import type { GatewayListItem, GatewayMergeCandidateGroup, GatewayMergePlan, GatewayMergeResult, GatewayModelListResult, GatewayTestResult } from "./contract.js";
 import { apiKey, group, http, json, post, provider, setup, ui } from "./gateway.test.js";
 
+test("gateway draft RPCs return a validation error without echoing the rejected value", async t => {
+  const app = await setup(t);
+  const document = provider("https://example.invalid", { protocol: "unrecognized-protocol" });
+  for (const method of ["save", "test", "listModels"]) {
+    await assert.rejects(app.call("gateways." + method, { id: "draft", document }, ui), {
+      code: "INVALID_ARGUMENT", message: "网关配置无效。请检查地址、协议、请求头、模型、代理和路线后重试。",
+    });
+  }
+});
+
 test("one provider serves native endpoint protocols, bridges a model, and keeps model discovery scoped", async t => {
   const requests: Array<{ url?: string; model?: string; key?: string }> = [];
   const origin = await http(t, async (req, res) => {

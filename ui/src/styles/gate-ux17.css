@@ -492,7 +492,7 @@
    so pointer hover reliably opens the PopoverPortal card while clicks still select the card. */
 .gate-card-quota .sp-qbadge {
   position: relative;
-  z-index: 2;
+  z-index: var(--sp-z-local);
 }
 
 .gate-detail-quota-slot {
@@ -2516,25 +2516,25 @@ body:has(#gate-page) .sp-toast-viewport {
 }
 
 /* Full-page scroll shell with sticky bottom PageSaveBar (HEX_COUNT = 0, 0 transition:all) */
-.gate-page-scroll--savebar {
+.gate-page-scroll--with-footer {
   display: flex;
   flex-direction: column;
   padding: 0;
 }
 
-.gate-page-scroll--savebar > .gate-page-inner {
+.gate-page-scroll--with-footer > .gate-page-inner {
   flex: 1 0 auto;
   padding: 16px 20px 24px;
 }
 
 @media (max-width: 639px) {
-  .gate-page-scroll--savebar > .gate-page-inner {
+  .gate-page-scroll--with-footer > .gate-page-inner {
     padding: 12px 10px 20px;
   }
 }
 
 @media (max-width: 520px) {
-  .gate-page-scroll--savebar > .gate-page-inner {
+  .gate-page-scroll--with-footer > .gate-page-inner {
     padding: 10px 8px 16px;
   }
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { type ProviderQuotaMode, type QuotaUnit } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
+  ActionableErrorNotice,
   Button,
   ConfirmDialog,
   EmptyState,
@@ -24,6 +25,7 @@ import {
   GATEWAY_PROTOCOL_ORDER,
   PROTOCOL_SHORT,
   errorText,
+  gateErrorOverrides,
   type HeaderRow,
   type LocalAdapterDocument,
   type LocalAdapterGatewayRef,
@@ -362,7 +364,7 @@ export function LocalAdapterLibraryDialog({
   const [records, setRecords] = useState<LocalAdapterRecord[]>([]);
   const [issues, setIssues] = useState<LocalAdapterIssue[]>([]);
   const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const [mode, setMode] = useState<"list" | "create" | "edit">("list");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -429,7 +431,7 @@ export function LocalAdapterLibraryDialog({
       return nextAdapters;
     } catch (err) {
       if (seq !== loadSeqRef.current) return null;
-      setLoadError(errorText(err));
+      setLoadError(err);
       return null;
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
@@ -769,7 +771,13 @@ export function LocalAdapterLibraryDialog({
 
             {derivePicker}
 
-            {loadError && <Notice tone="error" text={loadError} />}
+            {loadError != null && (
+              <ActionableErrorNotice
+                error={loadError}
+                overrides={gateErrorOverrides()}
+                onRetry={() => void loadLocalList()}
+              />
+            )}
 
             {issues.length > 0 && (
               <Notice

@@ -566,7 +566,7 @@ test("B02a + B03 + B07 (DOM): ProxyTabView blocks save when routing failed to lo
       try {
         // B02a: routingLoaded=false -> error notice + retry button + disabled mutation controls & PageSaveBar
         await renderProxy({ routingLoaded: false });
-        const retryBtn = container.findAll((el) => el.getAttribute("data-action") === "retry-routing-load")[0];
+        const retryBtn = container.findAll((el) => el.getAttribute("data-action") === "error-retry")[0];
         assert.ok(retryBtn, "Retry button must render when routing failed to load");
         const addBtn = container.findAll((el) => el.getAttribute("data-action") === "add-proxy-node")[0];
         assert.equal(addBtn.disabled, true, "Add node button must be disabled before routing loads");

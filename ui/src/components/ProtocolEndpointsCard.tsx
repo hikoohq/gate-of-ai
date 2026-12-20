@@ -153,6 +153,7 @@ export interface ProtocolEndpointsCardProps {
   apiKeyEditSeq: number;
   proxyCredEditSeq: number;
   urlError?: { protocol: GatewayProtocol; message: string; seq: number } | null;
+  urlFieldIdPrefix?: string;
   onClearUrlError?: () => void;
   onDraftChange: DraftUpdater;
   onTestProtocol: (protocol: GatewayProtocol) => void;
@@ -175,6 +176,7 @@ export function ProtocolEndpointsCard({
   apiKeyEditSeq,
   proxyCredEditSeq,
   urlError,
+  urlFieldIdPrefix,
   onClearUrlError,
   onDraftChange,
   onTestProtocol,
@@ -186,7 +188,8 @@ export function ProtocolEndpointsCard({
   onStatus,
 }: ProtocolEndpointsCardProps) {
   useUiLocale();
-  const idPrefix = useId();
+  const autoIdPrefix = useId();
+  const idPrefix = urlFieldIdPrefix ?? autoIdPrefix;
   const [activeProto, setActiveProto] = useState<GatewayProtocol>(draft.protocol);
 
   useEffect(() => {
@@ -370,6 +373,7 @@ export function ProtocolEndpointsCard({
                 <Field
                   label={gt("gate.proto.urlLabel", { proto: PROTOCOL_SHORT[effectiveProto] })}
                   htmlFor={`${idPrefix}-url-${effectiveProto}`}
+                  fieldId={`${idPrefix}-url-${effectiveProto}`}
                   required
                   hint={gt("gate.conn.url.apiHint")}
                   error={urlError && urlError.protocol === effectiveProto ? urlError.message : undefined}

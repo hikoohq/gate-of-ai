@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { GatewayProtocol } from "@hikoo-core/ai-law-contracts";
 import {
+  ActionableErrorNotice,
   Button,
   Field,
   LightDialog,
@@ -14,7 +15,7 @@ import {
   type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayExportKey } from "../../../src/contract.js";
-import { errorText } from "../gateway-draft.js";
+import { errorText, gateErrorOverrides } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 import {
   EXTERNAL_CONFIG_CLIENTS,
@@ -134,7 +135,7 @@ export function ExternalConfigDialog({
   const [listRestartRequired, setListRestartRequired] = useState(false);
   const [listPortConflict, setListPortConflict] = useState<ExternalConfigPortConflict | undefined>();
   const [listLoading, setListLoading] = useState(false);
-  const [listError, setListError] = useState("");
+  const [listError, setListError] = useState<unknown>(null);
 
   const [creatingKey, setCreatingKey] = useState(false);
   const [writing, setWriting] = useState(false);
@@ -278,7 +279,7 @@ export function ExternalConfigDialog({
       setManagedEntries([]);
       setListRestartRequired(false);
       setListPortConflict(undefined);
-      setListError("");
+      setListError(null);
       setLastWriteRestartRequired(undefined);
       setCopiedTag(null);
     } else if (!open && wasOpenRef.current) {
@@ -325,7 +326,7 @@ export function ExternalConfigDialog({
     setManagedEntries([]);
     setListRestartRequired(false);
     setListPortConflict(undefined);
-    setListError("");
+    setListError(null);
     setLastWriteRestartRequired(undefined);
   };
 
@@ -335,7 +336,7 @@ export function ExternalConfigDialog({
       if (!open || !bridge) return;
       const seq = ++listSeqRef.current;
       setListLoading(true);
-      setListError("");
+      setListError(null);
       try {
         const res = await bridge.invoke<ExternalConfigListResult>("gateways.externalConfig.list", {
           client: targetClient,
@@ -351,7 +352,7 @@ export function ExternalConfigDialog({
         setManagedEntries([]);
         setListRestartRequired(false);
         setListPortConflict(undefined);
-        setListError(errorText(err));
+        setListError(err);
       } finally {
         if (seq === listSeqRef.current && scope === clientScopeRef.current) {
           setListLoading(false);
@@ -393,7 +394,7 @@ export function ExternalConfigDialog({
         setManagedEntries(res.managedEntries ?? []);
         setListRestartRequired(Boolean(res.restartRequired));
         setListPortConflict(res.portConflict);
-        setListError("");
+        setListError(null);
       } catch (err) {
         if (seq !== previewSeqRef.current || scope !== clientScopeRef.current) return;
         setPreview(null);
@@ -1078,8 +1079,12 @@ export function ExternalConfigDialog({
                   <code className="gate-export-code">{managedPath}</code>
                 </div>
               )}
-              {listError ? (
-                <Notice tone="error" text={listError} />
+              {listError != null ? (
+                <ActionableErrorNotice
+                  error={listError}
+                  overrides={gateErrorOverrides()}
+                  onRetry={() => void loadManagedList(client, clientScopeRef.current)}
+                />
               ) : managedEntries.length === 0 ? (
                 <p className="gate-extcfg-muted">{gt("gate.extcfg.managedEmpty")}</p>
               ) : (

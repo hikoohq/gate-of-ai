@@ -5,11 +5,20 @@ import {
   type GatewayRemoteModel,
   type ProviderUpstreamProtocol,
 } from "@hikoo-core/ai-law-contracts";
-import { Button, Notice, StatusBadge, usePaperToast, useUiBridge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
+import {
+  Button,
+  Notice,
+  StatusBadge,
+  extractVortexErrorCode,
+  usePaperToast,
+  useUiBridge,
+  useUiLocale,
+} from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayCachedModels, GatewayModelListResult } from "../../../src/contract.js";
 import {
   PROTOCOL_SHORT,
   UPSTREAM_PROTOCOL_SHORT,
+  errorText,
   isLegacyOpenCodeGoModelsCache,
   isRemoteModelCompatibleWithProtocol,
   isRemoteModelGeminiOnly,
@@ -230,9 +239,8 @@ export function RemoteModelsPanel({
       onStatus(gt("gate.remote.okStatus", { count: result.models.length }), false);
     } catch (error) {
       if (gen !== generationRef.current) return;
-      const err = error as { code?: string; message?: string; details?: { code?: string } };
-      const code = err?.details?.code ?? err?.code;
-      const message = err?.message ?? String(error);
+      const code = extractVortexErrorCode(error);
+      const message = errorText(error);
       toast.push({
         tone: "error",
         title: code ? gt("gate.remote.failTitleCode", { code }) : gt("gate.remote.failTitle"),

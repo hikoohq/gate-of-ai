@@ -120,7 +120,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const [egressPresets, setEgressPresets] = useState<EgressPreset[]>(() => buildFallbackEgressPresets());
   const [networkRouting, setNetworkRouting] = useState<NetworkRoutingConfig>(EMPTY_NETWORK_ROUTING);
   const [networkRoutingLoaded, setNetworkRoutingLoaded] = useState(false);
-  const [networkRoutingError, setNetworkRoutingError] = useState<string | null>(null);
+  const [networkRoutingError, setNetworkRoutingError] = useState<unknown>(null);
+  const [listLoadError, setListLoadError] = useState<unknown>(null);
   const [subscriptionTargets, setSubscriptionTargets] = useState<SubscriptionTargetInfo[]>([]);
   const [selected, setSelected] = useState<GatewayListItem | undefined>();
   const [creating, setCreating] = useState(false);
@@ -477,7 +478,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       setNetworkRoutingError(null);
     } catch (err) {
       if (!mountedRef.current) return;
-      setNetworkRoutingError(errorText(err));
+      setNetworkRoutingError(err);
     }
   }, [bridge]);
 
@@ -487,12 +488,14 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     options?: { throwOnError?: boolean },
   ) => {
     if (!bridge) {
+      setLoadedOnce(true);
       if (expectedGatewayIds || options?.throwOnError) throw new Error(gt("gate.host.unavailableText"));
       return;
     }
     const gen = editorGenRef.current;
     const activeId = selectedRef.current?.id;
     setRefreshing(true);
+    setListLoadError(null);
     try {
       const [listRes, adaptersRes, routingRes, mergePreviewRes] = await Promise.all([
         bridge.invoke<GatewaysListResponse>("gateways.list", {
@@ -528,7 +531,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         setNetworkRoutingLoaded(true);
         setNetworkRoutingError(null);
       } else {
-        setNetworkRoutingError(errorText(routingRes.err));
+        setNetworkRoutingError(routingRes.err);
       }
       setLastSync(new Date());
       setUsageRefreshSeq((n) => n + 1);
@@ -563,11 +566,13 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         }
       }
     } catch (error) {
+      setListLoadError(error);
       const message = errorText(error);
       setStatus(message, true);
       setActionNotice({ tone: "error", text: message });
       if (expectedGatewayIds || options?.throwOnError) throw error;
     } finally {
+      setLoadedOnce(true);
       setRefreshing(false);
     }
   }, [bridge, clearSelection, markObservedIds, openEditor, setStatus]);
@@ -1472,7 +1477,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   );
 
   return {
-    listState, adapters, localAdapterCount, localAdapterIssues, setLocalAdapterIssues,
+    listState, listLoadError, adapters, localAdapterCount, localAdapterIssues, setLocalAdapterIssues,
     egressPresets, networkRouting, networkRoutingLoaded, networkRoutingError, refreshNetworkRouting, subscriptionTargets, selected, creating, createExiting, draft, dirty,
     sectionDirty, draftChangeToken,
     desktopMode, setDesktopMode, mobileView, setMobileView,

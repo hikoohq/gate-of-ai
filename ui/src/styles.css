@@ -101,25 +101,11 @@ body {
   min-height: 0;
 }
 
-.gate-statusbar-wrap {
-  flex: none;
-  margin-inline: 2px;
-}
-
-.gate-statusbar-wrap .sp-statusbar-group:first-child {
-  flex: 1 1 0;
-  min-width: 0;
-}
-
-.gate-statusbar-wrap .sp-statusbar-group:last-child {
-  flex: none;
-}
-
-.gate-status-msg {
-  min-width: 0;
+.gate-market-subpage > .sp-subpage-body {
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  padding: 0;
 }
 
 .gate-list-notice {
@@ -847,7 +833,7 @@ body {
 
 .gate-adapter-popover {
   position: fixed;
-  z-index: 2090;
+  z-index: var(--sp-z-popover);
   display: grid;
   gap: 6px;
   padding: 6px;
@@ -1331,13 +1317,6 @@ body {
   }
 }
 
-@media (max-width: 960px) {
-  .gate-status-end,
-  .gate-status-extra {
-    display: none;
-  }
-}
-
 @media (max-width: 639px) {
   .sp-notice {
     flex-wrap: wrap;
@@ -1816,7 +1795,7 @@ body {
 .gate-pricing-actions {
   position: sticky;
   bottom: -1rem;
-  z-index: 2;
+  z-index: var(--sp-z-local);
   margin-bottom: -1rem;
   padding: 10px 0 1rem;
   border-top: 1px solid var(--sp-line);
@@ -2007,9 +1986,6 @@ body {
 .gate-copy-btn { transition: transform 140ms var(--sp-ease-out-fast, ease-out); }
 .gate-copy-btn:active { transform: scale(0.97); }
 @media (prefers-reduced-motion: reduce) { .gate-copy-btn { transition: none; } }
-.gate-status-port { font-family: var(--sp-font-mono); font-size: var(--sp-text-data-tiny); font-variant-numeric: tabular-nums; padding: 1px 6px; border-radius: var(--sp-radius-s); border: 1px solid var(--sp-line); color: var(--sp-ink-2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gate-status-port:hover { border-color: var(--sp-line-gold); color: var(--sp-ink); }
-.gate-status-port.is-fallback { border-color: var(--sp-tone-waiting); background: var(--sp-tone-waiting-soft); color: var(--sp-tone-waiting); font-weight: 600; }
 
 /* External Gateway Read-Only Detail (2A · Paper & Ink tokens only, 0 Hex, 0 transition: all) */
 .gate-ext-body {

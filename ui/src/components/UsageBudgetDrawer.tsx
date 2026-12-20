@@ -23,12 +23,12 @@ export interface UsageBudgetDrawerProps {
   onSaved: () => void;
 }
 
-function parseOptionalNonNeg(raw: string): number | null {
+function parseOptionalNonNeg(raw: string): { ok: true; value: number | null } | { ok: false; message: string } {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return { ok: true, value: null };
   const num = Number(trimmed);
-  if (!Number.isFinite(num) || num < 0) throw new Error(gt("gate.budget.invalidNum"));
-  return num;
+  if (!Number.isFinite(num) || num < 0) return { ok: false, message: gt("gate.budget.invalidNum") };
+  return { ok: true, value: num };
 }
 
 export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudgetDrawerProps) {
@@ -88,13 +88,13 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
       raw: string,
       fieldId: string,
     ): number | null => {
-      try {
-        return parseOptionalNonNeg(raw);
-      } catch (err) {
-        nextErrors[key] = err instanceof Error ? err.message : String(err);
+      const parsed = parseOptionalNonNeg(raw);
+      if (!parsed.ok) {
+        nextErrors[key] = parsed.message;
         if (!firstInvalidId) firstInvalidId = fieldId;
         return null;
       }
+      return parsed.value;
     };
     const payload: Omit<GatewayUsageBudgetConfig, "specVersion" | "updatedAt"> = {
       dailyUsd: tryParse("dailyUsd", dailyUsd, `${prefix}-dusd`),

@@ -74,9 +74,8 @@ function draftGateway(id: string, document: unknown): { gateway: ManagedGateway;
       return { gateway: validateGateway(id, { ...row, proxy: { ...proxy, url } }) as ManagedGateway, pastedAuth: auth };
     }
     return { gateway: validateGateway(id, document) as ManagedGateway };
-  } catch (error) {
-    const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
-    throw invalidArgument(`Invalid gateway document. Check its version, URL, protocol, headers, models, proxy or routes.${detail}`);
+  } catch {
+    throw invalidArgument("网关配置无效。请检查地址、协议、请求头、模型、代理和路线后重试。");
   }
 }
 

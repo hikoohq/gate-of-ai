@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActionableErrorNotice,
   Button,
   Field,
   LightDialog,
@@ -16,6 +17,7 @@ import {
 import {
   PROTOCOL_SHORT,
   errorText,
+  gateErrorOverrides,
   formatGatewayOptionLabel,
   gatewayNameIsDuplicate,
   shortGatewayId,
@@ -49,7 +51,7 @@ export function ProviderMergeDialog({
   const [targetId, setTargetId] = useState("");
   const [loading, setLoading] = useState(false);
   const [committing, setCommitting] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [plan, setPlan] = useState<GatewayMergePlan | null>(null);
   const seqRef = useRef(0);
 
@@ -96,7 +98,7 @@ export function ProviderMergeDialog({
       })
       .catch((err) => {
         if (seq !== seqRef.current) return;
-        setLoadError(errorText(err));
+        setLoadError(err);
       })
       .finally(() => {
         if (seq === seqRef.current) setLoading(false);
@@ -210,7 +212,9 @@ export function ProviderMergeDialog({
         )}
 
         {loading && <Notice tone="info" text={gt("gate.dupMerge.loading")} />}
-        {!plan && loadError && <Notice tone="error" text={loadError} />}
+        {!plan && loadError != null && (
+          <ActionableErrorNotice error={loadError} overrides={gateErrorOverrides()} />
+        )}
 
         {plan && (
           <>

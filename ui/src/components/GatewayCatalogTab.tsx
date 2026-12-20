@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import type { GatewayEntryKind } from "@hikoo-core/ai-scroll-spec";
 import {
+  ActionableErrorNotice,
   Avatar,
   Button,
   EMPTY_FILTER_STATE,
@@ -10,6 +10,7 @@ import {
   ListDetailLayout,
   Notice,
   PaperDraftCard,
+  PopoverPortal,
   WorkbenchList,
   useCardDensity,
   usePaperToast,
@@ -25,8 +26,7 @@ import {
   filterAndSortGateways,
   getCatalogSorts,
 } from "../gateway-cards.js";
-import { gatewayDisplayName } from "../gateway-draft.js";
-import { PROTOCOL_SHORT, type GatewayListItem } from "../gateway-draft.js";
+import { gateErrorOverrides, gatewayDisplayName, PROTOCOL_SHORT, type GatewayListItem } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 import { isReducedMotionActive, type GatewayController } from "../useGatewayController.js";
 import { DefaultModelGroupDetail } from "./DefaultModelGroupDetail.js";
@@ -362,7 +362,7 @@ export function GatewayCatalogTab({
     !isCreatingHere && entryKind === "group" && effectiveSelected && effectiveSelected.entryKind !== "group",
   );
   // C1/C2: first `gateways.list` response not yet received — show skeletons instead of empty-state flashes.
-  const initialLoading = ctrl.refreshing && !ctrl.loadedOnce;
+  const initialLoading = !ctrl.loadedOnce;
   const initialLoadingText = gt("gate.catalog.loading", { title: meta.title });
 
   return (
@@ -471,6 +471,15 @@ export function GatewayCatalogTab({
           }
           list={
             <div ref={listWrapRef} className="gate-ux-list-wrap">
+              {ctrl.listLoadError != null && (
+                <div className="gate-list-notice">
+                  <ActionableErrorNotice
+                    error={ctrl.listLoadError}
+                    overrides={gateErrorOverrides()}
+                    onRetry={() => void ctrl.refresh(true)}
+                  />
+                </div>
+              )}
               {kindIssues.length > 0 && (
                 <div className="gate-list-notice">
                   <Notice
@@ -876,9 +885,8 @@ export function GatewayCatalogTab({
         />
       )}
 
-      {flipGhost &&
-        typeof document !== "undefined" &&
-        createPortal(
+      {flipGhost && (
+        <PopoverPortal>
           <div ref={flipGhostWrapRef} style={{ display: "contents" }}>
             <PaperDraftCard
               ghost
@@ -893,9 +901,9 @@ export function GatewayCatalogTab({
                 height: `${flipGhost.from.height}px`,
               }}
             />
-          </div>,
-          document.body,
-        )}
+          </div>
+        </PopoverPortal>
+      )}
     </div>
   );
 }

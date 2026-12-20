@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import type { GatewayAuthStatus, GatewayRemoteModel } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
@@ -20,12 +20,14 @@ import {
   StatusBadge,
   UserTagEditor,
   focusFormField,
+  usePageDraftState,
   usePaperToast,
   useUiLocale,
   validateHikooIdInput,
   type ConfigSubTabItem,
   type LockedPreviewItem,
   type PageSaveBarDirtySection,
+  type PageSaveValidationIssue,
   type StatusTone,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type {
@@ -36,6 +38,7 @@ import type {
 import {
   PROTOCOL_SHORT,
   collectGroupNativeProtocols,
+  createDraftFromGateway,
   findExternalRouteGateways,
   formatGatewayProtocolsShort,
   gatewayTone,
@@ -142,7 +145,7 @@ export interface GatewayDetailProps {
 
 export function GatewayDetail(props: GatewayDetailProps) {
   const {
-    active, secretResetTick, editorKey, creating, createExiting = false, justCreated = false, selected, allGateways, allUserTags, draft, dirty,
+    active, secretResetTick, editorKey, creating, createExiting = false, justCreated = false, selected, allGateways, allUserTags, draft: draftProp, dirty: dirtyProp,
     sectionDirty, draftChangeToken, routing,
     adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
@@ -156,6 +159,39 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const toast = usePaperToast();
   const subtabPrefix = useId();
   const idFieldId = `${subtabPrefix}-resource-id`;
+  const entityKey = creating ? `create:${editorKey}` : `edit:${selected?.id ?? ""}:${editorKey}`;
+  const serverSnapshot = useMemo(
+    () => (creating ? draftProp : createDraftFromGateway(selected, selected?.entryKind)),
+    // Intentionally derive clean baseline from selected entity; parent draft syncs via effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [creating, selected, editorKey],
+  );
+  const pageDraft = usePageDraftState<GatewayDraft>(serverSnapshot, { entityKey });
+  const selfEditRef = useRef(false);
+  useEffect(() => {
+    if (selfEditRef.current) {
+      selfEditRef.current = false;
+      return;
+    }
+    if (!dirtyProp && !creating) {
+      pageDraft.replace(draftProp);
+    } else {
+      pageDraft.setDraft(draftProp);
+    }
+  }, [creating, dirtyProp, draftProp, pageDraft]);
+
+  const draft = pageDraft.draft;
+  const dirty = dirtyProp || pageDraft.dirty;
+  const effectiveChangeToken = draftChangeToken + pageDraft.changeToken;
+  const handleDraftUpdate: DraftUpdater = useCallback(
+    (updater, options) => {
+      selfEditRef.current = true;
+      pageDraft.setDraft(updater);
+      onDraftChange(updater, options);
+    },
+    [onDraftChange, pageDraft],
+  );
+
   const [subTab, setSubTab] = useState<ProviderSubTab>("conn");
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [endpointUrlError, setEndpointUrlError] = useState<{
@@ -219,6 +255,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
 
   const handleReset = () => {
     setEndpointUrlError(null);
+    setSubmitAttempted(false);
+    pageDraft.reset();
     onReset?.();
   };
 
@@ -264,13 +302,70 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const routingDirty = !creating && (sectionDirty.proxy || sectionDirty.headers);
   const metaDirty = !creating && sectionDirty.tags;
 
+  const liveEndpointUrlError = useMemo(() => validateProviderEndpointsForSave(draft), [draft]);
+  const liveIdCheck = useMemo(
+    () => (creating ? validateHikooIdInput(draft.id, { required: true, existingIds: existingGatewayIds }) : { valid: true as const, message: "" }),
+    [creating, draft.id, existingGatewayIds],
+  );
+  // D1-9: Model groups cannot route to external gateways in v1; block save & show explicit named error.
+  const externalRouteRefs = useMemo(
+    () => (isGroup ? findExternalRouteGateways(draft, allGateways) : []),
+    [allGateways, draft, isGroup],
+  );
+  const groupExternalBlocked = isGroup && externalRouteRefs.length > 0;
+  const groupExternalBlockedMessage = useMemo(() => {
+    if (!groupExternalBlocked) return "";
+    const sep = locale.toLowerCase().startsWith("zh") ? "、" : ", ";
+    const list = externalRouteRefs.map((g) => (g.name !== g.id ? `${g.name} (${g.id})` : g.id)).join(sep);
+    return gt("gate.group.externalBlockedNotice", { list });
+  }, [externalRouteRefs, groupExternalBlocked, locale]);
+
+  const validationIssues = useMemo<PageSaveValidationIssue[]>(() => {
+    void locale;
+    const list: PageSaveValidationIssue[] = [];
+    if (creating && !liveIdCheck.valid) {
+      list.push({
+        fieldId: idFieldId,
+        label: gt("gate.detail.prop.id"),
+        message: liveIdCheck.message,
+        tabId: isGroup ? undefined : "conn",
+      });
+    }
+    if (!isGroup && liveEndpointUrlError && (creating || dirty)) {
+      list.push({
+        fieldId: `${subtabPrefix}-url-${liveEndpointUrlError.protocol}`,
+        label: gt("gate.proto.urlLabel", { proto: PROTOCOL_SHORT[liveEndpointUrlError.protocol] }),
+        message: liveEndpointUrlError.message,
+        tabId: "conn",
+      });
+    }
+    if (groupExternalBlocked) {
+      list.push({
+        fieldId: "gateway-editor",
+        label: gt("gate.group.card2.title"),
+        message: groupExternalBlockedMessage,
+      });
+    }
+    return list;
+  }, [creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, idFieldId, isGroup, liveEndpointUrlError, liveIdCheck, locale, subtabPrefix]);
+
+  const connHasError =
+    (submitAttempted || Boolean(endpointUrlError) || dirty) &&
+    validationIssues.some((issue) => issue.tabId === "conn");
+
   const providerSubTabs = useMemo<readonly ConfigSubTabItem<ProviderSubTab>[]>(
     () => [
-      { id: "conn", label: gt("gate.detail.subtab.conn"), dirty: connDirty },
+      {
+        id: "conn",
+        label: gt("gate.detail.subtab.conn"),
+        dirty: connDirty,
+        badge: connHasError ? "!" : undefined,
+        badgeTone: connHasError ? "error" : undefined,
+      },
       { id: "routing", label: gt("gate.proto.subtabRouting"), dirty: routingDirty },
       { id: "meta", label: gt("gate.detail.subtab.meta"), dirty: metaDirty },
     ],
-    [connDirty, locale, metaDirty, routingDirty],
+    [connDirty, connHasError, locale, metaDirty, routingDirty],
   );
 
   const lockedItems = useMemo<readonly LockedPreviewItem[]>(
@@ -463,18 +558,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
 
   const fromMarket = Boolean(!creating && selected?.fromMarket);
   const fullPropItems = propItems;
-  // D1-9: Model groups cannot route to external gateways in v1; block save & show explicit named error.
-  const externalRouteRefs = useMemo(
-    () => (isGroup ? findExternalRouteGateways(draft, allGateways) : []),
-    [allGateways, draft, isGroup],
-  );
-  const groupExternalBlocked = isGroup && externalRouteRefs.length > 0;
-  const groupExternalBlockedMessage = useMemo(() => {
-    if (!groupExternalBlocked) return "";
-    const sep = locale.toLowerCase().startsWith("zh") ? "、" : ", ";
-    const list = externalRouteRefs.map((g) => (g.name !== g.id ? `${g.name} (${g.id})` : g.id)).join(sep);
-    return gt("gate.group.externalBlockedNotice", { list });
-  }, [externalRouteRefs, groupExternalBlocked, locale]);
 
   const dirtySections = useMemo<PageSaveBarDirtySection[]>(() => {
     void locale;
@@ -524,7 +607,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
           itemKey={creating || !selected ? editorKey : `gateway:${selected.id}`}
           userTags={draft.draftUserTags}
           suggestions={allUserTags}
-          onChange={(draftUserTags) => onDraftChange((prev) => ({ ...prev, draftUserTags }))}
+          onChange={(draftUserTags) => handleDraftUpdate((prev) => ({ ...prev, draftUserTags }))}
         />
         {!creating && selected && fromMarket && (
           <MarketCategoryList
@@ -730,7 +813,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               quotaRefreshingIds={quotaRefreshingIds}
               onRefreshProviderQuota={onRefreshProviderQuota}
               onRefreshPoolProviders={onRefreshPoolProviders}
-              onDraftChange={onDraftChange}
+              onDraftChange={handleDraftUpdate}
               onHealthResetDone={onHealthResetDone}
               onHealthError={onHealthError}
             />
@@ -798,7 +881,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               onSubscriptionStart={onSubscriptionStart}
               onSubscriptionCancel={onSubscriptionCancel}
               onSubscriptionLogout={onSubscriptionLogout}
-              onDraftChange={onDraftChange}
+              onDraftChange={handleDraftUpdate}
               onAdapterChange={onAdapterChange}
               onSwitchSourceMode={onSwitchSourceMode}
               onSelectSubscriptionPreset={onSelectSubscriptionPreset}
@@ -828,8 +911,9 @@ export function GatewayDetail(props: GatewayDetailProps) {
               apiKeyEditSeq={apiKeyEditSeq}
               proxyCredEditSeq={proxyCredEditSeq}
               urlError={endpointUrlError}
+              urlFieldIdPrefix={subtabPrefix}
               onClearUrlError={() => setEndpointUrlError(null)}
-              onDraftChange={onDraftChange}
+              onDraftChange={handleDraftUpdate}
               onTestProtocol={(proto) => onTest(proto)}
               collectRemoteDraft={collectRemoteDraft}
               onModelsFetched={onModelsFetched}
@@ -846,13 +930,13 @@ export function GatewayDetail(props: GatewayDetailProps) {
               selected={selected}
               draft={draft}
               routing={routing}
-              onDraftChange={onDraftChange}
+              onDraftChange={handleDraftUpdate}
               onOpenGlobalProxy={onOpenGlobalProxy}
             />
             <GatewayHeadersModelsForm
               dirty={dirty}
               draft={draft}
-              onDraftChange={onDraftChange}
+              onDraftChange={handleDraftUpdate}
             />
             {tagsCard}
           </>
@@ -892,7 +976,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 onSubscriptionStart={onSubscriptionStart}
                 onSubscriptionCancel={onSubscriptionCancel}
                 onSubscriptionLogout={onSubscriptionLogout}
-                onDraftChange={onDraftChange}
+                onDraftChange={handleDraftUpdate}
                 onAdapterChange={onAdapterChange}
                 onSwitchSourceMode={onSwitchSourceMode}
                 onSelectSubscriptionPreset={onSelectSubscriptionPreset}
@@ -922,8 +1006,9 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 apiKeyEditSeq={apiKeyEditSeq}
                 proxyCredEditSeq={proxyCredEditSeq}
                 urlError={endpointUrlError}
+                urlFieldIdPrefix={subtabPrefix}
                 onClearUrlError={() => setEndpointUrlError(null)}
-                onDraftChange={onDraftChange}
+                onDraftChange={handleDraftUpdate}
                 onTestProtocol={(proto) => onTest(proto)}
                 collectRemoteDraft={collectRemoteDraft}
                 onModelsFetched={onModelsFetched}
@@ -949,13 +1034,13 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 selected={selected}
                 draft={draft}
                 routing={routing}
-                onDraftChange={onDraftChange}
+                onDraftChange={handleDraftUpdate}
                 onOpenGlobalProxy={onOpenGlobalProxy}
               />
               <GatewayHeadersModelsForm
                 dirty={sectionDirty.headers}
                 draft={draft}
-                onDraftChange={onDraftChange}
+                onDraftChange={handleDraftUpdate}
               />
             </ConfigSubTabPanel>
 
@@ -985,10 +1070,22 @@ export function GatewayDetail(props: GatewayDetailProps) {
         mode={creating ? "create" : "edit"}
         dirty={dirty}
         saving={saving}
-        canSave={!groupExternalBlocked}
+        canSave
         dirtySections={dirtySections}
+        validationIssues={validationIssues}
+        onSwitchTab={(tabId) => {
+          setSubmitAttempted(true);
+          if (!isGroup && !creating) setSubTab(tabId as ProviderSubTab);
+          if (liveEndpointUrlError) {
+            setEndpointUrlError((prev) => ({
+              protocol: liveEndpointUrlError.protocol,
+              message: liveEndpointUrlError.message,
+              seq: (prev?.seq ?? 0) + 1,
+            }));
+          }
+        }}
         errorText={groupExternalBlocked ? groupExternalBlockedMessage : endpointUrlError?.message}
-        changeToken={draftChangeToken}
+        changeToken={effectiveChangeToken}
         saveLabel={creating ? gt("gate.common.saveAndCreate") : undefined}
         cancelLabel={creating ? gt("gate.common.cancel") : undefined}
         onCancel={creating ? onCancelCreate : undefined}

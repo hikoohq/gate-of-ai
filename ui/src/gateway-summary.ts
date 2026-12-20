@@ -458,7 +458,7 @@ export function parseKeyDestinationChangedDetails(error: unknown): GatewayKeyDes
   };
 }
 
-function gateErrorOverrides(): VortexErrorOverrides {
+export function gateErrorOverrides(): VortexErrorOverrides {
   return {
     GATEWAY_PROTOCOL_IN_USE: (err) => {
       const raw = err.details?.referencedBy;

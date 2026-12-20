@@ -1688,7 +1688,8 @@ export const GATE_MESSAGES = {
   // Market Tab
   "gate.market.noReceiptTarget": { "zh-CN": "采用回执缺少本机网关或路由 ID。", en: "The adoption receipt has no local gateway or route ID." },
   "gate.market.installFromMarket": { "zh-CN": "从市场安装", en: "Install from Market" },
-  "gate.market.backToProviders": { "zh-CN": "← 返回供应商", en: "← Back to Providers" },
+  "gate.market.backToProviders": { "zh-CN": "返回供应商", en: "Back to Providers" },
+  "gate.market.subpageTitle": { "zh-CN": "供应商预设市场", en: "Provider Preset Market" },
   "gate.market.installRefreshWarn": {
     "zh-CN": "已安装供应商预设，但本地列表刷新失败，请手动刷新。",
     en: "Installed provider preset, but refreshing the local list failed. Please refresh manually.",
