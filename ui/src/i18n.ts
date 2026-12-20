@@ -1568,6 +1568,11 @@ export const GATE_MESSAGES = {
   "gate.budget.monthlyTok": { "zh-CN": "月 Token 上限（可选）", en: "Monthly Token Cap (Optional)" },
   "gate.budget.monthlyTokHint": { "zh-CN": "例如 100000000（100M）。", en: "e.g. 100000000 (100M)." },
   "gate.budget.invalidNum": { "zh-CN": "预算须为大于等于 0 的数字，留空表示不设上限。", en: "Budget must be a number ≥ 0; leave blank for unlimited." },
+  "gate.budget.invalidInt": { "zh-CN": "Token 上限须为大于等于 0 的整数，留空表示不设上限。", en: "Token cap must be an integer ≥ 0; leave blank for unlimited." },
+  "gate.budget.loadErrorTitle": { "zh-CN": "读取当前预算失败", en: "Failed to Load Budget" },
+  "gate.budget.discardTitle": { "zh-CN": "放弃未保存的预算修改？", en: "Discard Unsaved Budget Changes?" },
+  "gate.budget.discardText": { "zh-CN": "当前预算设置尚未保存，关闭弹窗将丢失未保存修改。", en: "Your budget changes have not been saved. Closing will discard them." },
+  "gate.budget.discardConfirm": { "zh-CN": "放弃修改", en: "Discard Changes" },
   "gate.budget.saveBtn": { "zh-CN": "保存预算", en: "Save Budget" },
 
   // Usage Drilldown Drawer
@@ -2287,6 +2292,11 @@ export const GATE_MESSAGES = {
   "gate.extcfg.writtenNoticeTitle": { "zh-CN": "配置已写入并保存", en: "Configuration Written & Saved" },
   "gate.extcfg.updatedNoticeTitle": { "zh-CN": "配置已更新并保存", en: "Configuration Updated & Saved" },
   "gate.extcfg.removedNoticeTitle": { "zh-CN": "已移除条目", en: "Entry Removed" },
+  "gate.extcfg.removeConfirmTitle": { "zh-CN": "确认移除外部客户端配置？", en: "Remove External Client Entry?" },
+  "gate.extcfg.removeConfirmText": {
+    "zh-CN": "将从 {label} 移除 Hikoo 写入条目「{id}」并写回客户端配置文件，用户自定义条目不受影响。",
+    en: "This will remove Hikoo-managed entry \"{id}\" from {label} and update its configuration file. Your custom entries will remain untouched.",
+  },
   "gate.extcfg.removedStatus": {
     "zh-CN": "已从 {label}（{path}）移除 Hikoo 写入项「{id}」，用户自定义条目未受影响。",
     en: "Removed Hikoo-managed entry \"{id}\" from {label} ({path}); custom user entries were untouched.",

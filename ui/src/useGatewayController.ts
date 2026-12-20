@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GatewayProviderHealth, GatewayRemoteModel } from "@hikoo-core/ai-law-contracts";
 import type { GatewayEntryKind, GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
-import { sound, usePaperToast, useUiBridge, useUiEvent, useUiPreferences, type ListDetailMode, type NoticeTone } from "@hikoo-core/ai-weaver-ui/react";
+import { sound, usePageDraftState, usePaperToast, useUiBridge, useUiEvent, useUiPreferences, type ListDetailMode, type NoticeTone } from "@hikoo-core/ai-weaver-ui/react";
 import type {
   GatewayCachedModels,
   GatewayQuotaQueryResult,
@@ -126,17 +126,13 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const [selected, setSelected] = useState<GatewayListItem | undefined>();
   const [creating, setCreating] = useState(false);
   const [createExiting, setCreateExiting] = useState(false);
-  const [draft, setDraft] = useState<GatewayDraft>(() => createDraftFromGateway());
-  const [createDirty, setCreateDirty] = useState(false);
-  const [draftChangeToken, setDraftChangeToken] = useState(0);
+  const [createBaseline, setCreateBaseline] = useState<GatewayDraft>(() => createDraftFromGateway());
   const [desktopMode, setDesktopMode] = useState<ListDetailMode>("split");
   const [mobileView, setMobileView] = useState<"list" | "detail">("list");
 
   const [usageRefreshSeq, setUsageRefreshSeq] = useState(0);
   const [secretResetTick, setSecretResetTick] = useState(0);
   const [lastSync, setLastSync] = useState<Date | null>(null);
-  const [statusMessage, setStatusMessage] = useState("");
-  const [statusIsError, setStatusIsError] = useState(false);
   const setActionNotice = useCallback(
     (next: { tone: NoticeTone; text: string } | null) => {
       if (next) toast.push({ tone: next.tone, text: next.text });
@@ -166,6 +162,34 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     () => (creating || !selected ? null : createDraftFromGateway(selected, selected.entryKind)),
     [creating, selected],
   );
+  const serverDraft = creating ? createBaseline : (baselineDraft ?? createBaseline);
+  const draftEntityKey = creating ? `create:${editorGen}` : `edit:${selected?.id ?? ""}:${editorGen}`;
+  const isGatewayDraftEqual = useCallback((a: GatewayDraft, b: GatewayDraft): boolean => {
+    if (a.entryKind !== b.entryKind || a.id !== b.id) return false;
+    const sections = a.entryKind === "group" ? GROUP_SECTIONS : PROVIDER_SECTIONS;
+    return sections.every((s) => isGatewaySectionEqual(s, a, b));
+  }, []);
+  const pageDraft = usePageDraftState<GatewayDraft>(serverDraft, {
+    entityKey: draftEntityKey,
+    isEqual: isGatewayDraftEqual,
+  });
+  const {
+    draft,
+    changeToken: draftChangeToken,
+    setDraft: setPageDraft,
+    reset: resetPageDraft,
+    commit: commitPageDraft,
+    replace: replacePageDraft,
+  } = pageDraft;
+
+  const pendingDerivedDraftRef = useRef<{ entityKey: string; draft: GatewayDraft } | null>(null);
+  useEffect(() => {
+    const pending = pendingDerivedDraftRef.current;
+    if (!pending || pending.entityKey !== draftEntityKey) return;
+    pendingDerivedDraftRef.current = null;
+    setPageDraft(pending.draft);
+  }, [draftEntityKey, setPageDraft]);
+
   const sectionDirty = useMemo<Record<GatewaySection, boolean>>(() => {
     if (creating || !baselineDraft) {
       return {
@@ -192,9 +216,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       groupFailover: isGatewaySectionDirty("groupFailover", draft, baselineDraft),
     };
   }, [baselineDraft, creating, draft]);
-  const activeSections = draft.entryKind === "group" ? GROUP_SECTIONS : PROVIDER_SECTIONS;
   const isReadonlyExternal = !creating && selected?.entryKind === "external";
-  const dirty = isReadonlyExternal ? false : creating ? createDirty : activeSections.some((s) => sectionDirty[s]);
+  const dirty = isReadonlyExternal ? false : pageDraft.dirty;
 
   const editorGenRef = useRef(0);
   const createSeqRef = useRef(0);
@@ -205,7 +228,9 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const draftRef = useRef(draft); draftRef.current = draft;
   const dirtyRef = useRef(dirty); dirtyRef.current = dirty;
   const creatingRef = useRef(creating); creatingRef.current = creating;
+  const createExitingRef = useRef(createExiting); createExitingRef.current = createExiting;
   const selectedRef = useRef(selected); selectedRef.current = selected;
+  const draftEntityKeyRef = useRef(draftEntityKey); draftEntityKeyRef.current = draftEntityKey;
   const preCreateRef = useRef<{ id: string; entryKind: GatewayListItem["entryKind"] } | null>(null);
   const subLinkSnapshotRef = useRef<SubscriptionLinkSnapshot | null>(null);
   const deleteTargetRef = useRef(deleteTarget); deleteTargetRef.current = deleteTarget;
@@ -215,12 +240,10 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
 
   useEffect(() => {
     document.documentElement.lang = preferences.locale || "zh-CN";
-    // D1-12: Clear prior-locale transient status/notice strings when locale changes so
+    // D1-12: Clear prior-locale transient notice strings when locale changes so
     // an earlier Chinese message (e.g. clipboard error) never persists in English mode.
-    setStatusMessage("");
-    setStatusIsError(false);
     setActionNotice(null);
-  }, [preferences.locale]);
+  }, [preferences.locale, setActionNotice]);
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => { if (!dirtyRef.current) return; event.preventDefault(); event.returnValue = ""; };
     window.addEventListener("beforeunload", onBeforeUnload);
@@ -239,7 +262,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     };
   }, []);
 
-  const setStatus = useCallback((text: string, isError = false) => { setStatusMessage(text); setStatusIsError(isError); }, []);
+  const setStatus = useCallback((_text: string, _isError = false) => {}, []);
 
   const {
     quotaRefreshing,
@@ -302,18 +325,21 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     }
     presetMetaRef.current = createInitialAutoPresetMeta();
     subLinkSnapshotRef.current = null;
+    pendingDerivedDraftRef.current = null;
     dirtyRef.current = false;
+    const nextDraft = createDraftFromGateway(next, defaultEntryKind);
+    draftRef.current = nextDraft;
+    if (!next) setCreateBaseline(nextDraft);
     setTesting(false); setTestingProtocol(null); setSelected(next); setCreating(!next);
     setPendingKeyReuseConfirm(null);
-    setDraft(createDraftFromGateway(next, defaultEntryKind));
-    setCreateDirty(false); setDraftChangeToken((n) => n + 1);
+    replacePageDraft(nextDraft);
     setActionNotice(null); setTestResult(null);
     setApiKeyEditSeq(0); setProxyCredEditSeq(0);
     if (!preserveLayout) {
       setMobileView("detail");
       setDesktopMode((prev) => (prev === "list" ? "split" : prev));
     }
-  }, [resetQuotaUi, resetSubscriptionUi]);
+  }, [replacePageDraft, resetQuotaUi, resetSubscriptionUi, setActionNotice]);
 
   const startDerivedGroup = useCallback((provider: GatewayListItem) => {
     if (exitTimerRef.current !== null) {
@@ -321,8 +347,9 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       exitTimerRef.current = null;
     }
     editorGenRef.current += 1;
+    const nextGen = editorGenRef.current;
     createSeqRef.current += 1;
-    setEditorGen(editorGenRef.current);
+    setEditorGen(nextGen);
     setCreateExiting(false);
     testGenRef.current += 1;
     resetQuotaUi();
@@ -331,6 +358,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     presetMetaRef.current = createInitialAutoPresetMeta();
     subLinkSnapshotRef.current = null;
     const existingIds = new Set(listStateRef.current.gateways.map((g) => g.id));
+    const emptyGroup = createDraftFromGateway(undefined, "group");
     const derived = createDerivedGroupDraftFromProvider(
       provider,
       existingIds,
@@ -338,21 +366,20 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     );
     dirtyRef.current = true;
     draftRef.current = derived;
+    pendingDerivedDraftRef.current = { entityKey: `create:${nextGen}`, draft: derived };
+    setCreateBaseline(emptyGroup);
     setTesting(false);
     setTestingProtocol(null);
     setSelected(undefined);
     setCreating(true);
     setPendingKeyReuseConfirm(null);
-    setDraft(derived);
-    setCreateDirty(true);
-    setDraftChangeToken((n) => n + 1);
     setActionNotice(null);
     setTestResult(null);
     setApiKeyEditSeq(0);
     setProxyCredEditSeq(0);
     setMobileView("detail");
     setDesktopMode((prev) => (prev === "list" ? "split" : prev));
-  }, [resetQuotaUi, resetSubscriptionUi]);
+  }, [resetQuotaUi, resetSubscriptionUi, setActionNotice]);
 
   const handleResetDraft = useCallback(() => {
     if (creatingRef.current || !selectedRef.current) return;
@@ -360,14 +387,13 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     subLinkSnapshotRef.current = null;
     presetMetaRef.current = createInitialAutoPresetMeta();
     draftRef.current = base;
-    setDraft(base);
-    setDraftChangeToken((n) => n + 1);
+    resetPageDraft();
     setApiKeyEditSeq((n) => n + 1);
     setProxyCredEditSeq((n) => n + 1);
     setSecretResetTick((n) => n + 1);
     setPendingKeyReuseConfirm(null);
     setActionNotice(null);
-  }, [setActionNotice]);
+  }, [resetPageDraft, setActionNotice]);
 
   const clearSelection = useCallback(() => {
     if (exitTimerRef.current !== null) {
@@ -377,6 +403,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     editorGenRef.current += 1;
     createSeqRef.current += 1;
     preCreateRef.current = null;
+    pendingDerivedDraftRef.current = null;
     setEditorGen(editorGenRef.current);
     setCreateExiting(false);
     testGenRef.current += 1;
@@ -385,19 +412,20 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     presetMetaRef.current = createInitialAutoPresetMeta();
     subLinkSnapshotRef.current = null;
     dirtyRef.current = false;
+    const blank = createDraftFromGateway();
+    draftRef.current = blank;
+    setCreateBaseline(blank);
     setTesting(false);
     setTestingProtocol(null);
     setPendingKeyReuseConfirm(null);
     setSelected(undefined);
     setCreating(false);
-    setDraft(createDraftFromGateway());
-    setCreateDirty(false);
-    setDraftChangeToken((n) => n + 1);
+    replacePageDraft(blank);
     setActionNotice(null);
     setTestResult(null);
     setApiKeyEditSeq(0); setProxyCredEditSeq(0);
     setMobileView("list");
-  }, [resetQuotaUi, resetSubscriptionUi]);
+  }, [replacePageDraft, resetQuotaUi, resetSubscriptionUi, setActionNotice]);
 
   const cancelCreate = useCallback(
     (after?: () => void) => {
@@ -740,15 +768,13 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       }
       const reconciled = reconcileDraftApiKeyDestination(prev, rawNext);
       draftRef.current = reconciled.draft;
-      setDraft(reconciled.draft);
+      setPageDraft(reconciled.draft);
       if (reconciled.clearedApiKey) {
         setApiKeyEditSeq((n) => n + 1);
         setSecretResetTick((n) => n + 1);
       }
-      setDraftChangeToken((n) => n + 1);
-      if (creatingRef.current) setCreateDirty(true);
     },
-    [],
+    [setPageDraft],
   );
 
   const applyAdapterToDraft = useCallback(
@@ -756,8 +782,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       testGenRef.current += 1;
       setTesting(false);
       setTestResult(null);
-      setDraftChangeToken((n) => n + 1);
-      if (creatingRef.current) setCreateDirty(true);
       const prev = draftRef.current;
       let candidate: GatewayDraft;
       if (mode === "preset" && preset) {
@@ -782,7 +806,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         forceClearOnAdapterChange: true,
       });
       draftRef.current = reconciled.draft;
-      setDraft(reconciled.draft);
+      setPageDraft(reconciled.draft);
       if (creatingRef.current && reconciled.draft.id !== prev.id) {
         setPresetResetTick((n) => n + 1);
       }
@@ -791,7 +815,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         setSecretResetTick((n) => n + 1);
       }
     },
-    [],
+    [setPageDraft],
   );
 
   const handleAdapterChange = useCallback(
@@ -924,26 +948,32 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       }
       const nextBase = createDraftFromGateway(savedWithCache, savedWithCache.entryKind);
       const sections = savedWithCache.entryKind === "group" ? GROUP_SECTIONS : PROVIDER_SECTIONS;
-      setSelected(savedWithCache);
-      setDraft((prev) => {
-        let next = nextBase;
-        for (const s of sections) {
-          if (!isGatewaySectionEqual(s, prev, submittedDraft)) {
-            next = copyGatewaySection(next, prev, s);
-          }
+      const latestDraft = draftRef.current;
+      let mergedDraft = nextBase;
+      let hasPostSubmitEdit = false;
+      for (const s of sections) {
+        if (!isGatewaySectionEqual(s, latestDraft, submittedDraft)) {
+          mergedDraft = copyGatewaySection(mergedDraft, latestDraft, s);
+          hasPostSubmitEdit = true;
         }
-        return next;
-      });
-      setDraftChangeToken((n) => n + 1);
+      }
+      setSelected(savedWithCache);
+      draftRef.current = mergedDraft;
+      if (hasPostSubmitEdit) {
+        commitPageDraft(nextBase, draftEntityKeyRef.current);
+        setPageDraft(mergedDraft);
+      } else {
+        replacePageDraft(nextBase);
+      }
       setActionNotice({ tone: "ok", text: gt("gate.ctrl.savedNotice", { label }) });
       setStatus(gt("gate.ctrl.savedStatus", { label }));
       void refresh(true);
     },
-    [notifyMatchingPendingIdentities, refresh, setActionNotice, setStatus],
+    [commitPageDraft, notifyMatchingPendingIdentities, refresh, replacePageDraft, setActionNotice, setPageDraft, setStatus],
   );
 
   const handleSave = useCallback(async (options?: { onCreated?: (saved: GatewayListItem) => void }) => {
-    if (!bridge || saving) return;
+    if (!bridge || saving || createExitingRef.current) return;
     if (!creatingRef.current && selectedRef.current?.entryKind === "external") return;
     const saveGen = editorGenRef.current;
     const wasCreating = creatingRef.current;
@@ -982,7 +1012,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
           return;
         }
         dirtyRef.current = false;
-        setCreateDirty(false);
         await refresh(false);
         if (!stillActive()) {
           setStatus(gt("gate.ctrl.created", { label, name: saved.name }));
@@ -1439,7 +1468,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setPendingKeyReuseConfirm(null);
     if (dirtyRef.current) {
       dirtyRef.current = false;
-      setCreateDirty(false);
       if (creatingRef.current) {
         if (action) action();
         else clearSelection();
@@ -1482,7 +1510,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     sectionDirty, draftChangeToken,
     desktopMode, setDesktopMode, mobileView, setMobileView,
     usageRefreshSeq, setUsageRefreshSeq, secretResetTick, bumpSecretResetTick,
-    lastSync, statusMessage, statusIsError, setStatus, setActionNotice, testResult, clearTestResult,
+    lastSync, setStatus, setActionNotice, testResult, clearTestResult,
     refreshing, loadedOnce, saving, testing, testingProtocol, mergeCandidates, quotaRefreshing, quotaRefreshingIds, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     deleteTarget, setDeleteTarget, deleting,
     pendingDiscard, setPendingDiscard, requestDiscard, confirmDiscard,

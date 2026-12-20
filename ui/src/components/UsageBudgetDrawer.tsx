@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
+  ActionableErrorNotice,
   Button,
+  ConfirmDialog,
   Field,
   fmtBudgetUsd,
   fmtCompactTokens,
@@ -13,7 +15,7 @@ import {
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayUsageBudgetConfig, GatewayUsageBudgetStatus } from "../../../src/contract.js";
-import { errorText } from "../gateway-draft.js";
+import { errorText, gateErrorOverrides } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 
 export interface UsageBudgetDrawerProps {
@@ -23,11 +25,21 @@ export interface UsageBudgetDrawerProps {
   onSaved: () => void;
 }
 
-function parseOptionalNonNeg(raw: string): { ok: true; value: number | null } | { ok: false; message: string } {
+type BudgetFieldKey = "dailyUsd" | "monthlyUsd" | "dailyTokens" | "monthlyTokens";
+
+function parseOptionalNonNeg(
+  raw: string,
+  opts?: { integer?: boolean },
+): { ok: true; value: number | null } | { ok: false; message: string } {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true, value: null };
   const num = Number(trimmed);
-  if (!Number.isFinite(num) || num < 0) return { ok: false, message: gt("gate.budget.invalidNum") };
+  if (!Number.isFinite(num) || num < 0) {
+    return { ok: false, message: opts?.integer ? gt("gate.budget.invalidInt") : gt("gate.budget.invalidNum") };
+  }
+  if (opts?.integer && !Number.isInteger(num)) {
+    return { ok: false, message: gt("gate.budget.invalidInt") };
+  }
   return { ok: true, value: num };
 }
 
@@ -40,15 +52,27 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
   const [monthlyUsd, setMonthlyUsd] = useState("");
   const [dailyTokens, setDailyTokens] = useState("");
   const [monthlyTokens, setMonthlyTokens] = useState("");
+  const [baselineLoaded, setBaselineLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [fieldErrors, setFieldErrors] = useState<Partial<Record<"dailyUsd" | "monthlyUsd" | "dailyTokens" | "monthlyTokens", string>>>({});
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<BudgetFieldKey, string>>>({});
   const initRef = useRef({ dailyUsd: "", monthlyUsd: "", dailyTokens: "", monthlyTokens: "" });
+  const editedFieldsRef = useRef<Set<BudgetFieldKey>>(new Set());
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setDiscardConfirmOpen(false);
+      return;
+    }
     let cancelled = false;
+    editedFieldsRef.current.clear();
     setFieldErrors({});
-    const apply = (cfg?: GatewayUsageBudgetConfig) => {
+    setLoadError(null);
+    setDiscardConfirmOpen(false);
+
+    const applyBaseline = (cfg?: GatewayUsageBudgetConfig, respectEdited = false) => {
       if (cancelled) return;
       const next = {
         dailyUsd: cfg?.dailyUsd != null ? String(cfg.dailyUsd) : "",
@@ -57,21 +81,39 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
         monthlyTokens: cfg?.monthlyTokens != null ? String(cfg.monthlyTokens) : "",
       };
       initRef.current = next;
-      setDailyUsd(next.dailyUsd);
-      setMonthlyUsd(next.monthlyUsd);
-      setDailyTokens(next.dailyTokens);
-      setMonthlyTokens(next.monthlyTokens);
+      if (!respectEdited || !editedFieldsRef.current.has("dailyUsd")) setDailyUsd(next.dailyUsd);
+      if (!respectEdited || !editedFieldsRef.current.has("monthlyUsd")) setMonthlyUsd(next.monthlyUsd);
+      if (!respectEdited || !editedFieldsRef.current.has("dailyTokens")) setDailyTokens(next.dailyTokens);
+      if (!respectEdited || !editedFieldsRef.current.has("monthlyTokens")) setMonthlyTokens(next.monthlyTokens);
+      if (cfg) {
+        setBaselineLoaded(true);
+        setLoadError(null);
+      }
     };
-    apply(status?.config);
+
+    if (status?.config) {
+      applyBaseline(status.config, false);
+    } else {
+      setBaselineLoaded(false);
+      applyBaseline(undefined, false);
+    }
     if (!bridge) return;
     void bridge
       .invoke<GatewayUsageBudgetConfig>("gateway.usage.budget.get", {})
-      .then(apply)
-      .catch(() => undefined);
+      .then((cfg) => {
+        applyBaseline(cfg, true);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (!status?.config) {
+          setBaselineLoaded(false);
+          setLoadError(err);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [bridge, open, status?.config]);
+  }, [bridge, open, reloadSeq, status?.config]);
 
   const hasDraft =
     dailyUsd !== initRef.current.dailyUsd ||
@@ -79,19 +121,33 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
     dailyTokens !== initRef.current.dailyTokens ||
     monthlyTokens !== initRef.current.monthlyTokens;
 
+  const requestClose = () => {
+    if (saving) return;
+    if (hasDraft) {
+      setDiscardConfirmOpen(true);
+      return;
+    }
+    onClose();
+  };
+
   const handleSave = async () => {
-    if (!bridge || saving) return;
-    const nextErrors: Partial<Record<"dailyUsd" | "monthlyUsd" | "dailyTokens" | "monthlyTokens", string>> = {};
+    if (!bridge || saving || !baselineLoaded) return;
+    const nextErrors: Partial<Record<BudgetFieldKey, string>> = {};
     let firstInvalidId: string | null = null;
+    let firstInvalidMsg: string | null = null;
     const tryParse = (
-      key: "dailyUsd" | "monthlyUsd" | "dailyTokens" | "monthlyTokens",
+      key: BudgetFieldKey,
       raw: string,
       fieldId: string,
+      integer = false,
     ): number | null => {
-      const parsed = parseOptionalNonNeg(raw);
+      const parsed = parseOptionalNonNeg(raw, { integer });
       if (!parsed.ok) {
         nextErrors[key] = parsed.message;
-        if (!firstInvalidId) firstInvalidId = fieldId;
+        if (!firstInvalidId) {
+          firstInvalidId = fieldId;
+          firstInvalidMsg = parsed.message;
+        }
         return null;
       }
       return parsed.value;
@@ -99,12 +155,12 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
     const payload: Omit<GatewayUsageBudgetConfig, "specVersion" | "updatedAt"> = {
       dailyUsd: tryParse("dailyUsd", dailyUsd, `${prefix}-dusd`),
       monthlyUsd: tryParse("monthlyUsd", monthlyUsd, `${prefix}-musd`),
-      dailyTokens: tryParse("dailyTokens", dailyTokens, `${prefix}-dtok`),
-      monthlyTokens: tryParse("monthlyTokens", monthlyTokens, `${prefix}-mtok`),
+      dailyTokens: tryParse("dailyTokens", dailyTokens, `${prefix}-dtok`, true),
+      monthlyTokens: tryParse("monthlyTokens", monthlyTokens, `${prefix}-mtok`, true),
     };
     setFieldErrors(nextErrors);
     if (firstInvalidId) {
-      toast.push({ tone: "error", text: gt("gate.budget.invalidNum") });
+      toast.push({ tone: "error", text: firstInvalidMsg ?? gt("gate.budget.invalidNum") });
       focusFormField(firstInvalidId);
       return;
     }
@@ -121,9 +177,10 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
   };
 
   return (
+    <>
     <LightDialog
       open={open}
-      onClose={onClose}
+      onClose={requestClose}
       closeOnBackdrop={!hasDraft}
       size="sm"
       busy={saving}
@@ -131,10 +188,17 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
       title={gt("gate.budget.title")}
       footer={
         <>
-          <Button size="small" disabled={saving} onClick={onClose}>
+          <Button size="small" disabled={saving} onClick={requestClose}>
             {gt("gate.common.cancel")}
           </Button>
-          <Button size="small" variant="primary" data-action="save-budget" busy={saving} onClick={() => void handleSave()}>
+          <Button
+            size="small"
+            variant="primary"
+            data-action="save-budget"
+            busy={saving}
+            disabled={!baselineLoaded || saving}
+            onClick={() => void handleSave()}
+          >
             {gt("gate.budget.saveBtn")}
           </Button>
         </>
@@ -142,6 +206,14 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
     >
       <div className="sp-form">
         <Notice tone="info" text={gt("gate.budget.info")} />
+        {loadError != null && !baselineLoaded && (
+          <ActionableErrorNotice
+            error={loadError}
+            title={gt("gate.budget.loadErrorTitle")}
+            overrides={gateErrorOverrides()}
+            onRetry={() => setReloadSeq((n) => n + 1)}
+          />
+        )}
 
         {status && (
           <div className="gate-obs-budget-summary">
@@ -182,6 +254,7 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               aria-invalid={fieldErrors.dailyUsd ? "true" : undefined}
               placeholder={gt("gate.common.unlimited")}
               onChange={(e) => {
+                editedFieldsRef.current.add("dailyUsd");
                 setDailyUsd(e.target.value);
                 if (fieldErrors.dailyUsd) setFieldErrors((prev) => ({ ...prev, dailyUsd: undefined }));
               }}
@@ -204,6 +277,7 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               aria-invalid={fieldErrors.monthlyUsd ? "true" : undefined}
               placeholder={gt("gate.common.unlimited")}
               onChange={(e) => {
+                editedFieldsRef.current.add("monthlyUsd");
                 setMonthlyUsd(e.target.value);
                 if (fieldErrors.monthlyUsd) setFieldErrors((prev) => ({ ...prev, monthlyUsd: undefined }));
               }}
@@ -229,6 +303,7 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               aria-invalid={fieldErrors.dailyTokens ? "true" : undefined}
               placeholder={gt("gate.common.unlimited")}
               onChange={(e) => {
+                editedFieldsRef.current.add("dailyTokens");
                 setDailyTokens(e.target.value);
                 if (fieldErrors.dailyTokens) setFieldErrors((prev) => ({ ...prev, dailyTokens: undefined }));
               }}
@@ -251,6 +326,7 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               aria-invalid={fieldErrors.monthlyTokens ? "true" : undefined}
               placeholder={gt("gate.common.unlimited")}
               onChange={(e) => {
+                editedFieldsRef.current.add("monthlyTokens");
                 setMonthlyTokens(e.target.value);
                 if (fieldErrors.monthlyTokens) setFieldErrors((prev) => ({ ...prev, monthlyTokens: undefined }));
               }}
@@ -259,5 +335,19 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
         </div>
       </div>
     </LightDialog>
+    <ConfirmDialog
+      open={open && discardConfirmOpen}
+      title={gt("gate.budget.discardTitle")}
+      text={gt("gate.budget.discardText")}
+      confirmLabel={gt("gate.budget.discardConfirm")}
+      cancelLabel={gt("gate.common.cancel")}
+      danger
+      onCancel={() => setDiscardConfirmOpen(false)}
+      onConfirm={() => {
+        setDiscardConfirmOpen(false);
+        onClose();
+      }}
+    />
+    </>
   );
 }

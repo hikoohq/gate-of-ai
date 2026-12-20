@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { act, createElement } from "react";
+import { act, createElement, Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { build as esbuild } from "esbuild";
 import { DEFAULT_UI_PREFERENCES } from "@hikoo-core/ai-law-contracts";
@@ -31,6 +31,8 @@ function loadBundle() {
           'export { PaperToastProvider, UiBridgeProvider } from "@hikoo-core/ai-weaver-ui/react";',
           'export { ProxyTabView } from "./components/ProxyTabView.tsx";',
           'export { GatewayDetail } from "./components/GatewayDetail.tsx";',
+          'export { UsageBudgetDrawer } from "./components/UsageBudgetDrawer.tsx";',
+          'export { ExternalConfigDialog } from "./components/ExternalConfigDialog.tsx";',
         ].join("\n"),
         resolveDir,
         loader: "ts",
@@ -907,6 +909,298 @@ test("AD (DOM): unsaved nodes show save-first probe hints, bottom save bar promp
     assert.equal(fourPartProtocolOption("socks5"), "socks5");
     assert.equal(fourPartProtocolOption("socks5h"), "socks5");
     assert.equal(fourPartProtocolOption("http"), "http");
+  } finally {
+    i18n.set(prevLocale);
+  }
+});
+
+test("Wave B M1 + M7 (DOM): clean saved GatewayDetail stabilizes without render loop and createExiting blocks save", async () => {
+  const {
+    EMPTY_NETWORK_ROUTING,
+    GatewayDetail,
+    PaperToastProvider,
+    UiBridgeProvider,
+    createDraftFromGateway,
+    i18n,
+  } = await loadBundle();
+  const prevLocale = i18n.get();
+  i18n.set("zh-CN");
+  try {
+    await withFakeDom(async ({ container }) => {
+      const { bridge } = makeBridge();
+      const selected = {
+        id: "anthropic-clean",
+        name: "Anthropic Clean",
+        entryKind: "provider",
+        protocol: "anthropic-messages",
+        upstreamUrl: "https://api.anthropic.com",
+        authMode: "api-key",
+        apiKeyConfigured: true,
+        userTags: [],
+        document: {
+          specVersion: "1",
+          name: "Anthropic Clean",
+          protocol: "anthropic-messages",
+          upstreamUrl: "https://api.anthropic.com",
+        },
+      };
+      const baseDraft = createDraftFromGateway(selected, "provider");
+      const cleanSectionDirty = {
+        connBasic: false, connAuth: false, proxy: false, models: false, headers: false, tags: false,
+        groupBasic: false, groupRoutes: false, groupFailover: false,
+      };
+      let commits = 0;
+      let saveCalls = 0;
+      const root = createRoot(container);
+      const makeDetailProps = (overrides = {}) => ({
+        active: true,
+        secretResetTick: 0,
+        editorKey: "ed-clean",
+        creating: false,
+        createExiting: false,
+        selected,
+        allGateways: [selected],
+        allUserTags: [],
+        draft: baseDraft,
+        dirty: false,
+        sectionDirty: cleanSectionDirty,
+        draftChangeToken: 0,
+        routing: EMPTY_NETWORK_ROUTING,
+        adapters: [],
+        subscriptionTargets: [],
+        subscriptionStatus: null,
+        subscriptionLoading: false,
+        subscriptionBusy: null,
+        onSubscriptionStart: () => {},
+        onSubscriptionCancel: () => {},
+        onSubscriptionLogout: () => {},
+        diagnostics: [],
+        proxyStatus: { running: true, port: 18321, actualPort: 18321, configuredPort: 18321, activeLeases: 0, inFlight: 0 },
+        testResult: null,
+        onDismissTestResult: () => {},
+        saving: false,
+        testing: false,
+        testingProtocol: null,
+        quotaRefreshing: false,
+        quotaRefreshingIds: new Set(),
+        onRefreshQuota: () => {},
+        onRefreshProviderQuota: () => {},
+        onRefreshPoolProviders: () => {},
+        apiKeyEditSeq: 0,
+        proxyCredEditSeq: 0,
+        onOpenGlobalProxy: () => {},
+        onOpenUsageTab: () => {},
+        onReset: () => {},
+        onTest: () => {},
+        onSave: () => { saveCalls += 1; },
+        onDelete: () => {},
+        onDraftChange: () => {},
+        onAdapterChange: () => {},
+        collectRemoteDraft: () => ({ document: {} }),
+        onModelsFetched: () => {},
+        onPickDefault: () => {},
+        onPickMapping: () => {},
+        onStatus: () => {},
+        onHealthResetDone: () => {},
+        onCooldownExpired: () => {},
+        onHealthError: () => {},
+        ...overrides,
+      });
+      const renderTree = async (overrides = {}) => {
+        await act(async () => {
+          root.render(
+            createElement(
+              UiBridgeProvider,
+              { bridge, scrollbars: "native" },
+              createElement(
+                PaperToastProvider,
+                null,
+                createElement(
+                  Profiler,
+                  { id: "gw-clean", onRender: () => { commits += 1; } },
+                  createElement(GatewayDetail, makeDetailProps(overrides)),
+                ),
+              ),
+            ),
+          );
+          await flush();
+        });
+      };
+      try {
+        // M1: clean saved provider opens stably with zero update loop
+        await renderTree();
+        assert.ok(commits <= 4, `clean saved GatewayDetail must stabilize (commits=${commits})`);
+        const beforeRerender = commits;
+        await renderTree();
+        assert.ok(commits - beforeRerender <= 2, "no-change re-render stays stable");
+
+        // M7: createExiting disables PageSaveBar, marks shell inert, and yields 0 save calls
+        const createDraft = { ...baseDraft, id: "new-provider" };
+        await renderTree({
+          creating: true,
+          createExiting: true,
+          selected: undefined,
+          allGateways: [],
+          draft: createDraft,
+          dirty: true,
+        });
+        const saveBtn = container.findAll((el) => el.getAttribute("data-action") === "page-save")[0];
+        assert.ok(saveBtn, "create save button should exist");
+        assert.equal(saveBtn.disabled, true, "save button must be disabled while createExiting=true");
+        const editorEl = container.findAll((el) => el.id === "gateway-editor")[0];
+        assert.equal(editorEl?.inert, true, "exiting create shell must be inert");
+        await act(async () => {
+          reactProps(saveBtn).onClick?.();
+          await flush();
+        });
+        assert.equal(saveCalls, 0, "clicking save while createExiting=true must trigger 0 saves");
+      } finally {
+        await act(async () => { root.unmount(); });
+      }
+    });
+  } finally {
+    i18n.set(prevLocale);
+  }
+});
+
+test("Wave B M4 + M5 (DOM): ExternalConfigDialog requires ConfirmDialog on remove; UsageBudgetDrawer guards baseline, late responses, and integer tokens", async () => {
+  const {
+    ExternalConfigDialog,
+    PaperToastProvider,
+    UiBridgeProvider,
+    UsageBudgetDrawer,
+    i18n,
+  } = await loadBundle();
+  const prevLocale = i18n.get();
+  i18n.set("zh-CN");
+  try {
+    await withFakeDom(async ({ container }) => {
+      let resolveBudgetGet;
+      const { bridge, calls } = makeBridge((method) => {
+        if (method === "gateways.externalConfig.list") {
+          return {
+            path: "/tmp/ext.json",
+            managedEntries: [{ id: "demo-model", protocol: "openai-chat", url: "http://127.0.0.1:18321/v1" }],
+          };
+        }
+        if (method === "gateways.externalConfig.preview") {
+          return { path: "/tmp/ext.json", managedEntries: [{ id: "demo-model", protocol: "openai-chat", url: "http://127.0.0.1:18321/v1" }], json: "{}" };
+        }
+        if (method === "gateway.usage.budget.get") {
+          return new Promise((resolve) => {
+            resolveBudgetGet = resolve;
+          });
+        }
+        return {};
+      });
+      const root = createRoot(container);
+      const doc = container.ownerDocument;
+      try {
+        // M4: ExternalConfigDialog remove asks ConfirmDialog; Cancel performs 0 writes
+        await act(async () => {
+          root.render(
+            createElement(
+              UiBridgeProvider,
+              { bridge, scrollbars: "native" },
+              createElement(
+                PaperToastProvider,
+                null,
+                createElement(ExternalConfigDialog, {
+                  open: true,
+                  groupId: "grp-1",
+                  groupName: "Group 1",
+                  keys: [{ id: "k1", name: "Key 1", prefix: "hk_1", enabled: true, createdAt: "2026-01-01T00:00:00Z" }],
+                  availableModels: ["demo-model"],
+                  onClose: () => {},
+                  onCreateDefaultKey: async () => null,
+                  onJumpPortConfig: () => {},
+                  onStatus: () => {},
+                }),
+              ),
+            ),
+          );
+          await flush();
+        });
+        const removeBtn = doc.body.findAll((el) => el.tagName === "BUTTON" && el.textContent === "移除")[0];
+        assert.ok(removeBtn, "Remove button must render for managed external config entry");
+        await act(async () => {
+          reactProps(removeBtn).onClick();
+          await flush();
+        });
+        assert.equal(
+          calls.filter((c) => c.method === "gateways.externalConfig.remove").length,
+          0,
+          "clicking Remove must not invoke remove RPC before confirmation",
+        );
+        const confirmDialog = doc.body.findAll((el) => el.getAttribute("role") === "alertdialog")[0];
+        assert.ok(confirmDialog, "ConfirmDialog must open on remove click");
+        assert.match(confirmDialog.textContent, /demo-model/);
+        const cancelConfirmBtn = confirmDialog.findAll((el) => el.tagName === "BUTTON" && el.textContent === "取消")[0];
+        await act(async () => {
+          reactProps(cancelConfirmBtn).onClick();
+          await flush();
+        });
+        assert.equal(
+          calls.filter((c) => c.method === "gateways.externalConfig.remove").length,
+          0,
+          "cancelling ConfirmDialog must perform 0 remove RPCs",
+        );
+
+        // M5: UsageBudgetDrawer disables save without baseline, keeps user edits on late budget.get, rejects decimal tokens
+        await act(async () => {
+          root.render(
+            createElement(
+              UiBridgeProvider,
+              { bridge, scrollbars: "native" },
+              createElement(
+                PaperToastProvider,
+                null,
+                createElement(UsageBudgetDrawer, {
+                  open: true,
+                  status: undefined,
+                  onClose: () => {},
+                  onSaved: () => {},
+                }),
+              ),
+            ),
+          );
+          await flush();
+        });
+        const saveBudgetBtn = doc.body.findAll((el) => el.getAttribute("data-action") === "save-budget")[0];
+        assert.ok(saveBudgetBtn);
+        assert.equal(saveBudgetBtn.disabled, true, "Save budget must stay disabled before baseline loads");
+        const dusdInput = doc.body.findAll((el) => el.id && el.id.endsWith("-dusd"))[0];
+        const dtokInput = doc.body.findAll((el) => el.id && el.id.endsWith("-dtok"))[0];
+        await act(async () => {
+          reactProps(dusdInput).onChange({ target: { value: "99" } });
+          await flush();
+        });
+        await act(async () => {
+          resolveBudgetGet({ dailyUsd: 10, monthlyUsd: 200, dailyTokens: 5000, monthlyTokens: null });
+          await flush();
+        });
+        assert.equal(dusdInput.value, "99", "late budget.get must not overwrite user-edited dailyUsd");
+        assert.equal(dtokInput.value, "5000", "untouched dailyTokens still hydrates from budget.get");
+        assert.equal(doc.body.findAll((el) => el.getAttribute("data-action") === "save-budget")[0].disabled, false);
+
+        // Decimal token input must be rejected (0 save RPC)
+        await act(async () => {
+          reactProps(dtokInput).onChange({ target: { value: "12.5" } });
+          await flush();
+        });
+        await act(async () => {
+          reactProps(doc.body.findAll((el) => el.getAttribute("data-action") === "save-budget")[0]).onClick();
+          await flush();
+        });
+        assert.equal(
+          calls.filter((c) => c.method === "gateway.usage.budget.save").length,
+          0,
+          "decimal token cap must be rejected before RPC",
+        );
+      } finally {
+        await act(async () => { root.unmount(); });
+      }
+    });
   } finally {
     i18n.set(prevLocale);
   }

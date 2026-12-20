@@ -3,6 +3,7 @@ import type { GatewayProtocol } from "@hikoo-core/ai-law-contracts";
 import {
   ActionableErrorNotice,
   Button,
+  ConfirmDialog,
   Field,
   LightDialog,
   Notice,
@@ -576,11 +577,23 @@ export function ExternalConfigDialog({
     }
   };
 
-  const handleRemoveEntry = async (entryId: string) => {
+  const [pendingRemove, setPendingRemove] = useState<{
+    client: ExternalConfigClient;
+    clientLabel: string;
+    entry: ExternalConfigManagedEntry;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open) setPendingRemove(null);
+  }, [open]);
+
+  const handleRemoveEntry = async (
+    entryId: string,
+    targetClient: ExternalConfigClient,
+    targetLabel: string,
+  ) => {
     if (!bridge || busy || listLoading) return;
     const scope = clientScopeRef.current;
-    const targetClient = client;
-    const targetMeta = clientMeta;
     setRemovingId(entryId);
     if (entryId === modelId.trim()) resetProbeState();
     try {
@@ -589,7 +602,7 @@ export function ExternalConfigDialog({
         modelId: entryId,
       });
       if (res.removed) {
-        const msg = gt("gate.extcfg.removedStatus", { label: targetMeta.label, path: res.path, id: entryId });
+        const msg = gt("gate.extcfg.removedStatus", { label: targetLabel, path: res.path, id: entryId });
         onStatus(msg);
         if (scope === clientScopeRef.current) {
           toast.push({ tone: "ok", title: gt("gate.extcfg.removedNoticeTitle"), text: msg });
@@ -1107,7 +1120,13 @@ export function ExternalConfigDialog({
                         variant="quiet"
                         busy={removingId === entry.id}
                         disabled={listLoading || (busy && removingId !== entry.id)}
-                        onClick={() => void handleRemoveEntry(entry.id)}
+                        onClick={() =>
+                          setPendingRemove({
+                            client,
+                            clientLabel: clientMeta.label,
+                            entry,
+                          })
+                        }
                       >
                         {gt("gate.common.remove")}
                       </Button>
@@ -1377,6 +1396,32 @@ export function ExternalConfigDialog({
           </div>
         )}
       </div>
+      <ConfirmDialog
+        open={open && pendingRemove !== null}
+        title={gt("gate.extcfg.removeConfirmTitle")}
+        text={
+          pendingRemove
+            ? gt("gate.extcfg.removeConfirmText", {
+                label: pendingRemove.clientLabel,
+                id: pendingRemove.entry.id,
+              })
+            : ""
+        }
+        confirmLabel={gt("gate.common.remove")}
+        cancelLabel={gt("gate.common.cancel")}
+        danger
+        busy={removingId !== null}
+        onCancel={() => {
+          if (!removingId) setPendingRemove(null);
+        }}
+        onConfirm={() => {
+          const target = pendingRemove;
+          if (!target || removingId) return;
+          void handleRemoveEntry(target.entry.id, target.client, target.clientLabel).finally(() => {
+            setPendingRemove(null);
+          });
+        }}
+      />
     </LightDialog>
   );
 }
