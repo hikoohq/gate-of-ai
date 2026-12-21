@@ -26,6 +26,7 @@ function loadGateUiBundle() {
           'export * from "./gateway-draft.ts";',
           'export { gt } from "./i18n.ts";',
           'export { i18n } from "@hikoo-core/ai-weaver-ui";',
+          'export { parseProviderProtoTabId } from "./components/GatewayDetail.tsx";',
           'export { ProviderPresetWall } from "./components/ProviderPresetWall.tsx";',
           'export { GatewayConnectionAuthForm } from "./components/GatewayConnectionAuthForm.tsx";',
         ].join("\n"),
@@ -90,6 +91,26 @@ const SAMPLE_SUB_TARGETS = [
     protocols: ["openai-responses"],
   },
 ];
+
+test("provider validation targets resolve to their protocol tabs", async () => {
+  const { parseProviderProtoTabId } = await loadGateUiBundle();
+  const tabs = ["openai-chat", "openai-responses", "anthropic-messages"];
+  assert.deepEqual([...tabs.map(tab => parseProviderProtoTabId(`conn:proto:${tab}`)), parseProviderProtoTabId("meta")],
+    [...tabs, null]);
+});
+
+test("English provider presets preserve custom labels and other brands", async t => {
+  const { formatProviderAdapterDisplayName, i18n } = await loadGateUiBundle();
+  const previous = i18n.get();
+  t.after(() => i18n.set(previous));
+  i18n.set("en");
+  const presets = [SAMPLE_ADAPTERS[2], { ...SAMPLE_ADAPTERS[1], name: "Ollama（本地）" },
+    { id: "lmstudio", name: "LM Studio（本地）", source: "builtin" }, { id: "vllm", name: "vLLM（本地）", source: "builtin" }];
+  assert.deepEqual(presets.map(formatProviderAdapterDisplayName),
+    ["OpenAI Compatible (Generic)", "Ollama (Local)", "LM Studio (Local)", "vLLM (Local)"]);
+  assert.deepEqual([{ id: "ollama", name: "My Ollama", source: "local" }, SAMPLE_ADAPTERS[0]].map(formatProviderAdapterDisplayName),
+    ["My Ollama", "OpenAI"]);
+});
 
 test("TODO #10 classifyProviderAuthProfile separates subscription, official-cloud, local-no-key, and generic-custom", async () => {
   const mod = await loadGateUiBundle();

@@ -154,6 +154,7 @@ export interface ProtocolEndpointsCardProps {
   apiKeyEditSeq: number;
   proxyCredEditSeq: number;
   urlError?: { protocol: GatewayProtocol; message: string; seq: number } | null;
+  focusProtocolReq?: { protocol: GatewayProtocol; seq: number } | null;
   urlFieldIdPrefix?: string;
   onClearUrlError?: () => void;
   onDraftChange: DraftUpdater;
@@ -177,6 +178,7 @@ export function ProtocolEndpointsCard({
   apiKeyEditSeq,
   proxyCredEditSeq,
   urlError,
+  focusProtocolReq,
   urlFieldIdPrefix,
   onClearUrlError,
   onDraftChange,
@@ -204,6 +206,11 @@ export function ProtocolEndpointsCard({
       focusFormField(`${idPrefix}-url-${urlError.protocol}`);
     });
   }, [idPrefix, urlError?.protocol, urlError?.seq]);
+
+  useEffect(() => {
+    if (!focusProtocolReq) return;
+    setActiveProto(focusProtocolReq.protocol);
+  }, [focusProtocolReq?.protocol, focusProtocolReq?.seq]);
 
   const isSubscription = draft.authMode === "subscription";
   const effectiveProto: GatewayProtocol = isSubscription ? draft.protocol : activeProto;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import { PopoverPortal, useAnchoredPopover, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
-import type { ProviderAdapterInfo } from "../gateway-draft.js";
+import { formatProviderAdapterDisplayName, type ProviderAdapterInfo } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 
 const PROTOCOL_SHORT: Record<GatewayProtocol, string> = {
@@ -67,10 +67,10 @@ export function AdapterSelector({
       { value: "", label: gt("gate.adapter.autoLabel"), description: gt("gate.adapter.autoDesc") },
       ...adapters.map((adapter) => ({
         value: adapter.id,
-        label: adapter.name,
+        label: formatProviderAdapterDisplayName(adapter),
         description: `${adapter.id} · ${adapter.supportedProtocols.map((p) => PROTOCOL_SHORT[p] ?? p).join(" / ")}${quotaSuffix(adapter)}`,
         isLocal: adapter.source === "local",
-        searchExtra: `${adapter.description ?? ""} ${adapter.source === "local" ? customSearchTokens : ""}`,
+        searchExtra: `${adapter.name} ${adapter.description ?? ""} ${adapter.source === "local" ? customSearchTokens : ""}`,
       })),
     ];
     if (value && !items.some((item) => item.value === value)) {

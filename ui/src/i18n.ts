@@ -206,6 +206,8 @@ export const GATE_MESSAGES = {
   "gate.net.byRuleNode": { "zh-CN": "按规则 ({node})", en: "By rule ({node})" },
   "gate.net.autoMatch": { "zh-CN": "按出口路由自动匹配", en: "Auto-match egress rules" },
   "gate.preset.ollama": { "zh-CN": "Ollama（本地）", en: "Ollama (Local)" },
+  "gate.preset.lmstudio": { "zh-CN": "LM Studio（本地）", en: "LM Studio (Local)" },
+  "gate.preset.vllm": { "zh-CN": "vLLM（本地）", en: "vLLM (Local)" },
   "gate.preset.genericOpenai": { "zh-CN": "OpenAI 兼容（通用）", en: "OpenAI Compatible (Generic)" },
   "gate.preset.telegram": { "zh-CN": "渠道 · Telegram", en: "Channel · Telegram" },
   "gate.preset.whatsapp": { "zh-CN": "渠道 · WhatsApp", en: "Channel · WhatsApp" },

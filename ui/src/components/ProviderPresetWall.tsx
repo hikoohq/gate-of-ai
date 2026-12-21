@@ -9,7 +9,11 @@ import {
   useUiLocale,
   type PaperSegmentedOption,
 } from "@hikoo-core/ai-weaver-ui/react";
-import type { ProviderAdapterInfo, SubscriptionTargetInfo } from "../gateway-draft.js";
+import {
+  formatProviderAdapterDisplayName,
+  type ProviderAdapterInfo,
+  type SubscriptionTargetInfo,
+} from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 
 const PROTOCOL_BADGE: Record<GatewayProtocol, string> = {
@@ -101,13 +105,14 @@ export function ProviderPresetWall({
       const regions = (adapter.regionalEndpoints ?? []).map((r) => `${r.label} ${r.upstreamUrl}`).join(" ");
       const protos = adapter.supportedProtocols.map((p) => `${p} ${PROTOCOL_BADGE[p] ?? ""}`).join(" ");
       const customExtra = adapter.source === "local" ? `${gt("gate.adapter.customTag")} custom local` : "";
-      const hay = `${adapter.name} ${adapter.id} ${adapter.description ?? ""} ${adapter.defaultUpstreamUrl ?? ""} ${protos} ${regions} ${customExtra}`.toLocaleLowerCase();
+      const displayName = formatProviderAdapterDisplayName(adapter);
+      const hay = `${displayName} ${adapter.name} ${adapter.id} ${adapter.description ?? ""} ${adapter.defaultUpstreamUrl ?? ""} ${protos} ${regions} ${customExtra}`.toLocaleLowerCase();
       return hay.includes(q);
     });
     const customList = matched.filter((a) => a.source === "local");
     const restList = matched.filter((a) => a.source !== "local");
     return [...customList, ...restList];
-  }, [adapters, effectiveFilter, query]);
+  }, [adapters, effectiveFilter, locale, query]);
 
   const sourceOptions = useMemo<readonly PaperSegmentedOption<ProviderSourceMode>[]>(() => {
     void locale;
@@ -148,7 +153,7 @@ export function ProviderPresetWall({
             <StatusBadge tone="ok" plain>{selectedSub.displayName}</StatusBadge>
           ) : undefined
         ) : selected ? (
-          <StatusBadge tone="ok" plain>{selected.name}</StatusBadge>
+          <StatusBadge tone="ok" plain>{formatProviderAdapterDisplayName(selected)}</StatusBadge>
         ) : undefined
       }
     >
@@ -275,8 +280,9 @@ export function ProviderPresetWall({
                 const endpointText = hostPreview(adapter.defaultUpstreamUrl, adapter.id);
                 const quotaTag = quotaModeShort(adapter.quotaMode);
                 const regionCount = adapter.regionalEndpoints?.length ?? 0;
+                const displayName = formatProviderAdapterDisplayName(adapter);
                 const tooltipParts = [
-                  adapter.name,
+                  displayName,
                   adapter.supportedProtocols.map((p) => PROTOCOL_BADGE[p] ?? p).join(" / "),
                   quotaTag,
                   regionCount > 1 ? gt("gate.presetWall.regionCount", { count: regionCount }) : null,
@@ -294,7 +300,7 @@ export function ProviderPresetWall({
                   >
                     <span className="gate-preset-tile-head">
                       <span className="gate-preset-tile-title-wrap">
-                        <span className="gate-preset-tile-name">{adapter.name}</span>
+                        <span className="gate-preset-tile-name">{displayName}</span>
                         {adapter.source === "local" && (
                           <span className="gate-adapter-source-pill">{gt("gate.adapter.customTag")}</span>
                         )}
@@ -318,10 +324,10 @@ export function ProviderPresetWall({
           {selected && (
             <p className="gate-preset-wall-note" role="status">
               {isOpenCode
-                ? gt("gate.presetWall.noteOpenCode", { name: selected.name })
+                ? gt("gate.presetWall.noteOpenCode", { name: formatProviderAdapterDisplayName(selected) })
                 : isNoKey
-                  ? gt("gate.presetWall.noteNoKey", { name: selected.name })
-                  : gt("gate.presetWall.noteApiKey", { name: selected.name })}
+                  ? gt("gate.presetWall.noteNoKey", { name: formatProviderAdapterDisplayName(selected) })
+                  : gt("gate.presetWall.noteApiKey", { name: formatProviderAdapterDisplayName(selected) })}
             </p>
           )}
         </div>

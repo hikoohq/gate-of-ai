@@ -28,10 +28,25 @@ import {
   type ProviderAdapterInfo,
   type SubscriptionTargetInfo,
 } from "./gateway-summary.js";
-import { gt } from "./i18n.js";
+import { gt, type GateMessageKey } from "./i18n.js";
 import type { EgressPreset, GatewayVirtualModel } from "./network-types.js";
 
 export * from "./gateway-summary.js";
+
+const LOCALIZED_PRESET_ADAPTER_KEYS: Readonly<Record<string, GateMessageKey>> = {
+  "generic-openai": "gate.preset.genericOpenai",
+  ollama: "gate.preset.ollama",
+  lmstudio: "gate.preset.lmstudio",
+  vllm: "gate.preset.vllm",
+};
+
+export function formatProviderAdapterDisplayName(
+  adapter: Pick<ProviderAdapterInfo, "id" | "name" | "source">,
+): string {
+  if (adapter.source === "local") return adapter.name;
+  const key = LOCALIZED_PRESET_ADAPTER_KEYS[adapter.id];
+  return key ? gt(key) : adapter.name;
+}
 
 export interface HeaderRow { key: string; value: string }
 export interface ModelRow { id: string; requestModel: string; contextLength?: number; maxOutputTokens?: number }
