@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import {
-  Button,
   ConfigSectionCard,
   DataTable,
   EmptyState,
@@ -28,7 +27,7 @@ export interface UsageDiagnosticsTabViewProps {
   refreshing: boolean;
   /** True until the initial gateway list response arrives; renders skeleton rows instead of empty states. */
   initialLoading?: boolean;
-  onRefresh: () => void;
+  onRefresh?: () => void;
   onStatus: (text: string, isError?: boolean) => void;
 }
 
@@ -43,7 +42,6 @@ export function UsageDiagnosticsTabView({
   usageRefreshSeq,
   refreshing,
   initialLoading = false,
-  onRefresh,
   onStatus,
 }: UsageDiagnosticsTabViewProps) {
   const locale = useUiLocale();
@@ -110,10 +108,6 @@ export function UsageDiagnosticsTabView({
                 inFlight: proxyStatus.inFlight,
               })}
             </span>
-            <Button size="small" busy={refreshing} onClick={onRefresh}>
-              <svg className="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
-              <span>{gt("gate.common.refresh")}</span>
-            </Button>
           </div>
         </div>
 

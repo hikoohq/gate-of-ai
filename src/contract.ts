@@ -185,7 +185,7 @@ export function usesOpenCodeGoQuota(gateway: QuotaAdapterGateway): boolean {
   return gateway.adapter === OPENCODE_GO_ADAPTER || isLegacyOpenCodeGo(gateway);
 }
 
-export const PLUGIN_NAME = "万径通 · Gate of AI";
+export const PLUGIN_NAME = "网关 · Gateway";
 
 export const PLUGIN_MANIFEST: PluginManifest = {
   manifestVersion: PLUGIN_MANIFEST_VERSION,

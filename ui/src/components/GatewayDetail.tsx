@@ -47,6 +47,7 @@ import {
   readGatewayMarketCategories,
   resolveGroupModelNativeProtocols,
   summarizeGroupRoutes,
+  validateGatewayPolicyForSave,
   validateGroupRoutesForSave,
   validateProviderEndpointsForSave,
   type GatewayDraft,
@@ -238,6 +239,13 @@ export function GatewayDetail(props: GatewayDetailProps) {
       focusFormField(groupRouteErrors[0].fieldId);
       return;
     }
+    if (policyErrors.length > 0) {
+      const first = policyErrors[0];
+      if (!isGroup && first.tabId) setSubTab(first.tabId);
+      toast.push({ tone: "error", text: first.message });
+      window.requestAnimationFrame(() => focusFormField(first.fieldId));
+      return;
+    }
     if (!validateEndpointsOrFocus()) return;
     onSave();
   };
@@ -248,6 +256,14 @@ export function GatewayDetail(props: GatewayDetailProps) {
       setSubmitAttempted(true);
       toast.push({ tone: "error", text: groupRouteErrors[0].message });
       focusFormField(groupRouteErrors[0].fieldId);
+      return;
+    }
+    if (policyErrors.length > 0) {
+      setSubmitAttempted(true);
+      const first = policyErrors[0];
+      if (!isGroup && first.tabId) setSubTab(first.tabId);
+      toast.push({ tone: "error", text: first.message });
+      window.requestAnimationFrame(() => focusFormField(first.fieldId));
       return;
     }
     if (!validateEndpointsOrFocus()) return;
@@ -328,6 +344,11 @@ export function GatewayDetail(props: GatewayDetailProps) {
     return [backendGroupError, ...local];
   }, [backendGroupError, draft, isGroup]);
 
+  const policyErrors = useMemo(() => {
+    void locale;
+    return validateGatewayPolicyForSave(draft);
+  }, [draft, locale]);
+
   useEffect(() => {
     if (!isGroup || !backendGroupError) return;
     setSubmitAttempted(true);
@@ -347,7 +368,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
     if (creating && !liveIdCheck.valid) {
       list.push({
         fieldId: idFieldId,
-        label: gt("gate.detail.prop.id"),
+        label: isGroup ? gt("gate.group.id.label") : gt("gate.conn.id.label"),
         message: liveIdCheck.message,
         tabId: isGroup ? undefined : "conn",
       });
@@ -359,6 +380,16 @@ export function GatewayDetail(props: GatewayDetailProps) {
         message: liveEndpointUrlError.message,
         tabId: "conn",
       });
+    }
+    if (creating || dirty || submitAttempted) {
+      for (const issue of policyErrors) {
+        list.push({
+          fieldId: issue.fieldId,
+          label: issue.label,
+          message: issue.message,
+          ...(issue.tabId ? { tabId: issue.tabId } : {}),
+        });
+      }
     }
     if (groupExternalBlocked) {
       list.push({
@@ -377,7 +408,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
       }
     }
     return list;
-  }, [backendGroupError, creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, groupRouteErrors, idFieldId, isGroup, liveEndpointUrlError, liveIdCheck, locale, submitAttempted, subtabPrefix]);
+  }, [backendGroupError, creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, groupRouteErrors, idFieldId, isGroup, liveEndpointUrlError, liveIdCheck, locale, policyErrors, submitAttempted, subtabPrefix]);
 
   const connHasError =
     (submitAttempted || Boolean(endpointUrlError) || dirty) &&
@@ -1112,10 +1143,12 @@ export function GatewayDetail(props: GatewayDetailProps) {
             ? groupExternalBlockedMessage
             : isGroup && (submitAttempted || dirty || Boolean(backendGroupError)) && groupRouteErrors[0]
               ? groupRouteErrors[0].message
-              : effectiveUrlError?.message
+              : (submitAttempted || dirty) && policyErrors[0]
+                ? policyErrors[0].message
+                : effectiveUrlError?.message
         }
         changeToken={draftChangeToken}
-        saveLabel={creating ? gt("gate.common.saveAndCreate") : undefined}
+        saveLabel={creating ? (isGroup ? gt("gate.common.createGroup") : gt("gate.common.createProvider")) : undefined}
         cancelLabel={creating ? gt("gate.common.cancel") : undefined}
         onCancel={creating ? onCancelCreate : undefined}
         onReset={!creating ? handleReset : undefined}

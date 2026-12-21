@@ -22,6 +22,7 @@ import {
   type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { errorText, gateErrorOverrides, type GatewayListItem } from "../gateway-draft.js";
+import { validateCustomRouteDomains } from "../gate-validation.js";
 import { gt } from "../i18n.js";
 import {
   PROXY_NODE_DIRECT,
@@ -287,6 +288,7 @@ export function ProxyTabView({
   const [importOpen, setImportOpen] = useState(false);
   const [expandedRuleDomains, setExpandedRuleDomains] = useState<Record<string, boolean>>({});
   const [customRuleOpen, setCustomRuleOpen] = useState(false);
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
   const [customRuleLabel, setCustomRuleLabel] = useState("");
   const [customRuleDomains, setCustomRuleDomains] = useState("");
   const [customRuleDomainsError, setCustomRuleDomainsError] = useState<string | null>(null);
@@ -1090,24 +1092,55 @@ export function ProxyTabView({
     setPresetToAdd("");
   };
 
-  const handleAddCustomRule = () => {
-    const domains = customRuleDomains
-      .split(/[\s,，\r\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (domains.length === 0) {
-      const msg = gt("gate.proxyTab.err.needDomain");
+  const openNewCustomRule = () => {
+    setEditingRuleId(null);
+    setCustomRuleLabel("");
+    setCustomRuleDomains("");
+    setCustomRuleDomainsError(null);
+    setCustomRuleNodeId(draft.defaultNodeId || PROXY_NODE_SYSTEM);
+    setCustomRuleOpen(true);
+  };
+
+  const openEditCustomRule = (rule: VendorRouteRule) => {
+    setEditingRuleId(rule.id);
+    setCustomRuleLabel(rule.label);
+    setCustomRuleDomains(rule.domains.join("\n"));
+    setCustomRuleDomainsError(null);
+    setCustomRuleNodeId(rule.nodeId);
+    setCustomRuleOpen(true);
+  };
+
+  const handleSaveCustomRule = () => {
+    const checked = validateCustomRouteDomains(customRuleDomains);
+    if (!checked.ok) {
+      const msg =
+        checked.reason === "empty"
+          ? gt("gate.proxyTab.err.needDomain")
+          : gt("gate.proxyTab.err.invalidDomains", {
+              items: (checked.invalidPatterns ?? []).slice(0, 4).join("、"),
+            });
       setCustomRuleDomainsError(msg);
       toast.push({ tone: "error", text: msg });
       focusFormField(`${idPrefix}-rule-domains`);
       return;
     }
+    const domains = checked.patterns;
     const label = customRuleLabel.trim() || domains[0];
-    const id = `custom-${Date.now().toString(36)}`;
-    updateDraftRouting((prev) => ({
-      ...prev,
-      rules: [...prev.rules, { id, kind: "custom", label, domains, nodeId: customRuleNodeId, enabled: true }],
-    }));
+    if (editingRuleId) {
+      updateDraftRouting((prev) => ({
+        ...prev,
+        rules: prev.rules.map((r) =>
+          r.id === editingRuleId ? { ...r, label, domains, nodeId: customRuleNodeId } : r,
+        ),
+      }));
+    } else {
+      const id = `custom-${Date.now().toString(36)}`;
+      updateDraftRouting((prev) => ({
+        ...prev,
+        rules: [...prev.rules, { id, kind: "custom", label, domains, nodeId: customRuleNodeId, enabled: true }],
+      }));
+    }
+    setEditingRuleId(null);
     setCustomRuleLabel("");
     setCustomRuleDomains("");
     setCustomRuleDomainsError(null);
@@ -1429,7 +1462,18 @@ export function ProxyTabView({
                   </Button>
                 </div>
               )}
-              <Button size="small" variant="quiet" disabled={mutationsLocked} onClick={() => setCustomRuleOpen((v) => !v)}>
+              <Button
+                size="small"
+                variant="quiet"
+                disabled={mutationsLocked}
+                onClick={() => {
+                  if (customRuleOpen && !editingRuleId) {
+                    setCustomRuleOpen(false);
+                  } else {
+                    openNewCustomRule();
+                  }
+                }}
+              >
                 {gt("gate.proxyTab.addCustomBtn")}
               </Button>
             </div>
@@ -1461,13 +1505,15 @@ export function ProxyTabView({
                     label={gt("gate.proxyTab.ruleDomainsLabel")}
                     htmlFor={`${idPrefix}-rule-domains`}
                     required
+                    hint={gt("gate.proxyTab.ruleDomainsHint")}
                     error={customRuleDomainsError || undefined}
                     messageId={`${idPrefix}-rule-domains-msg`}
                     reserveMessageSlot
                   >
-                    <input
+                    <textarea
                       id={`${idPrefix}-rule-domains`}
                       className="sp-input sp-input--mono"
+                      rows={3}
                       value={customRuleDomains}
                       aria-invalid={customRuleDomainsError ? "true" : undefined}
                       aria-describedby={`${idPrefix}-rule-domains-msg`}
@@ -1479,12 +1525,13 @@ export function ProxyTabView({
                     />
                   </Field>
                   <div className="sp-form-actions" style={{ justifyContent: "flex-start" }}>
-                    <Button size="small" variant="primary" disabled={mutationsLocked} onClick={handleAddCustomRule}>
-                      {gt("gate.proxyTab.addRuleBtn")}
+                    <Button size="small" variant="primary" disabled={mutationsLocked} onClick={handleSaveCustomRule}>
+                      {editingRuleId ? gt("gate.proxyTab.saveRuleBtn") : gt("gate.proxyTab.addRuleBtn")}
                     </Button>
                     <Button
                       size="small"
                       onClick={() => {
+                        setEditingRuleId(null);
                         setCustomRuleDomainsError(null);
                         setCustomRuleOpen(false);
                       }}
@@ -1548,6 +1595,17 @@ export function ProxyTabView({
                           />
                         </div>
                         <div className="gate-route-btns">
+                          {rule.kind === "custom" && (
+                            <Button
+                              size="small"
+                              variant="quiet"
+                              disabled={mutationsLocked}
+                              data-action="edit-custom-rule"
+                              onClick={() => openEditCustomRule(rule)}
+                            >
+                              {gt("gate.proxyTab.editRuleBtn")}
+                            </Button>
+                          )}
                           <Button size="small" disabled={mutationsLocked || idx === 0} title={gt("gate.proxyTab.moveRuleUp")} onClick={() => moveRule(idx, -1)}>↑</Button>
                           <Button size="small" disabled={mutationsLocked || idx === draft.rules.length - 1} title={gt("gate.common.moveDown")} onClick={() => moveRule(idx, 1)}>↓</Button>
                           <Button

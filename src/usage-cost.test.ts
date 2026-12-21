@@ -1,12 +1,12 @@
 import * as assert from "node:assert/strict";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { GatewayUsageFeed } from "@hikoo-core/ai-law-contracts";
 import { validateGateway } from "@hikoo-core/ai-scroll-spec";
 import { PLUGIN_ID, type GatewayPricingResponse, type GatewayRuntimeStatus, type GatewayUsageReportResult,
-  type GatewayUsageLedgerResult, type GatewayUsageSummary } from "./contract.js";
+  type GatewayUsageBudgetConfig, type GatewayUsageLedgerResult, type GatewayUsageSummary } from "./contract.js";
 import { apiKey, group, http, json, post, provider, setup, ui } from "./gateway.test.js";
 import { formatUsageReport, PricingStore, resolveBucketPrice } from "./usage-pricing.js";
 import { UsageStore } from "./usage.js";
@@ -164,7 +164,8 @@ test("text usage exports keep one-decimal ratios and name the secretary and reco
   const filters = { secretaryId: "helper", recordId: "record-2" };
   store.record({ gatewayId: "provider", model: "gpt-5", ...filters, error: false,
     usage: { inputTokens: 130, outputTokens: 3, cacheReadTokens: 75, reasoningTokens: 2 } });
-  const summary = store.summary(filters);
+  const summary = store.summary({ ...filters, groupBy: "secretary" });
+  assert.deepEqual(summary.rows.map(({ key, secretaryId }) => [key, secretaryId]), [["helper", "helper"]]);
   for (const format of ["markdown", "csv"] as const) {
     const report = formatUsageReport(summary, format, filters);
     assert.match(report, /秘书 helper · 会话记录 record-2/);
@@ -203,6 +204,50 @@ test("Direct and group requests record subscription billing at the provider", { 
     assert.deepEqual(records.map(row => [row.billing, row.estimatedCostUsd, row.priceSource, row.unpricedRequests]),
       [["subscription", 0.00005, "custom", 0], ["subscription", 0.00005, "custom", 0]]);
   }
+});
+
+test("usage budget enforces positive bounded limits and keeps valid fields from disk", async t => {
+  const app = await setup(t);
+  const save = (limits: object) => app.call<GatewayUsageBudgetConfig>("gateway.usage.budget.save", limits, ui);
+  const get = () => app.call<GatewayUsageBudgetConfig>("gateway.usage.budget.get", {}, ui);
+  assert.deepEqual(await get(), { specVersion: "1" });
+  const limits = { dailyUsd: 0.000001, monthlyUsd: 1e9, dailyTokens: 1, monthlyTokens: 1e15 };
+  const saved = await save(limits);
+  const { updatedAt: _updatedAt, ...config } = saved;
+  assert.deepEqual(config, { specVersion: "1", ...limits });
+  for (const field of ["dailyUsd", "monthlyUsd", "dailyTokens", "monthlyTokens"]) {
+    for (const value of [0, -1, 1e30, Infinity]) {
+      await assert.rejects(save({ [field]: value }), { code: "INVALID_ARGUMENT" });
+    }
+  }
+  await assert.rejects(save({ dailyTokens: 1.5 }), { code: "INVALID_ARGUMENT" });
+  assert.deepEqual(await get(), saved);
+  const cleared = await save({ dailyUsd: null, dailyTokens: undefined });
+  assert.deepEqual([cleared.dailyUsd, cleared.dailyTokens, cleared.monthlyUsd, cleared.monthlyTokens], [null, undefined, 1e9, 1e15]);
+  await writeFile(join(app.home, "usage-budget.json"), JSON.stringify({
+    specVersion: "1", dailyUsd: 0, monthlyUsd: 1e9, dailyTokens: null, monthlyTokens: 1e30,
+  }));
+  await app.restart();
+  const legacy = await get();
+  assert.deepEqual([legacy.dailyUsd, legacy.monthlyUsd, legacy.dailyTokens, legacy.monthlyTokens], [undefined, 1e9, null, undefined]);
+});
+
+test("custom unit prices accept zero and 10000 and ignore over-limit rows from disk", async t => {
+  const app = await setup(t);
+  const rule = { model: "fixture", ...rates(10_000) };
+  const save = (rules: unknown[]) => app.call<GatewayPricingResponse>("gateway.pricing.save", { rules }, ui);
+  const saved = await save([rule]);
+  assert.deepEqual(saved.rules.map(({ id: _id, ...row }) => row), [rule]);
+  for (const field of ["inputPerM", "outputPerM", "cacheReadPerM", "cacheWritePerM"]) {
+    for (const value of [-1, 10_001, 1e30, Infinity]) {
+      await assert.rejects(save([{ ...rule, [field]: value }]), { code: "INVALID_ARGUMENT" });
+    }
+  }
+  await writeFile(join(app.home, "usage-pricing.json"), JSON.stringify({
+    specVersion: "1", rules: [...saved.rules, { ...rule, model: "legacy", inputPerM: 1e30 }],
+  }));
+  await app.restart();
+  assert.deepEqual((await app.call<GatewayPricingResponse>("gateway.pricing.get", {}, ui)).rules, saved.rules);
 });
 
 test("own UI pricing and reports validate input and export only escaped statistics", { timeout: 5000 }, async (t) => {

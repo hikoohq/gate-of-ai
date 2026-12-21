@@ -148,10 +148,17 @@ const usageLedgerSchema = usageSummarySchema.extend({
   limit: z.number().int().min(1).max(500).optional(),
 });
 
-const usdLimit = z.number().finite().nonnegative().nullable().optional();
-const tokenLimit = z.number().int().nonnegative().nullable().optional();
+const usdLimit = z.number().finite().positive().max(1_000_000_000).nullable().optional();
+const tokenLimit = z.number().int().min(1).max(1_000_000_000_000_000).nullable().optional();
 const budgetSchema = z.object({ dailyUsd: usdLimit, monthlyUsd: usdLimit, dailyTokens: tokenLimit, monthlyTokens: tokenLimit });
-const budgetDocument = budgetSchema.extend({ specVersion: z.literal("1"), updatedAt: z.string().optional() });
+const budgetDocument = budgetSchema.extend({
+  specVersion: z.literal("1"),
+  updatedAt: z.string().optional(),
+  dailyUsd: usdLimit.catch(undefined),
+  monthlyUsd: usdLimit.catch(undefined),
+  dailyTokens: tokenLimit.catch(undefined),
+  monthlyTokens: tokenLimit.catch(undefined),
+});
 
 const usageResetSchema = z.object({
   gatewayId: hikooIdSchema.optional(),
@@ -270,7 +277,7 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
   const wizardBaseUrl = () => {
     const { running, host, configuredPort, actualPort, portFallback } = proxy.status();
     if (!running || host !== "127.0.0.1" || portFallback || !actualPort || actualPort !== configuredPort)
-      throw failedPrecondition("万径通 未在所配置的本机回环端口监听。");
+      throw failedPrecondition("模型网关未在所配置的本机回环端口监听。");
     return `http://127.0.0.1:${actualPort}/v1`;
   };
   const activeWizards = new Set<string>();

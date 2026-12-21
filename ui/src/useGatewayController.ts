@@ -1025,7 +1025,9 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         }
         options?.onCreated?.(saved);
         openEditor(saved);
-        setActionNotice({ tone: "ok", text: gt("gate.ctrl.savedNotice", { label }) });
+        if (!options?.onCreated) {
+          setActionNotice({ tone: "ok", text: gt("gate.ctrl.savedNotice", { label }) });
+        }
         setStatus(gt("gate.ctrl.savedStatus", { label }));
         void notifyMatchingPendingIdentities(saved, undefined, listStateRef.current.gateways);
       } else if (prevSelected) {

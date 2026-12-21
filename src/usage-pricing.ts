@@ -27,7 +27,7 @@ export function computeBucketCost(
 }
 
 const optionalText = z.string().trim().transform(value => value || undefined).optional();
-const unitPrice = z.number().finite().nonnegative();
+const unitPrice = z.number().finite().min(0).max(10_000);
 const priceRuleSchema = z.object({
   id: optionalText,
   gatewayId: optionalText.pipe(hikooIdSchema.optional()),
@@ -50,7 +50,9 @@ export const pricingRulesSchema = z.array(priceRuleSchema).superRefine((rules, c
 
 const pricingConfigSchema = z.object({
   specVersion: z.literal("1"),
-  rules: pricingRulesSchema,
+  rules: z.array(priceRuleSchema.optional().catch(undefined))
+    .transform(rules => rules.filter(rule => rule !== undefined))
+    .pipe(pricingRulesSchema),
   updatedAt: z.string().optional(),
 });
 
@@ -94,7 +96,7 @@ export class PricingStore {
 const DIMENSIONS: Record<GatewayUsageGroupBy, string> = {
   detail: "明细", provider: "按供应商", model: "按模型", group: "按模型组",
   target: "按客户端引擎", workspace: "按项目组或工作区", identity: "按身份", member: "按席位", date: "按日期",
-  account: "按账号", "external-key": "按外部 Key", source: "按来源",
+  account: "按账号", "external-key": "按外部 Key", source: "按来源", secretary: "按秘书",
 };
 const ESTIMATED_COST_LABEL = "等效 API 费用（约 USD）";
 const REPORT_METRICS = [

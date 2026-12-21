@@ -31,6 +31,7 @@ import {
   shortGatewayId,
   type GatewayListItem,
 } from "../gateway-draft.js";
+import { MAX_MODEL_UNIT_PRICE, parseBoundedUnitPrice } from "../gate-validation.js";
 import { gt } from "../i18n.js";
 
 export interface PricingModelSuggestionsIndex {
@@ -127,14 +128,13 @@ function toDraft(rule: GatewayCustomPriceRule, idx: number): DraftRule {
   };
 }
 
-function parseNonNegNumber(raw: string, label: string): number {
-  const trimmed = raw.trim();
-  if (!trimmed) return 0;
-  const num = Number(trimmed);
-  if (!Number.isFinite(num) || num < 0) {
-    throw new Error(gt("gate.pricing.errNonNeg", { label }));
+function parseUnitPriceField(raw: string, label: string): { ok: true; value: number } | { ok: false; message: string } {
+  const parsed = parseBoundedUnitPrice(raw);
+  if (parsed.ok) return parsed;
+  if (parsed.reason === "exceeds_max") {
+    return { ok: false, message: gt("gate.pricing.errMax", { label, max: MAX_MODEL_UNIT_PRICE.toLocaleString("en-US") }) };
   }
-  return num;
+  return { ok: false, message: gt("gate.pricing.errNonNeg", { label }) };
 }
 
 export function UsagePricingDrawer({
@@ -152,6 +152,7 @@ export function UsagePricingDrawer({
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const seqRef = useRef(0);
   const initRulesSigRef = useRef("[]");
   const pendingFocusKeyRef = useRef<string | null>(null);
@@ -162,6 +163,7 @@ export function UsagePricingDrawer({
     let cancelled = false;
     setLoaded(false);
     setLoading(true);
+    setFormError(null);
     void bridge
       .invoke<GatewayPricingResponse>("gateway.pricing.get")
       .then((res) => {
@@ -252,52 +254,80 @@ export function UsagePricingDrawer({
   }, [toast]);
 
   const updateRule = (localKey: string, patch: Partial<DraftRule>) => {
+    setFormError(null);
     setRules((prev) => prev.map((r) => (r.localKey === localKey ? { ...r, ...patch } : r)));
   };
 
   const removeRule = (localKey: string) => {
+    setFormError(null);
     setRules((prev) => prev.filter((r) => r.localKey !== localKey));
   };
 
   const handleSave = async () => {
     if (!bridge || saving || !loaded) return;
+    setFormError(null);
+    const seenScopes = new Set<string>();
+    const payloadRules: Array<{
+      id?: string;
+      gatewayId?: string;
+      model?: string;
+      inputPerM: number;
+      outputPerM: number;
+      cacheReadPerM: number;
+      cacheWritePerM: number;
+      note?: string;
+    }> = [];
+    for (let idx = 0; idx < rules.length; idx += 1) {
+      const r = rules[idx];
+      const gatewayId = r.gatewayId.trim() || undefined;
+      const model = r.model.trim() || undefined;
+      if (!gatewayId && !model) {
+        const msg = gt("gate.pricing.errNeedScope", { n: idx + 1 });
+        setFormError(msg);
+        toast.push({ tone: "error", text: msg });
+        return;
+      }
+      const scope = `${gatewayId ?? ""}\0${(model ?? "").toLowerCase()}`;
+      if (seenScopes.has(scope)) {
+        const msg = gt("gate.pricing.errDupScope", {
+          n: idx + 1,
+          gw: gatewayId ?? gt("gate.pricing.scopeAll"),
+          model: model ?? gt("gate.pricing.scopeAllModels"),
+        });
+        setFormError(msg);
+        toast.push({ tone: "error", text: msg });
+        return;
+      }
+      seenScopes.add(scope);
+      const inRes = parseUnitPriceField(r.inputPerM, gt("gate.pricing.rateIn", { n: idx + 1 }));
+      if (!inRes.ok) { setFormError(inRes.message); toast.push({ tone: "error", text: inRes.message }); return; }
+      const outRes = parseUnitPriceField(r.outputPerM, gt("gate.pricing.rateOut", { n: idx + 1 }));
+      if (!outRes.ok) { setFormError(outRes.message); toast.push({ tone: "error", text: outRes.message }); return; }
+      const crRes = parseUnitPriceField(r.cacheReadPerM, gt("gate.pricing.rateCr", { n: idx + 1 }));
+      if (!crRes.ok) { setFormError(crRes.message); toast.push({ tone: "error", text: crRes.message }); return; }
+      const cwRes = parseUnitPriceField(r.cacheWritePerM, gt("gate.pricing.rateCw", { n: idx + 1 }));
+      if (!cwRes.ok) { setFormError(cwRes.message); toast.push({ tone: "error", text: cwRes.message }); return; }
+      const note = r.note.trim() || undefined;
+      payloadRules.push({
+        ...(r.id ? { id: r.id } : {}),
+        ...(gatewayId ? { gatewayId } : {}),
+        ...(model ? { model } : {}),
+        inputPerM: inRes.value,
+        outputPerM: outRes.value,
+        cacheReadPerM: crRes.value,
+        cacheWritePerM: cwRes.value,
+        ...(note ? { note } : {}),
+      });
+    }
     setSaving(true);
     try {
-      const seenScopes = new Set<string>();
-      const payloadRules = rules.map((r, idx) => {
-        const gatewayId = r.gatewayId.trim() || undefined;
-        const model = r.model.trim() || undefined;
-        if (!gatewayId && !model) {
-          throw new Error(gt("gate.pricing.errNeedScope", { n: idx + 1 }));
-        }
-        const scope = `${gatewayId ?? ""}\0${(model ?? "").toLowerCase()}`;
-        if (seenScopes.has(scope)) {
-          throw new Error(
-            gt("gate.pricing.errDupScope", {
-              n: idx + 1,
-              gw: gatewayId ?? gt("gate.pricing.scopeAll"),
-              model: model ?? gt("gate.pricing.scopeAllModels"),
-            }),
-          );
-        }
-        seenScopes.add(scope);
-        const note = r.note.trim() || undefined;
-        return {
-          ...(r.id ? { id: r.id } : {}),
-          ...(gatewayId ? { gatewayId } : {}),
-          ...(model ? { model } : {}),
-          inputPerM: parseNonNegNumber(r.inputPerM, gt("gate.pricing.rateIn", { n: idx + 1 })),
-          outputPerM: parseNonNegNumber(r.outputPerM, gt("gate.pricing.rateOut", { n: idx + 1 })),
-          cacheReadPerM: parseNonNegNumber(r.cacheReadPerM, gt("gate.pricing.rateCr", { n: idx + 1 })),
-          cacheWritePerM: parseNonNegNumber(r.cacheWritePerM, gt("gate.pricing.rateCw", { n: idx + 1 })),
-          ...(note ? { note } : {}),
-        };
-      });
       await bridge.invoke("gateway.pricing.save", { rules: payloadRules });
       onSaved();
       onClose();
     } catch (err) {
-      toast.push({ tone: "error", text: errorText(err) });
+      const msg = errorText(err);
+      setFormError(msg);
+      toast.push({ tone: "error", text: msg });
     } finally {
       setSaving(false);
     }
@@ -384,6 +414,7 @@ export function UsagePricingDrawer({
         }}
       >
         <Notice tone="info" text={gt("gate.pricing.info")} />
+        {formError && <Notice tone="error" text={formError} />}
 
         <div className="gate-pricing-head">
           <span className="sp-field-label">{gt("gate.pricing.rulesHead", { count: rules.length })}</span>
@@ -451,6 +482,7 @@ export function UsagePricingDrawer({
                       className="sp-input sp-input--mono"
                       type="number"
                       min={0}
+                      max={MAX_MODEL_UNIT_PRICE}
                       step="any"
                       value={rule.inputPerM}
                       onChange={(e) => updateRule(rule.localKey, { inputPerM: e.target.value })}
@@ -462,6 +494,7 @@ export function UsagePricingDrawer({
                       className="sp-input sp-input--mono"
                       type="number"
                       min={0}
+                      max={MAX_MODEL_UNIT_PRICE}
                       step="any"
                       value={rule.outputPerM}
                       onChange={(e) => updateRule(rule.localKey, { outputPerM: e.target.value })}
@@ -473,6 +506,7 @@ export function UsagePricingDrawer({
                       className="sp-input sp-input--mono"
                       type="number"
                       min={0}
+                      max={MAX_MODEL_UNIT_PRICE}
                       step="any"
                       value={rule.cacheReadPerM}
                       onChange={(e) => updateRule(rule.localKey, { cacheReadPerM: e.target.value })}
@@ -484,6 +518,7 @@ export function UsagePricingDrawer({
                       className="sp-input sp-input--mono"
                       type="number"
                       min={0}
+                      max={MAX_MODEL_UNIT_PRICE}
                       step="any"
                       value={rule.cacheWritePerM}
                       onChange={(e) => updateRule(rule.localKey, { cacheWritePerM: e.target.value })}

@@ -67,7 +67,7 @@ type UsageBucket = UsageAttribution & UsageCounts & {
 type DayHours = GatewayUsageFeed["dayHours"];
 type RowIdentity = Pick<GatewayUsageRow, "key" | "label" | "gatewayId" | "groupId" | "model" | "upstreamModel"
   | "targetId" | "workspaceId" | "workspacePath" | "workspaceName" | "identityId" | "identityName" | "memberId" | "memberName"
-  | "accountId" | "accountLabel" | "externalKeyId" | "externalKeyName" | "date">;
+  | "accountId" | "accountLabel" | "externalKeyId" | "externalKeyName" | "secretaryId" | "date">;
 
 const RETENTION_DAYS = USAGE_RETENTION_DAYS;
 export const UNATTRIBUTED_USAGE = "__unattributed__";
@@ -274,7 +274,7 @@ function readDayHours(raw: DayHours | undefined): DayHours {
 
 function rowIdentity(b: UsageBucket, groupBy: GatewayUsageGroupBy, { gateways, labels }: UsageContext): RowIdentity {
   const { gatewayId, groupId, model, targetId, workspaceId, workspacePath, identityId, memberId, date,
-    accountId, accountLabel, externalKeyId, externalKeyName } = b;
+    accountId, accountLabel, externalKeyId, externalKeyName, secretaryId } = b;
   const names = usageNames(b, labels);
   const providerLabel = gateways?.get(gatewayId)?.name ?? (gatewayId || "未归因");
   const groupLabel = groupId ? gateways?.get(groupId)?.name ?? groupId : "默认单路";
@@ -288,6 +288,7 @@ function rowIdentity(b: UsageBucket, groupBy: GatewayUsageGroupBy, { gateways, l
       workspaceId, workspacePath, workspaceName: names.workspaceName };
     case "identity": return { ...blank, key: identityId ?? UNATTRIBUTED_USAGE,
       label: names.identityName ?? identityId ?? "未归因", identityId, identityName: names.identityName };
+    case "secretary": return { ...blank, key: secretaryId ?? UNATTRIBUTED_USAGE, label: secretaryId ?? "未归因", secretaryId };
     case "account": return { ...blank, key: accountId ?? UNATTRIBUTED_USAGE, label: accountLabel ?? accountId ?? "未归因",
       accountId, accountLabel };
     case "external-key": return { ...blank, key: externalKeyId ?? UNATTRIBUTED_USAGE,

@@ -177,7 +177,7 @@ export class ExternalModelConfig {
     const current = action === "update" ? document.models.find(model => model.id === input.modelId) : undefined;
     const storedOutputLimit = current?.maxOutputTokens;
     return { path, format, ...await this.clientStatus(input.client), exists: Boolean(snapshot.info), url, portReady,
-      ...(!portReady && { portWarning: "万径通 未在所配置的端口监听。请检查网关运行状态和端口占用。" }),
+      ...(!portReady && { portWarning: "模型网关未在所配置的端口监听。请检查网关运行状态和端口占用。" }),
       action, entry: { ...entry, ...(positiveSafeInteger(storedOutputLimit) && { maxOutputTokens: storedOutputLimit }), apiKey: "••••••••" },
       managedEntries: managedEntries(document.models) };
   }
@@ -188,11 +188,11 @@ export class ExternalModelConfig {
       const action = findAction(document, input.modelId);
       if (action === "conflict") throw conflict();
       const { entry, portReady, url } = this.entry(input, limits);
-      if (!portReady) throw failedPrecondition("万径通 未在所配置的端口监听。请检查网关运行状态和端口占用。");
+      if (!portReady) throw failedPrecondition("模型网关未在所配置的端口监听。请检查网关运行状态和端口占用。");
       const apiKey = await secret();
       const now = this.entry(input, limits);
       if (!now.portReady || now.url !== url)
-        throw failedPrecondition("万径通 监听端口已变化，请重新预览。");
+        throw failedPrecondition("模型网关监听端口已变化，请重新预览。");
       const index = action === "update" ? document.models.findIndex(model => model.id === input.modelId) : document.models.length;
       const current = document.models[index];
       const hikooKeySuffix = apiKey.slice(-12);

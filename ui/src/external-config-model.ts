@@ -434,8 +434,8 @@ export function formatProbeResultPresentation(
       badgeText: zh ? "15s 内未检测到请求" : "No request detected in 15s",
       detailText: zh
         ? saved
-          ? "配置已保存，但 15 秒监听窗口内尚未收到外部工具针对当前模型发往万径通 的真实请求。请在外部工具中选中刚写入的模型并发送一句测试消息后点击重试探针。"
-          : "15 秒监听窗口内尚未收到外部工具针对当前模型发往万径通 的真实请求。请先在外部工具中完成配置并选中该模型发送一句测试消息后重试探针。"
+          ? "配置已保存，但 15 秒监听窗口内尚未收到外部工具针对当前模型发往网关的真实请求。请在外部工具中选中刚写入的模型并发送一句测试消息后点击重试探针。"
+          : "15 秒监听窗口内尚未收到外部工具针对当前模型发往网关的真实请求。请先在外部工具中完成配置并选中该模型发送一句测试消息后重试探针。"
         : saved
           ? "Configuration is saved, but no matching loopback request arrived within 15 seconds. Select the saved model in your external tool, send a test message, and retry the probe."
           : "No matching loopback request arrived within 15 seconds. Complete setup in your external tool, select the target model, send a test message, and retry.",
@@ -479,8 +479,8 @@ export function formatProbeResultPresentation(
         detailText:
           result.message ||
           (zh
-            ? "导出 Key 已成功命中万径通，但上游当前返回 429 限流；稍后或切至备用路线即可恢复。"
-            : "Export key reached Gate of AI, but the upstream provider returned HTTP 429. Wait briefly or rely on backup routes."),
+            ? "导出 Key 已成功命中网关，但上游当前返回 429 限流；稍后或切至备用路线即可恢复。"
+            : "Export key reached Gateway, but the upstream provider returned HTTP 429. Wait briefly or rely on backup routes."),
       };
     case "upstream":
       return {
@@ -491,8 +491,8 @@ export function formatProbeResultPresentation(
         detailText:
           result.message ||
           (zh
-            ? "导出 Key 已成功到达万径通，但上游模型通道返回错误；请在供应商页检查上游连通性。"
-            : "Export key reached Gate of AI, but the upstream provider returned an error. Check upstream health in Providers."),
+            ? "导出 Key 已成功到达网关，但上游模型通道返回错误；请在供应商页检查上游连通性。"
+            : "Export key reached Gateway, but the upstream provider returned an error. Check upstream health in Providers."),
       };
     default:
       return {
@@ -642,8 +642,8 @@ export function resolveExternalConfigGuard(input: ExternalConfigGuardInput): Ext
       blockerTone: "warn",
       blockerTitle: zh ? "请输入目标模型 ID" : "Enter a target Model ID",
       blockerText: zh
-        ? "外部工具会把模型 ID 原样发给万径通，请填写当前模型组已暴露的真实模型 ID。"
-        : "The external tool sends the Model ID verbatim to Gate of AI. Enter an exposed Model ID from this group.",
+        ? "外部工具会把模型 ID 原样发给网关，请填写当前模型组已暴露的真实模型 ID。"
+        : "The external tool sends the Model ID verbatim to Gateway. Enter an exposed Model ID from this group.",
     };
   }
 
@@ -668,8 +668,8 @@ export function resolveExternalConfigGuard(input: ExternalConfigGuardInput): Ext
       blockerText:
         (zh && input.preview.portWarning) ||
         (zh
-          ? "万径通 当前未在稳定固定端口监听（或发生了端口冲突回落），为防外部工具误把导出 Key 发给其他本地进程，已暂停写入。"
-          : "Gate of AI is not listening on a stable fixed port (or fell back due to a port conflict). Writing is paused to prevent sending export keys to another local process."),
+          ? "网关当前未在稳定固定端口监听（或发生了端口冲突回落），为防外部工具误把导出 Key 发给其他本地进程，已暂停写入。"
+          : "Gateway is not listening on a stable fixed port (or fell back due to a port conflict). Writing is paused to prevent sending export keys to another local process."),
       needsPortJump: true,
     };
   }

@@ -18,6 +18,7 @@ import type {
   GatewayUsageSummary,
 } from "../../../src/contract.js";
 import { errorText, type GatewayListItem } from "../gateway-draft.js";
+import { createGatewayUsageDataSource } from "../gate-validation.js";
 import { gt } from "../i18n.js";
 import { UsageBudgetDrawer } from "./UsageBudgetDrawer.js";
 import { UsagePricingDrawer } from "./UsagePricingDrawer.js";
@@ -87,7 +88,7 @@ export function UsagePanel({
 
   useEffect(() => {
     setConfirmingReset(false);
-  }, [refreshSeq, scopedGatewayId]);
+  }, [scopedGatewayId]);
 
   const initialFilters = useMemo<UnifiedUsageFilters | undefined>(
     () => (initialWorkspaceId ? { workspaceId: initialWorkspaceId } : undefined),
@@ -95,22 +96,11 @@ export function UsagePanel({
   );
 
   const dataSource = useMemo<UsageDashboardDataSource<GatewayUsageSummary>>(
-    () => ({
-      fetchSummary: async (query) => {
-        if (!bridge) throw new Error(gt("gate.host.unavailableTitle"));
-        return bridge.invoke<GatewayUsageSummary>("gateway.usage.summary", {
-          ...query,
-          source: "gateway",
-        });
-      },
-      fetchLedger: async (query) => {
-        if (!bridge) throw new Error(gt("gate.host.unavailableTitle"));
-        return bridge.invoke<GatewayUsageLedgerResult>("gateway.usage.ledger", {
-          ...query,
-          source: "gateway",
-        });
-      },
-    }),
+    () =>
+      createGatewayUsageDataSource<GatewayUsageSummary, GatewayUsageLedgerResult, UnifiedUsageQuery>(
+        bridge,
+        () => gt("gate.host.unavailableTitle"),
+      ),
     [bridge],
   );
 

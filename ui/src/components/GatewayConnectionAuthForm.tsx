@@ -32,6 +32,11 @@ import {
   type ProviderAdapterInfo,
   type SubscriptionTargetInfo,
 } from "../gateway-draft.js";
+import {
+  GATEWAY_TIMEOUT_MAX_MS,
+  GATEWAY_TIMEOUT_MIN_MS,
+  validateOptionalIntRange,
+} from "../gate-validation.js";
 import { gt } from "../i18n.js";
 import { isSafeHttpsUrl } from "../quota-presentation.js";
 import type { SubscriptionBusyAction } from "../useGatewaySubscription.js";
@@ -730,9 +735,19 @@ export function GatewayConnectionAuthForm({
                     onManageLocalAdapters={onManageLocalAdapters}
                   />
                 </Field>
-                <Field label={gt("gate.conn.timeout.label")} htmlFor={`${idPrefix}-timeout`}>
+                <Field
+                  label={gt("gate.conn.timeout.label")}
+                  htmlFor="gate-provider-timeout"
+                  hint={gt("gate.group.timeout.hint")}
+                  error={
+                    validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid"
+                      ? gt("gate.val.timeoutRange")
+                      : undefined
+                  }
+                  reserveMessageSlot
+                >
                   <input
-                    id={`${idPrefix}-timeout`}
+                    id="gate-provider-timeout"
                     className="sp-input sp-input--mono"
                     type="number"
                     min={5000}
@@ -740,6 +755,11 @@ export function GatewayConnectionAuthForm({
                     step={1000}
                     name="timeoutMs"
                     value={draft.timeoutMs}
+                    aria-invalid={
+                      validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid"
+                        ? "true"
+                        : undefined
+                    }
                     onChange={(event) => onDraftChange((prev) => ({ ...prev, timeoutMs: event.target.value }))}
                   />
                 </Field>
@@ -855,9 +875,19 @@ export function GatewayConnectionAuthForm({
                   placeholder={gt("gate.conn.url.placeholder")}
                 />
               </Field>
-              <Field label={gt("gate.conn.timeout.label")} htmlFor={`${idPrefix}-timeout`}>
+              <Field
+                label={gt("gate.conn.timeout.label")}
+                htmlFor="gate-provider-timeout"
+                hint={gt("gate.group.timeout.hint")}
+                error={
+                  validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid"
+                    ? gt("gate.val.timeoutRange")
+                    : undefined
+                }
+                reserveMessageSlot
+              >
                 <input
-                  id={`${idPrefix}-timeout`}
+                  id="gate-provider-timeout"
                   className="sp-input sp-input--mono"
                   type="number"
                   min={5000}
@@ -865,6 +895,11 @@ export function GatewayConnectionAuthForm({
                   step={1000}
                   name="timeoutMs"
                   value={draft.timeoutMs}
+                  aria-invalid={
+                    validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid"
+                      ? "true"
+                      : undefined
+                  }
                   onChange={(event) => onDraftChange((prev) => ({ ...prev, timeoutMs: event.target.value }))}
                 />
               </Field>

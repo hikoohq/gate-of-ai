@@ -28,6 +28,16 @@ import {
   type ProviderAdapterInfo,
   type SubscriptionTargetInfo,
 } from "./gateway-summary.js";
+import {
+  FAILOVER_COOLDOWN_MAX_MS,
+  FAILOVER_COOLDOWN_MIN_MS,
+  FAILOVER_MAX_ATTEMPTS_MAX,
+  FAILOVER_MAX_ATTEMPTS_MIN,
+  GATEWAY_TIMEOUT_MAX_MS,
+  GATEWAY_TIMEOUT_MIN_MS,
+  validateOptionalIntRange,
+  validateRetryableStatusesInput,
+} from "./gate-validation.js";
 import { gt } from "./i18n.js";
 import type { GatewayVirtualModel } from "./network-types.js";
 
@@ -666,12 +676,89 @@ export interface GroupRouteValidationError {
   routeIndex?: number;
 }
 
+export interface GatewayPolicyValidationError {
+  fieldId: string;
+  label: string;
+  message: string;
+  tabId?: "conn";
+}
+
+/**
+ * Validates numeric timeout & failover policy bounds aligned with ai-scroll-spec/src/gateway.ts (#63).
+ */
+export function validateGatewayPolicyForSave(
+  draft: Pick<
+    GatewayDraft,
+    "entryKind" | "timeoutMs" | "failoverCooldownMs" | "failoverMaxAttempts" | "failoverRetryableStatuses"
+  >,
+): GatewayPolicyValidationError[] {
+  const issues: GatewayPolicyValidationError[] = [];
+  const isGroup = draft.entryKind === "group";
+
+  if (validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid") {
+    issues.push({
+      fieldId: isGroup ? "gate-group-timeout" : "gate-provider-timeout",
+      label: isGroup ? gt("gate.group.timeout.label") : gt("gate.conn.timeout.label"),
+      message: gt("gate.val.timeoutRange"),
+      ...(isGroup ? {} : { tabId: "conn" as const }),
+    });
+  }
+
+  if (isGroup) {
+    if (
+      validateOptionalIntRange(
+        draft.failoverCooldownMs,
+        FAILOVER_COOLDOWN_MIN_MS,
+        FAILOVER_COOLDOWN_MAX_MS,
+      ) === "invalid"
+    ) {
+      issues.push({
+        fieldId: "gate-group-cooldown",
+        label: gt("gate.group.cooldownLabel"),
+        message: gt("gate.val.cooldownRange"),
+      });
+    }
+    if (
+      validateOptionalIntRange(
+        draft.failoverMaxAttempts,
+        FAILOVER_MAX_ATTEMPTS_MIN,
+        FAILOVER_MAX_ATTEMPTS_MAX,
+      ) === "invalid"
+    ) {
+      issues.push({
+        fieldId: "gate-group-maxattempts",
+        label: gt("gate.group.maxAttLabel"),
+        message: gt("gate.val.maxAttemptsRange"),
+      });
+    }
+    const statusCheck = validateRetryableStatusesInput(
+      draft.failoverRetryableStatuses,
+      NON_RETRYABLE_STATUS_CODES,
+    );
+    if (!statusCheck.valid) {
+      const message =
+        statusCheck.invalidTokens.length > 0
+          ? gt("gate.val.retryStatusesInvalid", { items: statusCheck.invalidTokens.slice(0, 5).join(", ") })
+          : statusCheck.disallowedCodes.length > 0
+            ? gt("gate.group.disallowedWarn", { codes: statusCheck.disallowedCodes.join(", ") })
+            : gt("gate.val.retryStatusesInvalid", { items: draft.failoverRetryableStatuses.trim() });
+      issues.push({
+        fieldId: "gate-group-retrycodes",
+        label: gt("gate.group.retryLabel"),
+        message,
+      });
+    }
+  }
+
+  return issues;
+}
+
 /**
  * Validates model-group virtual models and routes before saving so empty routes
  * or missing virtual-model IDs point directly to the exact offending field via PageSaveBar.
  */
 export function validateGroupRoutesForSave(
-  draft: Pick<GatewayDraft, "entryKind" | "routes" | "virtualModels">,
+  draft: Pick<GatewayDraft, "entryKind" | "routes" | "virtualModels"> & Partial<Pick<GatewayDraft, "defaultModel">>,
 ): GroupRouteValidationError[] {
   if (draft.entryKind !== "group") return [];
   const issues: GroupRouteValidationError[] = [];
@@ -708,6 +795,15 @@ export function validateGroupRoutesForSave(
         });
       }
     });
+    const curDefault = (draft.defaultModel ?? "").trim();
+    const exposedIds = draft.virtualModels.filter((vm) => vm.exposed && vm.id.trim()).map((vm) => vm.id.trim());
+    if (curDefault && exposedIds.length > 0 && !exposedIds.includes(curDefault)) {
+      issues.push({
+        fieldId: "gate-group-default-model",
+        label: gt("gate.group.defModel.label"),
+        message: gt("gate.val.defaultModelMissing", { model: curDefault }),
+      });
+    }
     return issues;
   }
 
@@ -2356,12 +2452,6 @@ export function buildGatewayPayload(
     if (cleanVms.length > 0) {
       doc.virtualModels = cleanVms;
       delete doc.routes;
-      const exposedIds = cleanVms.filter((vm) => vm.exposed !== false && vm.id).map((vm) => vm.id);
-      const curDefault = typeof doc.defaultModel === "string" ? doc.defaultModel.trim() : "";
-      if (curDefault && !exposedIds.includes(curDefault)) {
-        if (exposedIds[0]) doc.defaultModel = exposedIds[0];
-        else delete doc.defaultModel;
-      }
     } else {
       delete doc.virtualModels;
       doc.routes = draft.routes

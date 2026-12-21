@@ -631,12 +631,12 @@ export function formatProviderQuotaGuidance(
     const priorAmount = hasPositiveBalance(snapshot) ? formatQuotaAmountValue(snapshot) : null;
     if (priorAmount) {
       return zh
-        ? `${name} 本次请求因余额或套餐额度不足被拒绝（先前查询余额 ${priorAmount} 可能已变化）。请前往供应商后台核实并充值，或在「万径通」切换到其他有额度的供应商。`
-        : `${name} rejected this request due to insufficient balance or plan quota (previously checked balance ${priorAmount} may be outdated). Verify and top up in the provider console, or switch providers in Gate of AI.`;
+        ? `${name} 本次请求因余额或套餐额度不足被拒绝（先前查询余额 ${priorAmount} 可能已变化）。请前往供应商后台核实并充值，或在「网关」切换到其他有额度的供应商。`
+        : `${name} rejected this request due to insufficient balance or plan quota (previously checked balance ${priorAmount} may be outdated). Verify and top up in the provider console, or switch providers in Gateway.`;
     }
     return zh
-      ? `${name} 的余额或套餐额度已用完。请前往供应商后台充值，或在「万径通」切换到其他有额度的供应商。`
-      : `${name} has run out of balance or plan quota. Top up in the provider console, or switch to another provider in Gate of AI.`;
+      ? `${name} 的余额或套餐额度已用完。请前往供应商后台充值，或在「网关」切换到其他有额度的供应商。`
+      : `${name} has run out of balance or plan quota. Top up in the provider console, or switch to another provider in Gateway.`;
   }
 
   return undefined;

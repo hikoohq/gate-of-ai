@@ -363,7 +363,7 @@ export function resolveProviderQuotaView(
     : {};
 
   // Shared projectQuotaForDisplay treats (source === "runtime-error" && state === "exhausted")
-  // as a legacy 2-minute transient 429 retry. Gate of AI separates 429 into "rate_limited",
+  // as a legacy 2-minute transient 429 retry. Gateway separates 429 into "rate_limited",
   // so hard exhaustion must not inherit a synthetic 2-minute countdown or auto-recover.
   const projectedSource =
     resolvedState === "exhausted" && quota?.source === "runtime-error"

@@ -159,7 +159,7 @@ export class GatewayRouter {
         this.usage,
         503,
         "GATEWAY_GROUP_NO_READY_ROUTE",
-        "当前模型没有可用的供应商路线。请前往「万径通 → 模型组」启用支持该模型的供应商并确认密钥已填写；如需改用其他供应商，可新开一段对话。",
+        "当前模型没有可用的供应商路线。请前往「网关 → 模型组」启用支持该模型的供应商并确认密钥已填写；如需改用其他供应商，可新开一段对话。",
         { logicalModel: safeLogical },
       );
       return;
@@ -488,14 +488,14 @@ export class GatewayRouter {
       if (skippedByModel && attempts.length === 0) {
         failPlan(
           404, "GATEWAY_MODEL_NOT_SUPPORTED",
-          `模型组「${group.id}」中没有支持模型「${redactSecrets(effectiveModel ?? "", secrets)}」的就绪路线。请前往「万径通 → 模型组」核对路线配置。`,
+          `模型组「${group.id}」中没有支持模型「${redactSecrets(effectiveModel ?? "", secrets)}」的就绪路线。请前往「网关 → 模型组」核对路线配置。`,
         );
         return "done";
       }
       failPlan(
         503,
         "GATEWAY_GROUP_NO_READY_ROUTE",
-        "当前模型没有可用的供应商路线。请前往「万径通 → 模型组」启用支持该模型的供应商并确认密钥已填写；如需改用其他供应商，可新开一段对话。",
+        "当前模型没有可用的供应商路线。请前往「网关 → 模型组」启用支持该模型的供应商并确认密钥已填写；如需改用其他供应商，可新开一段对话。",
         { withAttempts: true },
       );
       return "done";

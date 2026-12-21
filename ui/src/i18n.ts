@@ -4,20 +4,22 @@ export const GATE_MESSAGES = {
   // Host fallback
   "gate.host.unavailableTitle": { "zh-CN": "暂时连不上 Hikoo 后台服务", en: "Hikoo Background Service Unavailable" },
   "gate.host.unavailableText": {
-    "zh-CN": "暂时无法连接 Hikoo 后台服务，请在 Hikoo 桌面端中打开万径通或重启 Hikoo 后再试。",
-    en: "Cannot connect to Hikoo's background service. Open Gate of AI inside Hikoo desktop or restart Hikoo.",
+    "zh-CN": "暂时无法连接 Hikoo 后台服务，请在 Hikoo 桌面端中打开网关或重启 Hikoo 后再试。",
+    en: "Cannot connect to Hikoo's background service. Open Gateway inside Hikoo desktop or restart Hikoo.",
   },
 
   // Common actions & terms
-  "gate.common.marketName": { "zh-CN": "AI 市集", en: "Market of AI" },
+  "gate.common.marketName": { "zh-CN": "市场", en: "Market" },
   "gate.common.marketTab": { "zh-CN": "市场", en: "Market" },
-  "gate.common.cloudstoneMarket": { "zh-CN": "AI 市集", en: "Market of AI" },
+  "gate.common.cloudstoneMarket": { "zh-CN": "市场", en: "Market" },
   "gate.common.provider": { "zh-CN": "供应商", en: "Provider" },
   "gate.common.providerGateway": { "zh-CN": "模型网关", en: "Model Gateway" },
   "gate.common.unnamedGateway": { "zh-CN": "未命名网关", en: "Unnamed Gateway" },
   "gate.common.group": { "zh-CN": "模型组", en: "Model Group" },
   "gate.common.save": { "zh-CN": "保存", en: "Save" },
   "gate.common.saveAndCreate": { "zh-CN": "保存并新建", en: "Save & Create" },
+  "gate.common.createProvider": { "zh-CN": "创建供应商", en: "Create Provider" },
+  "gate.common.createGroup": { "zh-CN": "创建模型组", en: "Create Model Group" },
   "gate.common.reset": { "zh-CN": "还原", en: "Reset" },
   "gate.common.cancel": { "zh-CN": "取消", en: "Cancel" },
   "gate.common.close": { "zh-CN": "关闭", en: "Close" },
@@ -46,7 +48,7 @@ export const GATE_MESSAGES = {
   },
 
   // Tabs & navigation
-  "gate.tab.navLabel": { "zh-CN": "万径通导航", en: "Gate of AI Navigation" },
+  "gate.tab.navLabel": { "zh-CN": "网关导航", en: "Gateway Navigation" },
   "gate.tab.providers": { "zh-CN": "供应商", en: "Providers" },
   "gate.tab.groups": { "zh-CN": "模型组", en: "Model Groups" },
   "gate.tab.proxy": { "zh-CN": "网络代理", en: "Network Proxy" },
@@ -104,7 +106,7 @@ export const GATE_MESSAGES = {
   // Publish
   "gate.publish.overlayUnavailable": {
     "zh-CN": "官方市场插件未启用，无法打开发布窗口。",
-    en: "Market of AI plugin is unavailable; cannot open publish.",
+    en: "Official Market plugin is unavailable; cannot open publish.",
   },
 
   // Download feedback
@@ -144,7 +146,7 @@ export const GATE_MESSAGES = {
   "gate.discard.cancel": { "zh-CN": "继续编辑", en: "Keep Editing" },
 
   // Progressive Guide
-  "gate.guide.title": { "zh-CN": "万径通 · 速查指引", en: "Gate of AI · Quick Guide" },
+  "gate.guide.title": { "zh-CN": "网关 · 速查指引", en: "Gateway · Quick Guide" },
   "gate.guide.subtitle": {
     "zh-CN": "在这里保管模型 API Key、设置网络代理；配好的网关给 Hikoo 里的 AI 工具使用。",
     en: "Keep model API keys and proxy settings here; the gateways you set up are used by AI tools inside Hikoo.",
@@ -163,8 +165,8 @@ export const GATE_MESSAGES = {
     en: "Use the gateway in your AI tools",
   },
   "gate.guide.s.export.detail": {
-    "zh-CN": "网关在 Hikoo 里生效：到「命途」新建身份时选择它，Claude Code、Codex 等工具在 Hikoo 里运行时就会改用这里的 Key 和模型。",
-    en: "Gateways work inside Hikoo: choose one when creating an identity in Path of AI, and tools such as Claude Code or Codex run from Hikoo will use its keys and models.",
+    "zh-CN": "网关在 Hikoo 里生效：到「身份」新建身份时选择它，Claude Code、Codex 等工具在 Hikoo 里运行时就会改用这里的 Key 和模型。",
+    en: "Gateways work inside Hikoo: choose one when creating an identity in Identities, and tools such as Claude Code or Codex run from Hikoo will use its keys and models.",
   },
   "gate.guide.s.export.action": { "zh-CN": "查看已配的网关", en: "View gateways" },
   "gate.guide.s.proxy.title": {
@@ -325,7 +327,7 @@ export const GATE_MESSAGES = {
   "gate.catalog.provider.title": { "zh-CN": "供应商", en: "Providers" },
   "gate.catalog.provider.create": { "zh-CN": "新建供应商", en: "New Provider" },
   "gate.catalog.provider.search": { "zh-CN": "搜索供应商…", en: "Search providers…" },
-  "gate.catalog.provider.emptyTitle": { "zh-CN": "万径通 · 模型供应商", en: "Gate of AI · Model Providers" },
+  "gate.catalog.provider.emptyTitle": { "zh-CN": "网关 · 模型供应商", en: "Gateway · Model Providers" },
   "gate.catalog.provider.emptyText": {
     "zh-CN": "统一托管上游模型通道、Vault 加密 API Key、订阅 OAuth、网络出口代理与远端模型缓存。",
     en: "Manage upstream model endpoints, Vault-encrypted API keys, subscription OAuth, egress proxies, and cached models in one place.",
@@ -333,7 +335,7 @@ export const GATE_MESSAGES = {
   "gate.catalog.group.title": { "zh-CN": "模型组", en: "Model Groups" },
   "gate.catalog.group.create": { "zh-CN": "新建模型组", en: "New Model Group" },
   "gate.catalog.group.search": { "zh-CN": "搜索模型组…", en: "Search model groups…" },
-  "gate.catalog.group.emptyTitle": { "zh-CN": "万径通 · 多供应商模型组", en: "Gate of AI · Multi-Provider Model Groups" },
+  "gate.catalog.group.emptyTitle": { "zh-CN": "网关 · 多供应商模型组", en: "Gateway · Multi-Provider Model Groups" },
   "gate.catalog.group.emptyText": {
     "zh-CN": "将多个同协议或跨协议供应商编排为主备优先或健康轮询路线，实现自动故障转移与统一模型入口。",
     en: "Combine providers into priority failover or round-robin groups for automatic rescue and a unified model entry.",
@@ -667,7 +669,7 @@ export const GATE_MESSAGES = {
   "gate.health.outageTitleSec": { "zh-CN": "服务暂不可用（冷却中，约 {eta}后恢复）", en: "Service Unavailable (Cooling Down, ~{eta})" },
   "gate.health.outageTitle": { "zh-CN": "服务暂不可用（冷却中）", en: "Service Unavailable (Cooling Down)" },
   "gate.health.exhaustedFallback": { "zh-CN": "上游余额或套餐额度已用完。", en: "Upstream balance or plan quota is exhausted." },
-  "gate.health.exhaustedHint": { "zh-CN": "请前往供应商后台充值，或在「万径通 → 模型组」切换到其他有额度的供应商；恢复后可点击重置状态。", en: "Top up in the provider console or switch providers in Gate of AI → Model Groups, then reset health." },
+  "gate.health.exhaustedHint": { "zh-CN": "请前往供应商后台充值，或在「网关 → 模型组」切换到其他有额度的供应商；恢复后可点击重置状态。", en: "Top up in the provider console or switch providers in Gateway → Model Groups, then reset health." },
   "gate.health.cooldownFallback": { "zh-CN": "当前请求较频繁，上游暂时限制了请求频率。", en: "Requests are temporarily rate-limited by the upstream provider." },
   "gate.health.resetting": { "zh-CN": "重置中…", en: "Resetting…" },
   "gate.health.resetBtn": { "zh-CN": "重置健康状态", en: "Reset Health" },
@@ -1031,8 +1033,8 @@ export const GATE_MESSAGES = {
   "gate.diag.empty": { "zh-CN": "当前网关暂无代理请求记录（零正文/零密钥）。", en: "No proxy requests recorded for this gateway yet (zero prompts/secrets)." },
 
   // Delete Drawer
-  "gate.delete.eyebrowGroup": { "zh-CN": "删除模型组 · 万径通", en: "Delete Model Group · Gate of AI" },
-  "gate.delete.eyebrowProvider": { "zh-CN": "删除模型网关 · 万径通", en: "Delete Model Gateway · Gate of AI" },
+  "gate.delete.eyebrowGroup": { "zh-CN": "删除模型组 · 网关", en: "Delete Model Group · Gateway" },
+  "gate.delete.eyebrowProvider": { "zh-CN": "删除模型网关 · 网关", en: "Delete Model Gateway · Gateway" },
   "gate.delete.title": { "zh-CN": "删除「{name}」", en: "Delete \"{name}\"" },
   "gate.delete.confirmTitle": { "zh-CN": "确认删除{kind}「{name}」？", en: "Confirm deleting {kind} \"{name}\"?" },
   "gate.delete.textGroup": {
@@ -1506,7 +1508,7 @@ export const GATE_MESSAGES = {
   "gate.usage.kpi.noReq": { "zh-CN": "暂无请求", en: "No requests" },
   "gate.usage.kpi.latency": { "zh-CN": "响应速度（TTFT / 耗时）", en: "Latency (TTFT / Duration)" },
   "gate.usage.kpi.latencySub": { "zh-CN": "TTFT P95 {ttft95} · 耗时 P50 {dur50} / P95 {dur95}", en: "TTFT P95 {ttft95} · Dur P50 {dur50} / P95 {dur95}" },
-  "gate.usage.kpi.gwOnlyMetric": { "zh-CN": "仅万径通网关实流可测", en: "Measured on live gateway traffic only" },
+  "gate.usage.kpi.gwOnlyMetric": { "zh-CN": "仅网关实流可测", en: "Measured on live gateway traffic only" },
   "gate.usage.kpi.tps": { "zh-CN": "生成吞吐（TPS）", en: "Throughput (TPS)" },
   "gate.usage.kpi.tpsSub": { "zh-CN": "中位 {med} · 思考占比 {ratio}", en: "Median {med} · Reasoning {ratio}" },
   "gate.usage.kpi.reasoningSub": { "zh-CN": "思考推理占比 {ratio}（TPS 仅网关可测）", en: "Reasoning {ratio} (TPS measured on gateway only)" },
@@ -1528,7 +1530,7 @@ export const GATE_MESSAGES = {
   "gate.usage.th.requests": { "zh-CN": "请求数", en: "Requests" },
   "gate.usage.srcTag.native": { "zh-CN": "本机原生", en: "Local Native" },
   "gate.usage.srcTag.mixed": { "zh-CN": "网关+原生", en: "Gateway + Native" },
-  "gate.usage.srcTag.gateway": { "zh-CN": "万径通网关", en: "Gateway" },
+  "gate.usage.srcTag.gateway": { "zh-CN": "网关", en: "Gateway" },
   "gate.usage.rowInOut": { "zh-CN": "入 {in} / 出 {out}", en: "In {in} / Out {out}" },
   "gate.usage.rowFailover": { "zh-CN": "{count}（救场 {saves}）", en: "{count} ({saves} rescued)" },
   "gate.usage.emptyOne": {
@@ -1536,7 +1538,7 @@ export const GATE_MESSAGES = {
     en: "No usage stats for this gateway in the selected range (redacted telemetry only; zero prompts or secrets).",
   },
   "gate.usage.emptyAll": {
-    "zh-CN": "所选数据源与时段内暂无用量统计（支持自动扫描本机多款 AI 工具原生日志及万径通网关实流）。",
+    "zh-CN": "所选数据源与时段内暂无用量统计（支持自动扫描本机多款 AI 工具原生日志及网关实流）。",
     en: "No usage data in this range. Supports live gateway traffic and read-only local billing logs across your AI tools.",
   },
   "gate.usage.budgetSaved": { "zh-CN": "本地预算设置已保存。", en: "Local budget settings saved." },
@@ -1590,8 +1592,10 @@ export const GATE_MESSAGES = {
   "gate.budget.dailyTokHint": { "zh-CN": "例如 5000000（5M）。", en: "e.g. 5000000 (5M)." },
   "gate.budget.monthlyTok": { "zh-CN": "月 Token 上限（可选）", en: "Monthly Token Cap (Optional)" },
   "gate.budget.monthlyTokHint": { "zh-CN": "例如 100000000（100M）。", en: "e.g. 100000000 (100M)." },
-  "gate.budget.invalidNum": { "zh-CN": "预算须为大于等于 0 的数字，留空表示不设上限。", en: "Budget must be a number ≥ 0; leave blank for unlimited." },
-  "gate.budget.invalidInt": { "zh-CN": "Token 上限须为大于等于 0 的整数，留空表示不设上限。", en: "Token cap must be an integer ≥ 0; leave blank for unlimited." },
+  "gate.budget.invalidNum": { "zh-CN": "预算须大于 0，留空表示不设上限。", en: "Budget must be greater than 0; leave blank for unlimited." },
+  "gate.budget.invalidInt": { "zh-CN": "Token 上限须为大于 0 的整数，留空表示不设上限。", en: "Token cap must be an integer greater than 0; leave blank for unlimited." },
+  "gate.budget.exceedsMaxUsd": { "zh-CN": "预算上限不能超过 {max} USD。", en: "Budget cap cannot exceed {max} USD." },
+  "gate.budget.exceedsMaxTokens": { "zh-CN": "Token 上限不能超过 {max}。", en: "Token cap cannot exceed {max}." },
   "gate.budget.loadErrorTitle": { "zh-CN": "读取当前预算失败", en: "Failed to Load Budget" },
   "gate.budget.discardTitle": { "zh-CN": "放弃未保存的预算修改？", en: "Discard Unsaved Budget Changes?" },
   "gate.budget.discardText": { "zh-CN": "当前预算设置尚未保存，关闭弹窗将丢失未保存修改。", en: "Your budget changes have not been saved. Closing will discard them." },
@@ -1633,7 +1637,7 @@ export const GATE_MESSAGES = {
   "gate.drill.empty": { "zh-CN": "该切片在当前筛选条件下暂无单次请求明细。", en: "No individual request records match this slice." },
 
   // Usage Pricing Drawer
-  "gate.pricing.eyebrow": { "zh-CN": "用量与成本 · 万径通", en: "Usage & Cost · Gate of AI" },
+  "gate.pricing.eyebrow": { "zh-CN": "用量与成本 · 网关", en: "Usage & Cost · Gateway" },
   "gate.pricing.title": { "zh-CN": "模型单价设置（USD / 1M Token）", en: "Model Pricing (USD / 1M Tokens)" },
   "gate.pricing.info": {
     "zh-CN": "统一驱动网关 API 费用与全站订阅/原生等效 API 费用估算（订阅折算不代表实际扣款）。优先级：自定义（供应商+模型）> 自定义（供应商）> 自定义（模型）> 本地 Ollama 自动 $0 > 原生实报 > 内置主流参考价 > 未定价。单价仅存本机，绝不随市场发布外泄。",
@@ -1646,7 +1650,8 @@ export const GATE_MESSAGES = {
     "zh-CN": "已复制「{label}」参考单价到上方自定义规则，可按需修改为实际模型 ID 后保存。",
     en: "Copied \"{label}\" preset into custom rules above. Adjust model ID as needed and save.",
   },
-  "gate.pricing.errNonNeg": { "zh-CN": "{label}必须为非负数字。", en: "{label} must be a non-negative number." },
+  "gate.pricing.errNonNeg": { "zh-CN": "{label}须在 0–10,000 USD / 1M Token 之间。", en: "{label} must be between 0 and 10,000 USD / 1M tokens." },
+  "gate.pricing.errMax": { "zh-CN": "{label}不能超过 {max} USD / 1M Token。", en: "{label} cannot exceed {max} USD / 1M tokens." },
   "gate.pricing.errNeedScope": { "zh-CN": "第 {n} 条单价规则须至少指定供应商或模型之一。", en: "Rule #{n} must specify at least a provider or model." },
   "gate.pricing.errDupScope": { "zh-CN": "第 {n} 条规则与已有范围（{gw} / {model}）重复。", en: "Rule #{n} duplicates scope ({gw} / {model})." },
   "gate.pricing.scopeAll": { "zh-CN": "全部", en: "All" },
@@ -1729,15 +1734,15 @@ export const GATE_MESSAGES = {
   "gate.market.configureLocal": { "zh-CN": "前往网关配置密钥并启用", en: "Configure API key & enable in Gateway" },
   "gate.market.goChat": { "zh-CN": "去对话中使用", en: "Use in chat" },
   "gate.market.localMissing": { "zh-CN": "本机网关与路由列表中未找到 {id}。", en: "The local gateway and route list does not contain {id}." },
-  "gate.market.sourceAria": { "zh-CN": "AI 市集", en: "Market of AI" },
+  "gate.market.sourceAria": { "zh-CN": "市场", en: "Market" },
   "gate.market.cardTitle": { "zh-CN": "市场", en: "Market" },
   "gate.market.cardSub": {
     "zh-CN": "统一浏览并安装市场的供应商预设；下载后自动创建隔离本地副本，凭据仅存于本机 Vault。",
-    en: "Browse and install provider presets from Market of AI. Downloads create isolated local copies while secrets stay in Vault.",
+    en: "Browse and install provider presets from Market. Downloads create isolated local copies while secrets stay in Vault.",
   },
   "gate.market.offlineNotice": {
     "zh-CN": "所有官方与社区模型网关预设统一在「市场」浏览安装。",
-    en: "Browse and install all official and community provider presets in Market of AI.",
+    en: "Browse and install all official and community provider presets in Market.",
   },
   "gate.market.pill": { "zh-CN": "下载即建本地副本", en: "Creates local fork" },
   "gate.market.refresh": { "zh-CN": "刷新预设", en: "Refresh Presets" },
@@ -1752,7 +1757,7 @@ export const GATE_MESSAGES = {
   "gate.market.emptyTitle": { "zh-CN": "没有匹配的内置预设", en: "No Matching Built-in Presets" },
   "gate.market.emptyText": {
     "zh-CN": "试试调整类型、分类或搜索关键词，浏览更多市场公开配置。",
-    en: "Try adjusting the type, category, or search keywords to browse more Market of AI presets.",
+    en: "Try adjusting the type, category, or search keywords to browse more Market presets.",
   },
   "gate.market.idFallback": { "zh-CN": "模板标识：{id}", en: "Template ID: {id}" },
   "gate.market.forkUpdate": { "zh-CN": "本地副本有更新", en: "Update Available" },
@@ -1975,9 +1980,9 @@ export const GATE_MESSAGES = {
   "gate.localAdapter.consoleUrl.label": { "zh-CN": "控制台链接（可选，仅 https://）", en: "Console URL (Optional, https:// only)" },
   "gate.localAdapter.consoleUrl.ph": { "zh-CN": "https://console.corp.internal/billing", en: "https://console.corp.internal/billing" },
   "gate.localAdapter.quotaMode.label": { "zh-CN": "额度展示与查询模式", en: "Quota Mode" },
-  "gate.localAdapter.quotaMode.manual": { "zh-CN": "仅控制台手动查看（manual-only）", en: "Console Only (manual-only)" },
-  "gate.localAdapter.quotaMode.headers": { "zh-CN": "响应头限流监测（rate-limit-headers）", en: "Rate-Limit Headers (rate-limit-headers)" },
-  "gate.localAdapter.quotaMode.balance": { "zh-CN": "声明式余额接口查询（balance-api）", en: "Declarative Balance API (balance-api)" },
+  "gate.localAdapter.quotaMode.manual": { "zh-CN": "仅控制台手动查看", en: "Console Only" },
+  "gate.localAdapter.quotaMode.headers": { "zh-CN": "响应头限流监测", en: "Rate-Limit Headers" },
+  "gate.localAdapter.quotaMode.balance": { "zh-CN": "声明式余额接口查询", en: "Declarative Balance API" },
   "gate.localAdapter.quotaQuery.endpoint": { "zh-CN": "余额接口路径或 HTTPS 地址", en: "Balance Endpoint Path or HTTPS URL" },
   "gate.localAdapter.quotaQuery.endpointPh": { "zh-CN": "如 /api/v1/balance 或 https://billing.example.com/v1/balance", en: "e.g. /api/v1/balance or https://billing.example.com/v1/balance" },
   "gate.localAdapter.quotaQuery.endpointHint": { "zh-CN": "相对路径以 / 开头并复用网关同源地址（企业内网/本机代理请填相对路径）；跨源仅允许公网 https://", en: "Relative path starting with / uses the gateway origin (recommended for private proxies); absolute URLs require public https://" },
@@ -2039,13 +2044,13 @@ export const GATE_MESSAGES = {
   },
   "gate.external.noticeTitle": { "zh-CN": "外部网关由开放格式独立维护", en: "External Gateway Maintained via SPEC" },
   "gate.external.noticeText": {
-    "zh-CN": "此条目（entryKind: \"external\"）由用户或第三方按开放格式（SPEC）直接维护，API 密钥由核心保险库和桌面壳设置独立管理。为避免双写冲突，万径通仅提供只读展示，不在此编辑或代理转发。",
-    en: "This entry (entryKind: \"external\") is maintained externally via SPEC, and its API key is managed in Desktop Settings and the core vault. Gate of AI displays it read-only to avoid conflicting writes.",
+    "zh-CN": "此条目（entryKind: \"external\"）由用户或第三方按开放格式（SPEC）直接维护，API 密钥由核心保险库和桌面壳设置独立管理。为避免双写冲突，网关仅提供只读展示，不在此编辑或代理转发。",
+    en: "This entry (entryKind: \"external\") is maintained externally via SPEC, and its API key is managed in Desktop Settings and the core vault. Gateway displays it read-only to avoid conflicting writes.",
   },
   "gate.external.sectionConnTitle": { "zh-CN": "端点与凭据信息", en: "Endpoint & Credentials" },
   "gate.external.sectionConnSub": {
-    "zh-CN": "会话启动时核心将直接把以下端点与协议交给对应 Harness 适配器，不经过万径通代理。",
-    en: "Core passes this endpoint and protocol directly to the Harness adapter on session launch, bypassing Gate of AI.",
+    "zh-CN": "会话启动时核心将直接把以下端点与协议交给对应 Harness 适配器，不经过网关代理。",
+    en: "Core passes this endpoint and protocol directly to the Harness adapter on session launch, bypassing Gateway.",
   },
   "gate.external.fieldEndpoint": { "zh-CN": "端点地址", en: "Endpoint" },
   "gate.external.fieldDesc": { "zh-CN": "说明", en: "Description" },
@@ -2070,12 +2075,12 @@ export const GATE_MESSAGES = {
   "gate.external.sectionGuideTitle": { "zh-CN": "使用边界与维护方式", en: "Usage & Maintenance" },
   "gate.external.sectionGuideSub": { "zh-CN": "单写入口设计说明", en: "Single-writer contract notes" },
   "gate.external.guideDirect": {
-    "zh-CN": "身份可直接绑定该外部网关；即使卸载或禁用「万径通」，会话依然可直连该端点运行。",
-    en: "Identities can bind this external gateway directly and run even when Gate of AI is disabled or uninstalled.",
+    "zh-CN": "身份可直接绑定该外部网关；即使卸载或禁用「网关」，会话依然可直连该端点运行。",
+    en: "Identities can bind this external gateway directly and run even when Gateway is disabled or uninstalled.",
   },
   "gate.external.guideNoGroup": {
-    "zh-CN": "v1 暂不支持将外部网关加入万径通模型组路线（routes），模型组仅路由万径通管理的供应商。",
-    en: "External gateways cannot be added to Gate of AI model group routes in v1.",
+    "zh-CN": "v1 暂不支持将外部网关加入网关模型组路线（routes），模型组仅路由网关管理的供应商。",
+    en: "External gateways cannot be added to Gateway model group routes in v1.",
   },
   "gate.external.guideSpecFile": {
     "zh-CN": "如需修改端点、协议或模型清单，请直接编辑开放目录中的 gateways/{id}.json。",
@@ -2091,11 +2096,11 @@ export const GATE_MESSAGES = {
     en: "{name} (External · Not supported in groups)",
   },
   "gate.group.externalBlockedNotice": {
-    "zh-CN": "v1 模型组不支持路由到外部网关（{list}），已禁用保存。请先移除或替换为万径通管理的供应商。",
+    "zh-CN": "v1 模型组不支持路由到外部网关（{list}），已禁用保存。请先移除或替换为网关管理的供应商。",
     en: "v1 model groups cannot route to external gateways ({list}). Saving is disabled—remove or replace them with managed providers first.",
   },
   "gate.err.groupExternalUnsupported": {
-    "zh-CN": "v1 模型组不支持路由到外部网关（{ids}），请先移除或替换为万径通管理的供应商后再保存。",
+    "zh-CN": "v1 模型组不支持路由到外部网关（{ids}），请先移除或替换为网关管理的供应商后再保存。",
     en: "v1 model groups cannot route to external gateways ({ids}). Remove or replace them with managed providers before saving.",
   },
   "gate.err.groupInvalidGeneric": {
@@ -2129,7 +2134,7 @@ export const GATE_MESSAGES = {
   "gate.defaultGroup.deriveSuffix": { "zh-CN": "模型组", en: "Group" },
   "gate.defaultGroup.modelsCardTitle": { "zh-CN": "可用模型目录（只读投影）", en: "Available Models (Read-Only Projection)" },
   "gate.defaultGroup.modelsCardSub": { "zh-CN": "实时聚合底层供应商全部启用端点的模型配置；如需精选子集或加备选降级路线，请点击上方「派生为自定义模型组」。", en: "Aggregated live from all enabled endpoints of the underlying provider. Derive a custom group to curate models or add fallback routes." },
-  "gate.defaultGroup.modelsPassthroughEmpty": { "zh-CN": "底层供应商未限制模型白名单（透传模式），命途或外部工具指定任意上游模型 ID 均可直发。", en: "The underlying provider has no model whitelist (passthrough mode)—any upstream model ID can be sent directly." },
+  "gate.defaultGroup.modelsPassthroughEmpty": { "zh-CN": "底层供应商未限制模型白名单（透传模式），身份或外部工具指定任意上游模型 ID 均可直发。", en: "The underlying provider has no model whitelist (passthrough mode)—any upstream model ID can be sent directly." },
   "gate.defaultGroup.ctxLabel": { "zh-CN": "上下文 {n}", en: "Ctx {n}" },
   "gate.defaultGroup.maxOutLabel": { "zh-CN": "输出上限 {n}", en: "Max Out {n}" },
   "gate.group.route.subTag": { "zh-CN": "订阅", en: "Sub" },
@@ -2255,10 +2260,10 @@ export const GATE_MESSAGES = {
   },
   "gate.export.confirmRevokeBtn": { "zh-CN": "确认吊销", en: "Revoke Key" },
   "gate.export.nativeHint": { "zh-CN": "当前示例协议（{proto}）命中默认模型主路原生直通；实际端点以所选模型与命中路线为准。", en: "Selected snippet ({proto}) hits the default model's primary route natively; actual routing depends on the selected model and active route." },
-  "gate.export.bridgedHint": { "zh-CN": "当前示例协议（{proto}）将由万径通自动跨协议桥接（仅基础文本 / 函数工具 / 图片，不含思考块）。", en: "Selected snippet ({proto}) will auto-bridge across protocols (text, function tools, images; no thinking blocks)." },
+  "gate.export.bridgedHint": { "zh-CN": "当前示例协议（{proto}）将由网关自动跨协议桥接（仅基础文本 / 函数工具 / 图片，不含思考块）。", en: "Selected snippet ({proto}) will auto-bridge across protocols (text, function tools, images; no thinking blocks)." },
 
   // External Config Dialog (L2 / L3 / L1L4)
-  "gate.extcfg.eyebrow": { "zh-CN": "万径通 · 分层外部工具配 Key 引导", en: "Gate of AI · External Tool Key Setup" },
+  "gate.extcfg.eyebrow": { "zh-CN": "网关 · 分层外部工具配 Key 引导", en: "Gateway · External Tool Key Setup" },
   "gate.extcfg.title": { "zh-CN": "将「{name}」接入外部工具", en: "Connect \"{name}\" to External Tools" },
   "gate.extcfg.tierAria": { "zh-CN": "外部配 Key 分层", en: "External key setup tiers" },
   "gate.extcfg.tierL2": { "zh-CN": "L2 文件直写", en: "L2 File Write" },
@@ -2280,8 +2285,8 @@ export const GATE_MESSAGES = {
     en: "CodeBuddy external config only supports OpenAI Chat.",
   },
   "gate.extcfg.protoBridgedHint": {
-    "zh-CN": "模型组支持协议无关接入：万径通将自动跨协议桥接至底层供应商。",
-    en: "Protocol-agnostic group: Gate of AI automatically bridges across protocols to underlying providers.",
+    "zh-CN": "模型组支持协议无关接入：网关将自动跨协议桥接至底层供应商。",
+    en: "Protocol-agnostic group: Gateway automatically bridges across protocols to underlying providers.",
   },
   "gate.extcfg.protoAgnosticHint": {
     "zh-CN": "模型组支持 OpenAI Chat / Responses / Anthropic 任意入口，按客户端偏好选用即可。",
@@ -2289,8 +2294,8 @@ export const GATE_MESSAGES = {
   },
   "gate.extcfg.modelLabel": { "zh-CN": "目标模型 ID", en: "Target Model ID" },
   "gate.extcfg.modelHint": {
-    "zh-CN": "填写当前模型组公开的真实模型 ID；外部工具将原样发送给万径通。",
-    en: "Enter an exposed model ID from this group; the external tool sends it verbatim to Gate of AI.",
+    "zh-CN": "填写当前模型组公开的真实模型 ID；外部工具将原样发送给网关。",
+    en: "Enter an exposed model ID from this group; the external tool sends it verbatim to Gateway.",
   },
   "gate.extcfg.modelPh": { "zh-CN": "输入模型组公开的模型 ID", en: "Enter an exposed model ID" },
   "gate.extcfg.quickModelsAria": { "zh-CN": "快捷选用本组模型", en: "Quick-pick group models" },
@@ -2300,7 +2305,7 @@ export const GATE_MESSAGES = {
     "zh-CN": "留空则按规范自动命名，用于在外部工具模型列表中区分。",
     en: "Leave blank to auto-name cleanly in the external tool's model picker.",
   },
-  "gate.extcfg.displayNamePh": { "zh-CN": "万径通 · {name}", en: "Gate of AI · {name}" },
+  "gate.extcfg.displayNamePh": { "zh-CN": "网关 · {name}", en: "Gateway · {name}" },
   "gate.extcfg.jumpPortBtn": { "zh-CN": "前往端口配置", en: "Open Port Config" },
   "gate.extcfg.previewTitle": {
     "zh-CN": "写入前预览（局部语法编辑 + 0600 原子写，保留已有自定义条目）",
@@ -2345,8 +2350,8 @@ export const GATE_MESSAGES = {
   "gate.extcfg.probeErrorBadge": { "zh-CN": "探针异常", en: "Probe Error" },
   "gate.extcfg.probeIdleBadge": { "zh-CN": "待实测连通", en: "Not Probed" },
   "gate.extcfg.probeDesc": {
-    "zh-CN": "点击开始探针后，在目标外部工具中选中模型「{model}」并发送一条消息；万径通 将在 15 秒内被动观测匹配该导出 Key 与目标模型的首个真实回环请求。",
-    en: "Start the probe, then select \"{model}\" in your external tool and send a test message. Gate of AI passively observes the first matching loopback request within 15 seconds.",
+    "zh-CN": "点击开始探针后，在目标外部工具中选中模型「{model}」并发送一条消息；网关将在 15 秒内被动观测匹配该导出 Key 与目标模型的首个真实回环请求。",
+    en: "Start the probe, then select \"{model}\" in your external tool and send a test message. Gateway passively observes the first matching loopback request within 15 seconds.",
   },
   "gate.extcfg.probeFallbackModel": { "zh-CN": "当前目标模型", en: "the target model" },
   "gate.extcfg.probeBtnWaiting": { "zh-CN": "等待外部请求（{sec}s）…", en: "Waiting for request ({sec}s)…" },
@@ -2416,7 +2421,7 @@ export const GATE_MESSAGES = {
   "gate.extcfg.l1Badge": { "zh-CN": "免手填", en: "Zero Setup" },
   "gate.extcfg.l1Desc": {
     "zh-CN": "以下引擎在 Hikoo「我的工具」中绑定本模型组后由运行时自动下发回环通道，无需手动配置导出 Key：",
-    en: "Bind this model group in Hikoo Path of AI and the runtime injects the loopback channel automatically—no export key needed:",
+    en: "Bind this model group in Hikoo Identities and the runtime injects the loopback channel automatically—no export key needed:",
   },
   "gate.extcfg.urlRuleTitle": { "zh-CN": "Base URL 尾部 /v1 协议规则", en: "Base URL Trailing /v1 Protocol Rule" },
   "gate.extcfg.urlRuleText": {
@@ -2431,7 +2436,7 @@ export const GATE_MESSAGES = {
   "gate.quota.gridTitle": { "zh-CN": "额度与限流状态", en: "Quota & Rate Limits" },
   "gate.quota.externalReadonly": { "zh-CN": "外部只读 · 不支持查询", en: "External read-only · No quota API" },
   "gate.quota.externalReadonlyGuidance": {
-    "zh-CN": "外部只读网关由桌面端凭据托管，不经由万径通适配器主动查询余额。",
+    "zh-CN": "外部只读网关由桌面端凭据托管，不经由网关适配器主动查询余额。",
     en: "External read-only gateways are managed by desktop credentials and do not support active balance queries.",
   },
   "gate.quota.refreshAllPool": { "zh-CN": "刷新全池额度", en: "Refresh All Routes" },
@@ -2576,16 +2581,74 @@ export const GATE_MESSAGES = {
     en: "Matching Pending Identity Found",
   },
   "gate.pendingMatch.toastSingle": {
-    "zh-CN": "待配置身份「{identity}」推荐使用模型 {model}，可前往「命途」确认并一键填入网关「{gateway}」（不会自动改绑）。",
-    en: "Pending identity \"{identity}\" recommends {model}. Open Path of AI to review and one-click fill gateway \"{gateway}\" (never auto-rebound).",
+    "zh-CN": "待配置身份「{identity}」推荐使用模型 {model}，可前往「身份」确认并一键填入网关「{gateway}」（不会自动改绑）。",
+    en: "Pending identity \"{identity}\" recommends {model}. Open Identities to review and one-click fill gateway \"{gateway}\" (never auto-rebound).",
   },
   "gate.pendingMatch.toastMultiple": {
-    "zh-CN": "待配置身份「{identity}」等 {count} 项匹配网关「{gateway}」的模型，可前往「命途」逐一确认（不会自动改绑）。",
-    en: "{count} pending identities (including \"{identity}\") match models on \"{gateway}\". Open Path of AI to review (never auto-rebound).",
+    "zh-CN": "待配置身份「{identity}」等 {count} 项匹配网关「{gateway}」的模型，可前往「身份」逐一确认（不会自动改绑）。",
+    en: "{count} pending identities (including \"{identity}\") match models on \"{gateway}\". Open Identities to review (never auto-rebound).",
   },
   "gate.pendingMatch.toastAction": {
     "zh-CN": "前往身份确认",
     en: "Review in Identities",
+  },
+  "gate.val.timeoutRange": {
+    "zh-CN": "请求超时须为 5000–600000 之间的整数（毫秒），留空则使用默认值。",
+    en: "Timeout must be an integer between 5000 and 600000 ms (leave blank for default).",
+  },
+  "gate.val.cooldownRange": {
+    "zh-CN": "熔断冷却须为 5000–600000 之间的整数（毫秒），留空则使用默认值。",
+    en: "Failover cooldown must be an integer between 5000 and 600000 ms (leave blank for default).",
+  },
+  "gate.val.maxAttemptsRange": {
+    "zh-CN": "最大尝试次数须为 1–10 之间的整数，留空则使用默认值。",
+    en: "Max attempts must be an integer between 1 and 10 (leave blank for default).",
+  },
+  "gate.val.retryStatusesInvalid": {
+    "zh-CN": "降级触发状态码包含无效项「{items}」，请填写 400–599 之间的合法 HTTP 状态码（逗号分隔）。",
+    en: "Retryable status codes contain invalid entries ({items}). Enter HTTP codes between 400 and 599 separated by commas.",
+  },
+  "gate.val.defaultModelMissing": {
+    "zh-CN": "当前默认模型「{model}」不在已暴露的虚拟模型列表中，请重新选择一个默认模型或将其留空。",
+    en: "Default model \"{model}\" is not in the exposed virtual models list. Choose an exposed model or clear the field.",
+  },
+  "gate.proxyTab.err.invalidDomains": {
+    "zh-CN": "目标域名格式无效（{items}）：请按逗号或换行分隔，填写纯域名（如 api.example.com）、通配符（*.example.com）、IP 或 IPv4 CIDR，不要包含协议头或空格。",
+    en: "Invalid route domain(s) ({items}). Separate entries with commas or newlines using plain hostnames (api.example.com), wildcards (*.example.com), IPs, or IPv4 CIDRs without protocols or spaces.",
+  },
+  "gate.proxyTab.editRuleBtn": { "zh-CN": "编辑", en: "Edit" },
+  "gate.proxyTab.saveRuleBtn": { "zh-CN": "保存规则", en: "Save Rule" },
+  "gate.proxyTab.ruleDomainsHint": {
+    "zh-CN": "支持逗号或换行分隔多条规则，接受纯域名、*.example.com、IP 或 IPv4 CIDR（不含 https:// 或空格）。",
+    en: "Separate multiple entries with commas or newlines. Accepts hostnames, *.example.com, IPs, or IPv4 CIDRs (no https:// or spaces).",
+  },
+  "gate.localAdapter.err.invalidUpstreamUrl": {
+    "zh-CN": "须为有效的 http:// 或 https:// 根地址（不可包含账号密码、查询参数 ? 或锚点 #）。",
+    en: "Enter a valid http:// or https:// base URL without credentials, query parameters (?), or hash fragments (#).",
+  },
+  "gate.localAdapter.err.invalidConsoleUrl": {
+    "zh-CN": "控制台链接须为有效的 https:// 网址（不可包含账号密码或锚点 #）。",
+    en: "Console URL must be a valid https:// URL without credentials or hash fragments (#).",
+  },
+  "gate.localAdapter.err.invalidModelsPath": {
+    "zh-CN": "模型列表路径须以 / 开头（如 /models 或 /v1/models），不能包含 ?、#、反斜杠或 ..。",
+    en: "Models path must start with / (e.g. /models) and cannot contain ?, #, backslashes, or \"..\".",
+  },
+  "gate.localAdapter.err.invalidQuotaEndpoint": {
+    "zh-CN": "余额接口须为以 / 开头的同源相对路径，或不含账号密码与 # 的 https:// 网址。",
+    en: "Quota endpoint must be a relative path starting with / or an https:// URL without credentials or #.",
+  },
+  "gate.localAdapter.err.invalidQuotaPath": {
+    "zh-CN": "JSON 路径仅支持字母、数字、_、$、- 与点号分隔（如 data.balance）。",
+    en: "JSON path may only contain letters, digits, _, $, -, and dot segments (e.g. data.balance).",
+  },
+  "gate.localAdapter.err.invalidEgressDomains": {
+    "zh-CN": "出口域名包含无效项（{items}）：请填写纯域名（api.example.com）、子域通配符（*.example.com）或 IP 地址。",
+    en: "Invalid egress domain(s) ({items}): enter plain hostnames (api.example.com), subdomain wildcards (*.example.com), or IP addresses.",
+  },
+  "gate.localAdapter.err.regionUrlRequired": {
+    "zh-CN": "第 {n} 条区域端点缺少有效的 http:// 或 https:// 地址。",
+    en: "Regional endpoint #{n} requires a valid http:// or https:// URL without credentials, ?, or #.",
   },
 } as const satisfies MessageBundle;
 

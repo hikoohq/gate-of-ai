@@ -15,6 +15,7 @@ import {
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayUsageBudgetConfig, GatewayUsageBudgetStatus } from "../../../src/contract.js";
+import { MAX_BUDGET_TOKENS, MAX_BUDGET_USD, parseOptionalPositiveBudget } from "../gate-validation.js";
 import { errorText, gateErrorOverrides } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 
@@ -27,20 +28,21 @@ export interface UsageBudgetDrawerProps {
 
 type BudgetFieldKey = "dailyUsd" | "monthlyUsd" | "dailyTokens" | "monthlyTokens";
 
-function parseOptionalNonNeg(
+function parseBudgetField(
   raw: string,
   opts?: { integer?: boolean },
 ): { ok: true; value: number | null } | { ok: false; message: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, value: null };
-  const num = Number(trimmed);
-  if (!Number.isFinite(num) || num < 0) {
-    return { ok: false, message: opts?.integer ? gt("gate.budget.invalidInt") : gt("gate.budget.invalidNum") };
+  const parsed = parseOptionalPositiveBudget(raw, opts);
+  if (parsed.ok) return parsed;
+  if (parsed.reason === "exceeds_max") {
+    return {
+      ok: false,
+      message: opts?.integer
+        ? gt("gate.budget.exceedsMaxTokens", { max: MAX_BUDGET_TOKENS.toLocaleString("en-US") })
+        : gt("gate.budget.exceedsMaxUsd", { max: MAX_BUDGET_USD.toLocaleString("en-US") }),
+    };
   }
-  if (opts?.integer && !Number.isInteger(num)) {
-    return { ok: false, message: gt("gate.budget.invalidInt") };
-  }
-  return { ok: true, value: num };
+  return { ok: false, message: opts?.integer ? gt("gate.budget.invalidInt") : gt("gate.budget.invalidNum") };
 }
 
 export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudgetDrawerProps) {
@@ -141,7 +143,7 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
       fieldId: string,
       integer = false,
     ): number | null => {
-      const parsed = parseOptionalNonNeg(raw, { integer });
+      const parsed = parseBudgetField(raw, { integer });
       if (!parsed.ok) {
         nextErrors[key] = parsed.message;
         if (!firstInvalidId) {
@@ -247,7 +249,8 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               id={`${prefix}-dusd`}
               className="sp-input sp-input--mono"
               type="number"
-              min={0}
+              min={0.01}
+              max={MAX_BUDGET_USD}
               step="0.5"
               data-drawer-autofocus=""
               value={dailyUsd}
@@ -271,7 +274,8 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               id={`${prefix}-musd`}
               className="sp-input sp-input--mono"
               type="number"
-              min={0}
+              min={0.01}
+              max={MAX_BUDGET_USD}
               step="1"
               value={monthlyUsd}
               aria-invalid={fieldErrors.monthlyUsd ? "true" : undefined}
@@ -297,7 +301,8 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               id={`${prefix}-dtok`}
               className="sp-input sp-input--mono"
               type="number"
-              min={0}
+              min={1}
+              max={MAX_BUDGET_TOKENS}
               step="100000"
               value={dailyTokens}
               aria-invalid={fieldErrors.dailyTokens ? "true" : undefined}
@@ -320,7 +325,8 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
               id={`${prefix}-mtok`}
               className="sp-input sp-input--mono"
               type="number"
-              min={0}
+              min={1}
+              max={MAX_BUDGET_TOKENS}
               step="1000000"
               value={monthlyTokens}
               aria-invalid={fieldErrors.monthlyTokens ? "true" : undefined}

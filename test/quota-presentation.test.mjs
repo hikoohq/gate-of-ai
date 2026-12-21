@@ -111,7 +111,7 @@ describe("W5-C P0-08 rate_limited vs exhausted presentation separation", () => {
 
       const guidance = formatProviderQuotaGuidance("OpenAI 主力", snapWithPriorBalanceAndRpm, hard402Health, NOW);
       assert.ok(guidance);
-      assert.match(guidance, /先前查询余额 \$42\.50.*万径通/);
+      assert.match(guidance, /先前查询余额 \$42\.50.*「网关」/);
       assert.doesNotMatch(guidance, /请求较频繁|约 60 秒后恢复/);
     } finally {
       i18n.set(prev);
