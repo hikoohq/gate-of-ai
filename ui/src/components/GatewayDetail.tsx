@@ -344,12 +344,14 @@ export function GatewayDetail(props: GatewayDetailProps) {
 
   const validationIssues = useMemo<PageSaveValidationIssue[]>(() => {
     void locale;
+    const cleanIssue = (msg: string) => msg.replace(/[。.]$/, "");
     const list: PageSaveValidationIssue[] = [];
     if (creating && !liveIdCheck.valid) {
+      const idLabel = isGroup ? gt("gate.group.id.label") : gt("gate.conn.id.label");
       list.push({
         fieldId: idFieldId,
-        label: isGroup ? gt("gate.group.id.label") : gt("gate.conn.id.label"),
-        message: liveIdCheck.message,
+        label: idLabel,
+        message: cleanIssue(liveIdCheck.message.replace(/资源 ID/g, idLabel)),
         tabId: isGroup ? undefined : "conn",
       });
     }
@@ -357,7 +359,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
       list.push({
         fieldId: `${subtabPrefix}-url-${liveEndpointUrlError.protocol}`,
         label: gt("gate.proto.urlLabel", { proto: PROTOCOL_SHORT[liveEndpointUrlError.protocol] }),
-        message: liveEndpointUrlError.message,
+        message: cleanIssue(liveEndpointUrlError.message),
         tabId: "conn",
       });
     }
@@ -365,7 +367,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
       list.push({
         fieldId: "gateway-editor",
         label: gt("gate.group.card2.title"),
-        message: groupExternalBlockedMessage,
+        message: cleanIssue(groupExternalBlockedMessage),
       });
     }
     if (isGroup && (creating || dirty || submitAttempted || Boolean(backendGroupError))) {
@@ -373,7 +375,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
         list.push({
           fieldId: issue.fieldId,
           label: issue.label,
-          message: issue.message,
+          message: cleanIssue(issue.message),
         });
       }
     }
