@@ -43,12 +43,15 @@ import {
   formatMergedProvidersText,
   hasGatewayDocumentChanged,
   isGatewayDraftEqual,
+  isKeyReuseStateDrifted,
   mergeGatewayPreservingCache,
   mergeSavedGatewayWithCache,
   parseGatewayConflictError,
+  readRpcErrorCode,
   reconcileExternalGatewayDeletion,
   reconcileExternalGatewayUpdate,
   reconcilePostSubmitDraft,
+  resolveExternalGatewayConflict,
   stripStaleHealthForDeletedGateway,
   type GatewayExternalConflictState,
 } from "./gateway-concurrency.js";
@@ -462,6 +465,59 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     }
   }, [bridge]);
 
+  const applyMergedExternalDraft = useCallback(
+    (mergedDraft: GatewayDraft, nextBaseline: GatewayDraft, allowReplaceWhenClean = false) => {
+      const reconciled = reconcileDraftApiKeyDestination(draftRef.current, mergedDraft);
+      draftRef.current = reconciled.draft;
+      if (allowReplaceWhenClean && isGatewayDraftEqual(reconciled.draft, nextBaseline)) {
+        replacePageDraft(nextBaseline);
+      } else {
+        commitPageDraft(nextBaseline, draftEntityKeyRef.current);
+        setPageDraft(reconciled.draft);
+      }
+      if (reconciled.clearedApiKey) {
+        setApiKeyEditSeq((n) => n + 1);
+        setSecretResetTick((n) => n + 1);
+      }
+    },
+    [commitPageDraft, replacePageDraft, setPageDraft],
+  );
+
+  const reconcileIncomingGateway = useCallback(
+    (baseGw: GatewayListItem, incomingGw: GatewayListItem, alwaysNotifyOnCleanMerge: boolean): boolean => {
+      const baseline = createDraftFromGateway(baseGw, baseGw.entryKind);
+      const mergeRes = reconcileExternalGatewayUpdate({
+        baselineDraft: baseline,
+        localDraft: draftRef.current,
+        incomingGateway: incomingGw,
+      });
+      if (mergeRes.conflictedSections.length === 0) {
+        setSelected(incomingGw);
+        setDeletedExternally(false);
+        setExternalConflict(null);
+        applyMergedExternalDraft(mergeRes.mergedDraft, mergeRes.nextBaseline, true);
+        if (alwaysNotifyOnCleanMerge || mergeRes.autoMergedSections.length > 0) {
+          setActionNotice({ tone: "info", text: gt("gate.concurrency.autoMerged") });
+        }
+        return true;
+      }
+      setExternalConflict((prev) => ({
+        gatewayId: incomingGw.id,
+        baselineDraft: prev && prev.gatewayId === incomingGw.id ? prev.baselineDraft : baseline,
+        latestGateway: incomingGw,
+        conflictedSections: mergeRes.conflictedSections,
+      }));
+      return false;
+    },
+    [applyMergedExternalDraft, setActionNotice],
+  );
+
+  const markDeletedExternally = useCallback(() => {
+    setDeletedExternally(true);
+    setExternalConflict(null);
+    setSelected((prev) => (prev ? stripStaleHealthForDeletedGateway(prev) : prev));
+  }, []);
+
   const refreshNetworkRouting = useCallback(async () => {
     if (!bridge) return;
     try {
@@ -540,9 +596,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
             dirty: dirtyRef.current || deletedExternallyRef.current,
           });
           if (del.deletedExternally) {
-            setDeletedExternally(true);
-            setExternalConflict(null);
-            setSelected((prev) => (prev ? stripStaleHealthForDeletedGateway(prev) : prev));
+            markDeletedExternally();
           } else if (del.clearSelection) {
             clearSelection();
           }
@@ -572,28 +626,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
               autoRefresh: false,
             }).catch(() => merged);
             if (gen !== editorGenRef.current || creatingRef.current || selectedRef.current?.id !== activeId) return;
-            const mergeRes = reconcileExternalGatewayUpdate({
-              baselineDraft: createDraftFromGateway(current, current.entryKind),
-              localDraft: draftRef.current,
-              incomingGateway: full,
-            });
-            if (mergeRes.conflictedSections.length === 0) {
-              setSelected(full);
-              setDeletedExternally(false);
-              setExternalConflict(null);
-              draftRef.current = mergeRes.mergedDraft;
-              commitPageDraft(mergeRes.nextBaseline, draftEntityKeyRef.current);
-              setPageDraft(mergeRes.mergedDraft);
-              if (mergeRes.autoMergedSections.length > 0) {
-                setActionNotice({ tone: "info", text: gt("gate.concurrency.autoMerged") });
-              }
-            } else {
-              setExternalConflict({
-                gatewayId: full.id,
-                latestGateway: full,
-                conflictedSections: mergeRes.conflictedSections,
-              });
-            }
+            reconcileIncomingGateway(current, full, false);
           }
         }
       }
@@ -607,7 +640,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       setLoadedOnce(true);
       setRefreshing(false);
     }
-  }, [bridge, clearSelection, commitPageDraft, markObservedIds, openEditor, setActionNotice, setPageDraft, setStatus]);
+  }, [bridge, clearSelection, markDeletedExternally, markObservedIds, openEditor, reconcileIncomingGateway, setActionNotice, setStatus]);
 
   useEffect(() => { void refresh(false); }, [refresh]);
 
@@ -874,8 +907,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       stillActive: () => boolean,
     ) => {
       setSecretResetTick((n) => n + 1);
-      setExternalConflict(null);
-      setDeletedExternally(false);
       const label = saved.entryKind === "group" ? gt("gate.common.group") : gt("gate.common.providerGateway");
       const savedWithCache = mergeSavedGatewayWithCache(saved, prevSelected);
       const nextGateways = listStateRef.current.gateways.map((g) => (g.id === saved.id ? savedWithCache : g));
@@ -888,6 +919,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         void refresh(false);
         return;
       }
+      setExternalConflict(null);
+      setDeletedExternally(false);
       if (saved.authMode === "subscription") {
         subLinkSnapshotRef.current = null;
       }
@@ -992,11 +1025,9 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         }
       }
       const conflictInfo = parseGatewayConflictError(error);
-      const rpcCode = error && typeof error === "object" && "code" in error ? (error as { code?: unknown }).code : undefined;
+      const rpcCode = readRpcErrorCode(error);
       if (!wasCreating && prevSelected && (conflictInfo.deletedOnDisk || rpcCode === "NOT_FOUND")) {
-        setDeletedExternally(true);
-        setExternalConflict(null);
-        setSelected((prev) => (prev ? stripStaleHealthForDeletedGateway(prev) : prev));
+        markDeletedExternally();
         void refresh(false);
         const message = errorText(error);
         setStatus(message, true);
@@ -1004,40 +1035,23 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         return;
       }
       if (!wasCreating && prevSelected && conflictInfo.isConflict) {
-        const latest = await bridge.invoke<GatewayListItem>("gateways.get", {
-          id: prevSelected.id,
-          autoRefresh: false,
-        }).catch(() => null);
+        let latest: GatewayListItem | null = null;
+        let confirmedDeleted = false;
+        try {
+          latest = await bridge.invoke<GatewayListItem>("gateways.get", { id: prevSelected.id, autoRefresh: false });
+        } catch (getError) {
+          if (readRpcErrorCode(getError) === "NOT_FOUND") confirmedDeleted = true;
+        }
         if (!stillActive()) return;
-        if (!latest) {
-          setDeletedExternally(true);
-          setExternalConflict(null);
-          setSelected((prev) => (prev ? stripStaleHealthForDeletedGateway(prev) : prev));
+        if (confirmedDeleted) {
+          markDeletedExternally();
           void refresh(false);
-        } else {
-          const mergeRes = reconcileExternalGatewayUpdate({
-            baselineDraft: createDraftFromGateway(prevSelected, prevSelected.entryKind),
-            localDraft: draftRef.current,
-            incomingGateway: latest,
-          });
-          if (mergeRes.conflictedSections.length === 0) {
-            setSelected(latest);
-            setExternalConflict(null);
-            draftRef.current = mergeRes.mergedDraft;
-            commitPageDraft(mergeRes.nextBaseline, draftEntityKeyRef.current);
-            setPageDraft(mergeRes.mergedDraft);
-            setActionNotice({ tone: "info", text: gt("gate.concurrency.autoMerged") });
-            return;
-          }
-          setExternalConflict({
-            gatewayId: latest.id,
-            latestGateway: latest,
-            conflictedSections: mergeRes.conflictedSections,
-          });
+        } else if (latest && reconcileIncomingGateway(prevSelected, latest, true)) {
+          return;
         }
         const message = errorText(error);
         setStatus(message, true);
-        setActionNotice({ tone: "warn", text: message });
+        setActionNotice({ tone: confirmedDeleted ? "error" : "warn", text: message });
         return;
       }
       const message = errorText(error);
@@ -1047,7 +1061,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     } finally {
       setSaving(false);
     }
-  }, [applyEditSaveSuccess, bridge, commitPageDraft, notifyMatchingPendingIdentities, openEditor, refresh, saving, setActionNotice, setPageDraft, setStatus]);
+  }, [applyEditSaveSuccess, bridge, markDeletedExternally, notifyMatchingPendingIdentities, openEditor, reconcileIncomingGateway, refresh, saving, setActionNotice, setStatus]);
 
   const handleConfirmKeyReuse = useCallback(async () => {
     const pending = pendingKeyReuseConfirm;
@@ -1072,13 +1086,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         setPendingKeyReuseConfirm(null);
         return;
       }
-      const drifted =
-        latest.docDigest !== pending.expectedDocDigest ||
-        latest.diskDigest !== pending.expectedDestinationDigest ||
-        latest.confirmedDigest !== pending.expectedConfirmedDigest ||
-        (latest.adapter ?? "") !== pending.expectedAdapter ||
-        latest.apiKeyConfigured !== pending.expectedApiKeyConfigured;
-      if (drifted) {
+      if (isKeyReuseStateDrifted(latest, pending)) {
         setPendingKeyReuseConfirm(null);
         setListState((prev) => ({
           ...prev,
@@ -1108,11 +1116,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       setPendingKeyReuseConfirm(null);
       if (!stillActive()) return;
       const conflictInfo = parseGatewayConflictError(error);
-      const rpcCode = error && typeof error === "object" && "code" in error ? (error as { code?: unknown }).code : undefined;
-      if (conflictInfo.deletedOnDisk || rpcCode === "NOT_FOUND") {
-        setDeletedExternally(true);
-        setExternalConflict(null);
-        setSelected((prev) => (prev ? stripStaleHealthForDeletedGateway(prev) : prev));
+      if (conflictInfo.deletedOnDisk || readRpcErrorCode(error) === "NOT_FOUND") {
+        markDeletedExternally();
         void refresh(false);
       }
       const message = errorText(error);
@@ -1121,7 +1126,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     } finally {
       setSaving(false);
     }
-  }, [applyEditSaveSuccess, bridge, pendingKeyReuseConfirm, refresh, saving, setActionNotice, setStatus]);
+  }, [applyEditSaveSuccess, bridge, markDeletedExternally, pendingKeyReuseConfirm, refresh, saving, setActionNotice, setStatus]);
 
   const handleCancelKeyReuse = useCallback(() => {
     if (saving) return;
@@ -1229,28 +1234,35 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setActionNotice({ tone: "ok", text });
   }, [openEditor, refresh, setActionNotice, setStatus]);
 
-  const handleAdoptExternalGateway = useCallback(() => {
-    if (!externalConflict) return;
-    const target = externalConflict.latestGateway;
-    setExternalConflict(null);
-    openEditor(target, target.entryKind, true);
-  }, [externalConflict, openEditor]);
+  const handleResolveExternalConflict = useCallback(
+    (choice: "external" | "local") => {
+      if (!externalConflict) return;
+      const resolved = resolveExternalGatewayConflict({
+        baselineDraft: externalConflict.baselineDraft,
+        localDraft: draftRef.current,
+        latestGateway: externalConflict.latestGateway,
+        choice,
+      });
+      setSelected(externalConflict.latestGateway);
+      setExternalConflict(null);
+      applyMergedExternalDraft(resolved.resolvedDraft, resolved.nextBaseline, !resolved.remainingDirty);
+    },
+    [applyMergedExternalDraft, externalConflict],
+  );
 
-  const handleKeepLocalOverExternal = useCallback(() => {
-    if (!externalConflict) return;
-    const latest = externalConflict.latestGateway;
-    const localDraft = draftRef.current;
-    const nextBase = createDraftFromGateway(latest, latest.entryKind);
-    setSelected(latest);
-    setExternalConflict(null);
-    commitPageDraft(nextBase, draftEntityKeyRef.current);
-    setPageDraft(localDraft);
-    draftRef.current = localDraft;
-  }, [commitPageDraft, externalConflict, setPageDraft]);
+  const handleAdoptExternalGateway = useCallback(
+    () => handleResolveExternalConflict("external"),
+    [handleResolveExternalConflict],
+  );
+
+  const handleKeepLocalOverExternal = useCallback(
+    () => handleResolveExternalConflict("local"),
+    [handleResolveExternalConflict],
+  );
 
   const handleSaveDeletedAsNew = useCallback(() => {
     const existingIds = new Set(listStateRef.current.gateways.map((g) => g.id));
-    const nextDraft = buildSaveAsNewDraft(draftRef.current, existingIds);
+    const nextDraft = buildSaveAsNewDraft(draftRef.current, existingIds, selectedRef.current?.id);
     const emptyBase = createDraftFromGateway(undefined, nextDraft.entryKind);
     editorGenRef.current += 1;
     const nextGen = editorGenRef.current;

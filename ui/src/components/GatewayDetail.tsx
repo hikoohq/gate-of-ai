@@ -12,20 +12,15 @@ import {
   DetailBar,
   LockedPreviewGrid,
   MarketCategoryList,
-  Notice,
   PageSaveBar,
   PropList,
-  QuotaInlineBadge,
   QuotaMetricGrid,
-  StatusBadge,
   UserTagEditor,
   focusFormField,
   usePaperToast,
   useUiLocale,
   validateHikooIdInput,
   type ConfigSubTabItem,
-  type LockedPreviewItem,
-  type PageSaveBarDirtySection,
   type PageSaveBarProps,
   type PageSaveValidationIssue,
   type StatusTone,
@@ -61,10 +56,7 @@ import {
 function GatewaySaveBar(props: PageSaveBarProps) {
   return <PageSaveBar {...props} />;
 }
-import {
-  formatGatewaySectionLabels,
-  type GatewayExternalConflictState,
-} from "../gateway-concurrency.js";
+import type { GatewayExternalConflictState } from "../gateway-concurrency.js";
 import {
   validateDuplicateVirtualModels,
   validateGatewayHeadersForSave,
@@ -75,6 +67,12 @@ import type { SubscriptionBusyAction } from "../useGatewaySubscription.js";
 import { DiagnosticsUsageSection, TestResultDialog, type GatewayTestResultView } from "./DiagnosticsUsageSection.js";
 import { ExternalGatewayReadonlyDetail } from "./ExternalGatewayReadonlyDetail.js";
 import { GatewayConnectionAuthForm, type DraftUpdater } from "./GatewayConnectionAuthForm.js";
+import {
+  GatewayDetailNotices,
+  buildGatewayDirtySections,
+  buildGatewayLockedItems,
+  buildGatewayPropItems,
+} from "./GatewayDetailChrome.js";
 import { GatewayHeadersModelsForm } from "./GatewayHeadersModelsForm.js";
 import { GatewayProxySection } from "./GatewayProxySection.js";
 import { collectGroupModelIds } from "../external-config-model.js";
@@ -504,45 +502,10 @@ export function GatewayDetail(props: GatewayDetailProps) {
     [connDirty, connHasError, locale, metaDirty, routingDirty, routingHasError],
   );
 
-  const lockedItems = useMemo<readonly LockedPreviewItem[]>(
-    () =>
-      isGroup
-        ? [
-            {
-              id: "group-health",
-              title: gt("gate.detail.locked.group.health.title"),
-              description: gt("gate.detail.locked.group.health.desc"),
-            },
-            {
-              id: "group-diag",
-              title: gt("gate.detail.locked.group.diag.title"),
-              description: gt("gate.detail.locked.group.diag.desc"),
-            },
-            {
-              id: "group-market",
-              title: gt("gate.detail.locked.group.market.title"),
-              description: gt("gate.detail.locked.group.market.desc"),
-            },
-          ]
-        : [
-            {
-              id: "provider-auth",
-              title: gt("gate.detail.locked.provider.auth.title"),
-              description: gt("gate.detail.locked.provider.auth.desc"),
-            },
-            {
-              id: "provider-quota",
-              title: gt("gate.detail.locked.provider.quota.title"),
-              description: gt("gate.detail.locked.provider.quota.desc"),
-            },
-            {
-              id: "provider-diag",
-              title: gt("gate.detail.locked.provider.diag.title"),
-              description: gt("gate.detail.locked.provider.diag.desc"),
-            },
-          ],
-    [isGroup, locale],
-  );
+  const lockedItems = useMemo(() => {
+    void locale;
+    return buildGatewayLockedItems(isGroup);
+  }, [isGroup, locale]);
 
   const providerQuotaView = useMemo(
     () =>
@@ -582,159 +545,30 @@ export function GatewayDetail(props: GatewayDetailProps) {
   }, [adapters, allGateways, creating, draft.routes, draft.virtualModels, isGroup]);
   const groupQuotaRefreshing = groupQueryableProviderIds.some((id) => quotaRefreshingIds.has(id));
 
-  const groupQuotaItem = {
-    label: gt("gate.detail.prop.quota"),
-    value:
-      creating || !selected ? (
-        <StatusBadge tone="idle">{gt("gate.quota.saveFirst")}</StatusBadge>
-      ) : deletedExternally ? (
-        <StatusBadge tone="error">{gt("gate.concurrency.deletedBadge")}</StatusBadge>
-      ) : (
-        <QuotaInlineBadge
-          mode="pool"
-          items={groupPoolInlineItems}
-          emptyLabel={gt("gate.card.group.noRoutes")}
-          hoverSummaryTitle={selected.name || selected.id}
-          showHoverCard
-        />
-      ),
-  };
-
-  const propItems = isGroup
-    ? [
-        { label: gt("gate.detail.prop.type"), value: <StatusBadge tone="ok">{gt("gate.common.group")}</StatusBadge> },
-        { label: gt("gate.group.propIngress"), value: gt("gate.group.anyProtoDesc") },
-        ...(groupNativeProtos.length > 0
-          ? [
-              {
-                label: gt("gate.group.propUpstreamProtos"),
-                value: (
-                  <span className="gate-proto-badges-row">
-                    {groupNativeProtos.map((p) => (
-                      <StatusBadge key={p} tone="ok">{PROTOCOL_SHORT[p] ?? p}</StatusBadge>
-                    ))}
-                  </span>
-                ),
-              },
-            ]
-          : []),
-        {
-          label: gt("gate.detail.prop.routeStatus"),
-          value: deletedExternally ? (
-            <StatusBadge tone="error">{gt("gate.concurrency.deletedBadge")}</StatusBadge>
-          ) : creating || !groupSummary ? (
-            <StatusBadge tone="idle">{gt("gate.detail.prop.pendingSave")}</StatusBadge>
-          ) : groupSummary.enabledCount === 0 ? (
-            <StatusBadge tone="error">{gt("gate.card.group.noRoutes")}</StatusBadge>
-          ) : groupSummary.readyCount === groupSummary.enabledCount ? (
-            <StatusBadge tone="ok">
-              {groupSummary.virtualModelCount > 0
-                ? gt("gate.detail.prop.groupVmReady", {
-                    exposed: groupSummary.exposedModelCount,
-                    ready: groupSummary.readyCount,
-                    enabled: groupSummary.enabledCount,
-                  })
-                : gt("gate.detail.prop.groupReady", {
-                    ready: groupSummary.readyCount,
-                    enabled: groupSummary.enabledCount,
-                  })}
-            </StatusBadge>
-          ) : groupSummary.readyCount > 0 ? (
-            <StatusBadge tone="waiting">
-              {gt("gate.detail.prop.groupReady", {
-                ready: groupSummary.readyCount,
-                enabled: groupSummary.enabledCount,
-              })}
-            </StatusBadge>
-          ) : (
-            <StatusBadge tone="error">
-              {gt("gate.detail.prop.groupNone", { enabled: groupSummary.enabledCount })}
-            </StatusBadge>
-          ),
-        },
-        groupQuotaItem,
-        { label: gt("gate.detail.prop.id"), value: detailId, mono: true },
-        { label: gt("gate.detail.prop.entry"), value: gt("gate.detail.prop.entryVal") },
-      ]
-    : [
-        {
-          label: enabledProtos.length > 1 ? gt("gate.proto.propEnabled") : gt("gate.detail.prop.proto"),
-          value:
-            enabledProtos.length > 1 ? (
-              <span className="gate-proto-badges-row">
-                {enabledProtos.map((p) => (
-                  <StatusBadge key={p} tone="ok">
-                    {PROTOCOL_SHORT[p] ?? p}
-                    {p === draft.protocol ? ` · ${gt("gate.proto.primaryTag")}` : ""}
-                  </StatusBadge>
-                ))}
-              </span>
-            ) : (
-              draft.protocol
-            ),
-          mono: enabledProtos.length <= 1,
-        },
-        {
-          label: gt("gate.detail.prop.credIso"),
-          value: deletedExternally ? (
-            <StatusBadge tone="error">{gt("gate.concurrency.deletedBadge")}</StatusBadge>
-          ) : creating || !selected ? (
-            <StatusBadge tone="idle">{gt("gate.detail.prop.pendingSave")}</StatusBadge>
-          ) : selected.authMode === "none" ? (
-            <StatusBadge tone="ok">{gt("gate.detail.prop.noKeyLocal")}</StatusBadge>
-          ) : selected.authMode === "subscription" ? (
-            selected.subscriptionAuthorized ? (
-              <StatusBadge tone="ok">{gt("gate.detail.prop.subAuthed")}</StatusBadge>
-            ) : (
-              <StatusBadge tone="waiting">{gt("gate.detail.prop.subPending")}</StatusBadge>
-            )
-          ) : selected.apiKeyConfigured ? (
-            <StatusBadge tone="ok">{gt("gate.detail.prop.vaultSaved")}</StatusBadge>
-          ) : (
-            <StatusBadge tone="waiting">{gt("gate.detail.prop.keyPending")}</StatusBadge>
-          ),
-        },
-        { label: gt("gate.detail.prop.id"), value: detailId, mono: true },
-        { label: gt("gate.detail.prop.entry"), value: gt("gate.detail.prop.entryVal") },
-      ];
+  const fullPropItems = buildGatewayPropItems({
+    isGroup,
+    creating,
+    deletedExternally,
+    selected,
+    draft,
+    detailId,
+    enabledProtos,
+    groupNativeProtos,
+    groupSummary,
+    groupPoolInlineItems,
+  });
 
   const fromMarket = Boolean(!creating && selected?.fromMarket);
-  const fullPropItems = propItems;
 
-  const dirtySections = useMemo<PageSaveBarDirtySection[]>(() => {
+  const dirtySections = useMemo(() => {
     void locale;
-    if (creating) return [];
-    const out: PageSaveBarDirtySection[] = [];
-    if (isGroup) {
-      if (sectionDirty.groupBasic) out.push({ id: "groupBasic", label: gt("gate.group.card1.title") });
-      if (sectionDirty.groupRoutes) out.push({ id: "groupRoutes", label: gt("gate.group.card2.title") });
-      if (sectionDirty.groupFailover) out.push({ id: "groupFailover", label: gt("gate.group.card3.title") });
-      if (sectionDirty.tags) out.push({ id: "tags", label: gt("gate.detail.tags.title") });
-      return out;
-    }
-    if (sectionDirty.connBasic) {
-      out.push({ id: "connBasic", label: gt("gate.conn.card1.title"), onJump: () => setSubTab("conn") });
-    }
-    if (sectionDirty.connAuth) {
-      out.push({ id: "connAuth", label: gt("gate.conn.card2.title"), onJump: () => setSubTab("conn") });
-    }
-    if (sectionDirty.models) {
-      out.push({
-        id: "models",
-        label: draft.authMode === "subscription" ? gt("gate.models.card.title") : gt("gate.proto.cardTitle"),
-        onJump: () => setSubTab("conn"),
-      });
-    }
-    if (sectionDirty.proxy) {
-      out.push({ id: "proxy", label: gt("gate.proxySec.title"), onJump: () => setSubTab("routing") });
-    }
-    if (sectionDirty.headers) {
-      out.push({ id: "headers", label: gt("gate.proto.sharedHeadersTitle"), onJump: () => setSubTab("routing") });
-    }
-    if (sectionDirty.tags) {
-      out.push({ id: "tags", label: gt("gate.detail.tags.title"), onJump: () => setSubTab("meta") });
-    }
-    return out;
+    return buildGatewayDirtySections({
+      creating,
+      isGroup,
+      authMode: draft.authMode,
+      sectionDirty,
+      onSelectSubTab: setSubTab,
+    });
   }, [creating, draft.authMode, isGroup, locale, sectionDirty]);
 
   const tagsCard = (
@@ -910,59 +744,20 @@ export function GatewayDetail(props: GatewayDetailProps) {
         </div>
       )}
 
-      {deletedExternally && !creating && (
-        <div className="gate-inspector-notices" data-gate-deleted-externally="true">
-          <Notice
-            tone="error"
-            text={gt("gate.concurrency.deletedNotice")}
-            actions={
-              <>
-                {onSaveDeletedAsNew && (
-                  <Button size="small" variant="primary" data-action="save-deleted-as-new" onClick={onSaveDeletedAsNew}>
-                    {gt("gate.concurrency.saveAsNew")}
-                  </Button>
-                )}
-                {onDiscardDeleted && (
-                  <Button size="small" variant="quiet" data-action="discard-deleted" onClick={onDiscardDeleted}>
-                    {gt("gate.concurrency.discardClose")}
-                  </Button>
-                )}
-              </>
-            }
-          />
-        </div>
-      )}
-
-      {!deletedExternally && !creating && externalConflict && externalConflict.gatewayId === selected?.id && (
-        <div className="gate-inspector-notices" data-gate-external-conflict="true">
-          <Notice
-            tone="warn"
-            text={gt("gate.concurrency.conflictNotice", {
-              sections: formatGatewaySectionLabels(externalConflict.conflictedSections, draft, locale),
-            })}
-            actions={
-              <>
-                {onAdoptExternal && (
-                  <Button size="small" variant="primary" data-action="adopt-external" onClick={onAdoptExternal}>
-                    {gt("gate.concurrency.adoptExternal")}
-                  </Button>
-                )}
-                {onKeepLocalOverExternal && (
-                  <Button size="small" variant="quiet" data-action="keep-local-overwrite" onClick={onKeepLocalOverExternal}>
-                    {gt("gate.concurrency.keepLocal")}
-                  </Button>
-                )}
-              </>
-            }
-          />
-        </div>
-      )}
-
-      {groupExternalBlocked && (
-        <div className="gate-inspector-notices">
-          <Notice tone="error" text={groupExternalBlockedMessage} />
-        </div>
-      )}
+      <GatewayDetailNotices
+        creating={creating}
+        deletedExternally={deletedExternally}
+        externalConflict={externalConflict}
+        selectedId={selected?.id}
+        draft={draft}
+        locale={locale}
+        groupExternalBlocked={groupExternalBlocked}
+        groupExternalBlockedMessage={groupExternalBlockedMessage}
+        onAdoptExternal={onAdoptExternal}
+        onKeepLocalOverExternal={onKeepLocalOverExternal}
+        onSaveDeletedAsNew={onSaveDeletedAsNew}
+        onDiscardDeleted={onDiscardDeleted}
+      />
 
       {!isGroup && !creating && (
         <div className={`gate-subtabs-bar${justCreated ? " spc-unlock-enter" : ""}`}>
@@ -993,7 +788,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               basicDirty={creating ? dirty : sectionDirty.groupBasic}
               routesDirty={creating ? dirty : sectionDirty.groupRoutes}
               failoverDirty={creating ? dirty : sectionDirty.groupFailover}
-              selected={selected}
+              selected={deletedExternally ? undefined : selected}
               draft={draft}
               allGateways={allGateways}
               existingGatewayIds={existingGatewayIds}

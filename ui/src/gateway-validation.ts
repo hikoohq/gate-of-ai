@@ -95,11 +95,11 @@ function checkHeaderRows(params: {
 }
 
 export function validateGatewayHeadersForSave(
-  draft: Pick<GatewayDraft, "entryKind" | "authHeader" | "headers" | "endpoints" | "protocol">,
+  draft: Pick<GatewayDraft, "entryKind" | "authMode" | "authHeader" | "headers" | "endpoints" | "protocol">,
 ): GatewayHeaderValidationIssue[] {
   if (draft.entryKind === "group" || draft.entryKind === "external") return [];
   const issues: GatewayHeaderValidationIssue[] = [];
-  const authHeader = draft.authHeader.trim() || undefined;
+  const authHeader = draft.authMode === "api-key" ? (draft.authHeader.trim() || undefined) : undefined;
   if (authHeader && (!GATEWAY_HEADER_NAME_RE.test(authHeader) || isForbiddenGatewayTransportHeader(authHeader))) {
     issues.push({
       scope: "authHeader",
@@ -114,8 +114,11 @@ export function validateGatewayHeadersForSave(
     });
   }
   issues.push(...checkHeaderRows({ rows: draft.headers, scope: "shared", authHeader }));
+  if (draft.authMode === "subscription") return issues;
   for (const [proto, ep] of Object.entries(draft.endpoints)) {
-    if (!ep || !ep.enabled) continue;
+    if (!ep) continue;
+    const isSerialized = proto === draft.protocol || ep.enabled || Boolean(ep.upstreamUrl.trim());
+    if (!isSerialized) continue;
     issues.push(
       ...checkHeaderRows({
         rows: ep.headers,

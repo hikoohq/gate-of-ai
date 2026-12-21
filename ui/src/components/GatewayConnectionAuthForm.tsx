@@ -138,24 +138,10 @@ export function GatewayConnectionAuthForm({
   const selectedIdRef = useRef(selected?.id ?? "");
   selectedIdRef.current = selected?.id ?? "";
 
-  const clearRevealedKey = () => {
-    revealEpochRef.current += 1;
-    setRevealedKey(null);
-    setRevealingKey(false);
-    setCopiedKey(false);
-  };
+  const clearRevealedKey = () => { revealEpochRef.current += 1; setRevealedKey(null); setRevealingKey(false); setCopiedKey(false); };
+  const clearRevealedMgmtKey = () => { mgmtRevealEpochRef.current += 1; setRevealedMgmtKey(null); setRevealingMgmtKey(false); setCopiedMgmtKey(false); };
 
-  const clearRevealedMgmtKey = () => {
-    mgmtRevealEpochRef.current += 1;
-    setRevealedMgmtKey(null);
-    setRevealingMgmtKey(false);
-    setCopiedMgmtKey(false);
-  };
-
-  useEffect(() => () => {
-    revealEpochRef.current += 1;
-    mgmtRevealEpochRef.current += 1;
-  }, []);
+  useEffect(() => () => { revealEpochRef.current += 1; mgmtRevealEpochRef.current += 1; }, []);
 
   useEffect(() => {
     clearRevealedKey();
@@ -337,12 +323,7 @@ export function GatewayConnectionAuthForm({
 
   const customAuthHeadersFields = (
     <div className="sp-form-row">
-      <Field
-        label={gt("gate.conn.authHeader.label")}
-        htmlFor="gate-auth-header"
-        fieldId="gate-auth-header"
-        error={authHeaderError}
-      >
+      <Field label={gt("gate.conn.authHeader.label")} htmlFor="gate-auth-header" fieldId="gate-auth-header" error={authHeaderError}>
         <input
           id="gate-auth-header"
           className="sp-input sp-input--mono"
@@ -350,12 +331,7 @@ export function GatewayConnectionAuthForm({
           value={draft.authHeader}
           aria-invalid={authHeaderError ? "true" : undefined}
           placeholder={gt("gate.conn.authHeader.ph", { header: defaultHeader })}
-          onChange={(event) =>
-            onDraftChange((prev) => ({ ...prev, authHeader: event.target.value }), {
-              invalidateTest: true,
-              touchAuth: true,
-            })
-          }
+          onChange={(event) => onDraftChange((prev) => ({ ...prev, authHeader: event.target.value }), { invalidateTest: true, touchAuth: true })}
         />
       </Field>
       <div className="sp-field">

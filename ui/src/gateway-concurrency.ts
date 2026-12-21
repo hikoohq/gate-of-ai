@@ -28,8 +28,15 @@ export interface GatewayExternalMergeResult {
 
 export interface GatewayExternalConflictState {
   gatewayId: string;
+  baselineDraft: GatewayDraft;
   latestGateway: GatewayListItem;
   conflictedSections: GatewaySection[];
+}
+
+export interface GatewayExternalConflictResolution {
+  resolvedDraft: GatewayDraft;
+  nextBaseline: GatewayDraft;
+  remainingDirty: boolean;
 }
 
 export interface GatewayConflictErrorInfo {
@@ -98,6 +105,31 @@ export function reconcileExternalGatewayUpdate(params: {
   };
 }
 
+export function resolveExternalGatewayConflict(params: {
+  baselineDraft: GatewayDraft;
+  localDraft: GatewayDraft;
+  latestGateway: GatewayListItem;
+  choice: "external" | "local";
+}): GatewayExternalConflictResolution {
+  const { baselineDraft, localDraft, latestGateway, choice } = params;
+  const mergeRes = reconcileExternalGatewayUpdate({
+    baselineDraft,
+    localDraft,
+    incomingGateway: latestGateway,
+  });
+  let resolvedDraft = mergeRes.mergedDraft;
+  if (choice === "external") {
+    for (const section of mergeRes.conflictedSections) {
+      resolvedDraft = copyGatewaySection(resolvedDraft, mergeRes.nextBaseline, section);
+    }
+  }
+  return {
+    resolvedDraft,
+    nextBaseline: mergeRes.nextBaseline,
+    remainingDirty: !isGatewayDraftEqual(resolvedDraft, mergeRes.nextBaseline),
+  };
+}
+
 export function reconcileExternalGatewayDeletion(params: {
   activeId: string | undefined;
   gateways: readonly Pick<GatewayListItem, "id">[];
@@ -143,9 +175,13 @@ function allocateCopyGatewayId(
 export function buildSaveAsNewDraft(
   localDraft: GatewayDraft,
   existingIds: ReadonlySet<string>,
+  excludedId?: string,
 ): GatewayDraft {
   const prefix = localDraft.entryKind === "group" ? "group" : "provider";
-  const nextId = allocateCopyGatewayId(localDraft.id || localDraft.name || prefix, prefix, existingIds);
+  const takenIds = new Set(existingIds);
+  if (localDraft.id.trim()) takenIds.add(localDraft.id.trim());
+  if (excludedId?.trim()) takenIds.add(excludedId.trim());
+  const nextId = allocateCopyGatewayId(localDraft.id || localDraft.name || prefix, prefix, takenIds);
   return {
     ...localDraft,
     id: nextId,
@@ -175,6 +211,31 @@ export function parseGatewayConflictError(error: unknown): GatewayConflictErrorI
     deletedOnDisk: digest === null,
     currentDocDigest: digest,
   };
+}
+
+export function readRpcErrorCode(error: unknown): unknown {
+  return error && typeof error === "object" && "code" in error
+    ? (error as { code?: unknown }).code
+    : undefined;
+}
+
+export function isKeyReuseStateDrifted(
+  latest: Pick<GatewayListItem, "docDigest" | "diskDigest" | "confirmedDigest" | "adapter" | "apiKeyConfigured">,
+  expected: {
+    expectedDocDigest: string;
+    expectedDestinationDigest: string;
+    expectedConfirmedDigest: string | null;
+    expectedAdapter: string;
+    expectedApiKeyConfigured: boolean;
+  },
+): boolean {
+  return (
+    latest.docDigest !== expected.expectedDocDigest ||
+    latest.diskDigest !== expected.expectedDestinationDigest ||
+    latest.confirmedDigest !== expected.expectedConfirmedDigest ||
+    (latest.adapter ?? "") !== expected.expectedAdapter ||
+    latest.apiKeyConfigured !== expected.expectedApiKeyConfigured
+  );
 }
 
 export function mergeGatewayPreservingCache(

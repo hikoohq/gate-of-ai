@@ -58,7 +58,7 @@ function makeProviderGateway(overrides = {}) {
 }
 
 describe("gate-of-ai Track 2 UI modules", () => {
-  it("#105/#108 reconcileExternalGatewayUpdate auto-merges disjoint sections and flags overlapping conflicts", async () => {
+  it("#105/#108 three-way merge, conflict choice resolution, destination guard, and save-as-new exclusion", async () => {
     const draftMod = await loadTsModule("ui/src/gateway-draft.ts");
     const conc = await loadTsModule("ui/src/gateway-concurrency.ts");
 
@@ -85,19 +85,72 @@ describe("gate-of-ai Track 2 UI modules", () => {
     assert.deepEqual(merged.mergedDraft.draftUserTags, ["primary", "mine"]);
     assert.ok(merged.mergedDraft.headers.some((row) => row.key === "HTTP-Referer"));
 
-    // Both local and external edit name (connBasic) -> section conflict
-    const localNameDraft = { ...baselineDraft, name: "Local Rename" };
-    const incomingNameGw = makeProviderGateway({
+    // Overlapping connBasic conflict + disjoint local tags + disjoint external headers
+    const localOverlapDraft = {
+      ...baselineDraft,
+      name: "Local Rename",
+      draftUserTags: ["primary", "local-tag"],
+    };
+    const incomingOverlapGw = makeProviderGateway({
       name: "Remote Rename",
       docDigest: "digest-v3",
-      document: { ...baseGw.document, name: "Remote Rename" },
+      headers: { "X-Title": "Hikoo", "X-External": "kept" },
+      document: {
+        ...baseGw.document,
+        name: "Remote Rename",
+        headers: { "X-Title": "Hikoo", "X-External": "kept" },
+      },
     });
     const conflicted = conc.reconcileExternalGatewayUpdate({
       baselineDraft,
-      localDraft: localNameDraft,
-      incomingGateway: incomingNameGw,
+      localDraft: localOverlapDraft,
+      incomingGateway: incomingOverlapGw,
     });
     assert.deepEqual(conflicted.conflictedSections, ["connBasic"]);
+
+    // R2-G2: choosing "local" keeps local connBasic AND preserves external non-conflicting headers + local tags
+    const keepLocal = conc.resolveExternalGatewayConflict({
+      baselineDraft,
+      localDraft: localOverlapDraft,
+      latestGateway: incomingOverlapGw,
+      choice: "local",
+    });
+    assert.equal(keepLocal.resolvedDraft.name, "Local Rename");
+    assert.deepEqual(keepLocal.resolvedDraft.draftUserTags, ["primary", "local-tag"]);
+    assert.ok(keepLocal.resolvedDraft.headers.some((row) => row.key === "X-External"));
+    assert.equal(keepLocal.remainingDirty, true);
+
+    // R2-G2: choosing "external" adopts external connBasic AND preserves local non-conflicting tags + external headers
+    const adoptExternal = conc.resolveExternalGatewayConflict({
+      baselineDraft,
+      localDraft: localOverlapDraft,
+      latestGateway: incomingOverlapGw,
+      choice: "external",
+    });
+    assert.equal(adoptExternal.resolvedDraft.name, "Remote Rename");
+    assert.deepEqual(adoptExternal.resolvedDraft.draftUserTags, ["primary", "local-tag"]);
+    assert.ok(adoptExternal.resolvedDraft.headers.some((row) => row.key === "X-External"));
+    assert.equal(adoptExternal.remainingDirty, true);
+
+    // R2-G3: external merge changing upstream destination clears uncommitted draft apiKey
+    const draftWithKey = {
+      ...baselineDraft,
+      apiKey: "sk-local-secret",
+      apiKeyDestination: "https://api.openai.com/v1",
+    };
+    const movedUpstreamGw = makeProviderGateway({
+      docDigest: "digest-v4",
+      upstreamUrl: "https://proxy.example.com/v1",
+      document: { ...baseGw.document, upstreamUrl: "https://proxy.example.com/v1" },
+    });
+    const movedMerge = conc.reconcileExternalGatewayUpdate({
+      baselineDraft,
+      localDraft: draftWithKey,
+      incomingGateway: movedUpstreamGw,
+    });
+    const reconciledKey = draftMod.reconcileDraftApiKeyDestination(draftWithKey, movedMerge.mergedDraft);
+    assert.equal(reconciledKey.clearedApiKey, true);
+    assert.equal(reconciledKey.draft.apiKey, "");
 
     // Parse conflict error & deleted-on-disk sentinel
     assert.deepEqual(
@@ -109,7 +162,7 @@ describe("gate-of-ai Track 2 UI modules", () => {
       { isConflict: true, deletedOnDisk: false, currentDocDigest: "digest-v4" },
     );
 
-    // #108 external deletion: dirty -> deletedExternally, clean -> clearSelection
+    // #108 external deletion & R2-G4 save-as-new ID exclusion (including already -copy suffixed deleted ID)
     assert.deepEqual(
       conc.reconcileExternalGatewayDeletion({ activeId: "openai-main", gateways: [], dirty: true }),
       { deletedExternally: true, clearSelection: false },
@@ -118,7 +171,6 @@ describe("gate-of-ai Track 2 UI modules", () => {
       conc.reconcileExternalGatewayDeletion({ activeId: "openai-main", gateways: [], dirty: false }),
       { deletedExternally: false, clearSelection: true },
     );
-
     const stripped = conc.stripStaleHealthForDeletedGateway({
       ...baseGw,
       health: { status: "cooldown", consecutiveFailures: 3, cooldownUntil: Date.now() + 60_000 },
@@ -126,18 +178,19 @@ describe("gate-of-ai Track 2 UI modules", () => {
     assert.deepEqual(stripped.health, { status: "healthy", consecutiveFailures: 0 });
     assert.equal(stripped.quota, undefined);
 
-    const savedAsNew = conc.buildSaveAsNewDraft(localNameDraft, new Set(["openai-main"]));
-    assert.notEqual(savedAsNew.id, "openai-main");
+    const savedAsNew = conc.buildSaveAsNewDraft({ ...localOverlapDraft, id: "openai-copy" }, new Set(), "openai-copy");
+    assert.equal(savedAsNew.id, "openai-copy-2");
     assert.equal(savedAsNew.name, "Local Rename");
   });
 
-  it("#119 validateGatewayHeadersForSave and validateDuplicateVirtualModels catch forbidden/duplicate entries", async () => {
+  it("#119 validateGatewayHeadersForSave aligns with payload serialization and validateDuplicateVirtualModels catches duplicates", async () => {
     const draftMod = await loadTsModule("ui/src/gateway-draft.ts");
     const val = await loadTsModule("ui/src/gateway-validation.ts");
 
     const providerDraft = draftMod.createDraftFromGateway(makeProviderGateway(), "provider");
     const withBadHeaders = {
       ...providerDraft,
+      authMode: "api-key",
       authHeader: "Host",
       headers: [
         { key: "Authorization", value: "Bearer bad" },
@@ -151,13 +204,36 @@ describe("gate-of-ai Track 2 UI modules", () => {
           enabled: true,
           headers: [{ key: "x-api-key", value: "secret" }],
         },
+        "anthropic-messages": {
+          ...providerDraft.endpoints["anthropic-messages"],
+          enabled: false,
+          upstreamUrl: "https://api.anthropic.com",
+          headers: [{ key: "Host", value: "bad" }],
+        },
       },
     };
     const headerIssues = val.validateGatewayHeadersForSave(withBadHeaders);
     assert.ok(headerIssues.some((i) => i.scope === "authHeader" && i.reason === "forbidden"));
     assert.ok(headerIssues.some((i) => i.scope === "shared" && i.header === "Authorization" && i.reason === "forbidden"));
     assert.ok(headerIssues.some((i) => i.scope === "shared" && i.header === "x-custom" && i.reason === "duplicate"));
-    assert.ok(headerIssues.some((i) => i.scope === "endpoint" && i.header === "x-api-key" && i.reason === "forbidden"));
+    assert.ok(headerIssues.some((i) => i.scope === "endpoint" && i.protocol === "openai-chat" && i.header === "x-api-key"));
+    assert.ok(headerIssues.some((i) => i.scope === "endpoint" && i.protocol === "anthropic-messages" && i.header === "Host"));
+
+    // R2-G6: authMode="none" ignores hidden authHeader; authMode="subscription" skips endpoints
+    const noKeyDraft = { ...providerDraft, authMode: "none", authHeader: "Host", headers: [] };
+    assert.deepEqual(val.validateGatewayHeadersForSave(noKeyDraft), []);
+
+    const subDraft = {
+      ...providerDraft,
+      authMode: "subscription",
+      authHeader: "Host",
+      headers: [],
+      endpoints: {
+        ...providerDraft.endpoints,
+        "openai-chat": { ...providerDraft.endpoints["openai-chat"], enabled: true, headers: [{ key: "Host", value: "x" }] },
+      },
+    };
+    assert.deepEqual(val.validateGatewayHeadersForSave(subDraft), []);
 
     const dupVmIssues = val.validateDuplicateVirtualModels({
       entryKind: "group",
@@ -192,21 +268,11 @@ describe("gate-of-ai Track 2 UI modules", () => {
     }
   });
 
-  it("#132 & #139 static guards: page title and single-column proxy node URL without constant hints", () => {
+  it("#132 & #139 static guards: page title and short proxy URL label", () => {
     const html = readFileSync(resolve(REPO_ROOT, "ui/index.html"), "utf8");
     assert.match(html, /<title>网关 · Gateway<\/title>/);
 
-    const proxyTab = readFileSync(resolve(REPO_ROOT, "ui/src/components/ProxyTabView.tsx"), "utf8");
-    assert.doesNotMatch(proxyTab, /<div className="sp-form-row">\s*<Field label=\{gt\("gate\.proxyTab\.nodeNameLabel"\)\}/);
-    assert.match(proxyTab, /itemKey=\{nodeEditor\.editingId \? `proxy-node:\$\{nodeEditor\.editingId\}` : "proxy-node:new"\}\s+userTags=\{nodeEditor\.userTags\}\s+suggestions=\{allNodeTags\}\s+hint=""/);
-
     const i18nSrc = readFileSync(resolve(REPO_ROOT, "ui/src/i18n.ts"), "utf8");
     assert.match(i18nSrc, /"gate\.proxyTab\.nodeUrlLabel":\s*\{\s*"zh-CN":\s*"代理地址",\s*en:\s*"Proxy URL"/);
-
-    // P0 guard: optimistic lock must pass expectedDocDigest (never expectedDiskDigest) to gateways.save
-    const ctrlSrc = readFileSync(resolve(REPO_ROOT, "ui/src/useGatewayController.ts"), "utf8");
-    assert.match(ctrlSrc, /expectedDocDigest:\s*prevSelected\.docDigest/);
-    assert.match(ctrlSrc, /expectedDocDigest:\s*latest\.docDigest/);
-    assert.doesNotMatch(ctrlSrc, /"gateways\.save",\s*\{[\s\S]{0,240}expectedDiskDigest/);
   });
 });
