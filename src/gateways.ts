@@ -592,7 +592,7 @@ export class Gateways {
   }
 
   async save(params: SaveGatewayInput): Promise<GatewayListItem> {
-    const { id, expectedDocDigest } = params;
+    const { id } = params;
     const { gateway, pastedAuth } = draftGateway(id, params.document);
     const requestedTags = params.userTags === undefined ? undefined : normalizeUserTags(params.userTags);
     const subscription = !isGatewayGroup(gateway) && gateway.authMode === "subscription";
@@ -607,15 +607,9 @@ export class Gateways {
       if (params.create === true) await this.assertEditableId(id);
       const path = await this.file(id, params.create === true);
       const previous = path.exists ? await readFile(path.name).catch(error => {
-        if (expectedDocDigest === undefined || !absent(error)) throw error;
+        if (!absent(error)) throw error;
       }) : undefined;
       const previousGateway = previous && savedGateway(id, path.name, previous, params.create === undefined);
-      if (params.create !== true && expectedDocDigest !== undefined) {
-        const currentDocDigest = previousGateway ? configDigest(previousGateway.document) : null;
-        if (expectedDocDigest !== currentDocDigest) {
-          throw conflict("网关配置已在其他窗口修改或删除。", { code: "GATEWAY_CONFLICT", currentDocDigest });
-        }
-      }
       if (params.create === false && !previous) throw notFound("该网关配置已被删除。");
       if (previousGateway) assertManagedGateway(previousGateway);
       if (isProviderGateway(gateway) && gateway.adapter === OPENCODE_GO_ADAPTER) {

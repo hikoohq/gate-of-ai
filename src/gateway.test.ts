@@ -234,7 +234,7 @@ test("external gateways are read-only and never use the official credential name
 });
 // The other test entrypoints reuse the fixture without registering this file's tests again.
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  test("gateway saves use the document revision independently of the API key binding", async t => {
+  test("editing a gateway description keeps the API key binding and a deleted gateway cannot be updated", async t => {
     const app = await setup(t);
     const id = "gateway-revision";
     const document = provider("https://provider.example/v1", { authMode: "api-key", description: "Original" });
@@ -243,22 +243,16 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.equal(gateways[0].docDigest, (await app.get(id)).docDigest);
     assert.notEqual(initial.docDigest, initial.diskDigest);
 
-    const save = (description: string, expectedDocDigest: string) =>
-      app.save(id, { ...document, description }, { create: false, expectedDocDigest });
-    const conflict = (currentDocDigest: string | null) => ({
-      code: "CONFLICT", details: { code: "GATEWAY_CONFLICT", currentDocDigest },
-    });
-    await assert.rejects(save("Wrong revision", initial.diskDigest), conflict(initial.docDigest));
-    const updated = await save("Updated", initial.docDigest);
+    const save = (description: string) => app.save(id, { ...document, description }, { create: false });
+    const updated = await save("Updated");
     assert.notEqual(updated.docDigest, initial.docDigest);
     assert.equal(updated.diskDigest, initial.diskDigest);
     assert.equal(updated.confirmedDigest, initial.confirmedDigest);
     assert.equal(app.secrets.get(apiKeyPath(id)), apiKey);
 
-    await assert.rejects(save("Stale edit", initial.docDigest), conflict(updated.docDigest));
     assert.equal((await app.get(id)).description, "Updated");
     await app.call("gateways.delete", { id }, ui);
-    await assert.rejects(save("Deleted", updated.docDigest), conflict(null));
+    await assert.rejects(save("Deleted"), { code: "NOT_FOUND" });
   });
 
   test("only an explicit gateway save can reuse the configured API key after destination changes", async t => {

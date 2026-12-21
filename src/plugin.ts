@@ -77,7 +77,6 @@ const saveSchema = z.object({
   id: hikooIdSchema,
   document: z.unknown(),
   create: z.boolean().optional(),
-  expectedDocDigest: z.string().optional(),
   userTags: z.array(z.string()).max(32).optional(),
   apiKey: singleLineSchema.optional(),
   clearApiKey: z.boolean().optional(),

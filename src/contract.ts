@@ -321,7 +321,6 @@ export interface SaveGatewayInput {
   id: string;
   document: unknown;
   create?: boolean;
-  expectedDocDigest?: string;
   apiKey?: string;
   clearApiKey?: boolean;
   confirmReuseApiKey?: boolean;
