@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import type { GatewayRemoteModel } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
+  AdvancedSection,
   Button,
   CascadingModelSelect,
   ConfigSectionCard,
@@ -677,16 +678,15 @@ export function ProtocolEndpointsCard({
                     onStatus={onStatus}
                   />
 
-                  <details
-                    className="gate-proto-headers-details"
-                    open={endpoint.headers.length > 0}
+                  <AdvancedSection
+                    id={`gate-proto-headers-${effectiveProto}`}
+                    title={gt("gate.proto.headersToggle")}
+                    summaryItems={
+                      endpoint.headers.length > 0
+                        ? [{ key: "headers", label: gt("gate.adv.sum.headers", { count: endpoint.headers.length }) }]
+                        : []
+                    }
                   >
-                    <summary className="gate-proto-headers-summary">
-                      <span>{gt("gate.proto.headersToggle")}</span>
-                      {endpoint.headers.length > 0 && (
-                        <StatusBadge tone="idle">{endpoint.headers.length}</StatusBadge>
-                      )}
-                    </summary>
                     <div className="gate-kv-list">
                       {endpoint.headers.length === 0 ? (
                         <p className="sp-field-hint">{gt("gate.proto.headersEmpty")}</p>
@@ -763,7 +763,7 @@ export function ProtocolEndpointsCard({
                         <span>{gt("gate.headers.addBtn")}</span>
                       </Button>
                     </div>
-                  </details>
+                  </AdvancedSection>
                 </>
               )}
             </>

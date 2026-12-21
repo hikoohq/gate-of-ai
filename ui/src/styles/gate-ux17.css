@@ -960,27 +960,19 @@
   min-width: 0;
 }
 
-.gate-proto-headers-details {
-  border-top: 1px solid var(--sp-line);
-  padding-top: 10px;
+.gate-proxy-embedded-section {
   display: grid;
   gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sp-line);
 }
 
-.gate-proto-headers-summary {
+.gate-proxy-embedded-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: var(--sp-text-data-small);
-  font-weight: 500;
-  color: var(--sp-ink-2);
-  cursor: pointer;
-  list-style: none;
-}
-
-.gate-proto-headers-summary::-webkit-details-marker {
-  display: none;
+  gap: 6px;
+  font-size: var(--sp-text-data);
+  color: var(--sp-ink);
 }
 
 .gate-merge-banner {
@@ -1680,20 +1672,6 @@ body:has(#gate-page) .sp-toast-viewport {
   background: var(--sp-selected);
   color: var(--sp-ink);
   font-weight: 600;
-}
-
-.gate-lad-details {
-  border-top: 1px solid var(--sp-line);
-  padding-top: 10px;
-  display: grid;
-  gap: 10px;
-}
-
-.gate-lad-details-summary {
-  font-size: var(--sp-text-data-small);
-  font-weight: 500;
-  color: var(--sp-ink-2);
-  cursor: pointer;
 }
 
 .gate-lad-details-body {
@@ -2588,35 +2566,6 @@ body:has(#gate-page) .sp-toast-viewport {
   margin-top: 8px;
   display: grid;
   gap: 8px;
-}
-
-.gate-node-xray-fold {
-  margin-top: 2px;
-}
-
-.gate-node-xray-fold > summary {
-  cursor: pointer;
-  color: var(--sp-ink-3);
-  font-size: var(--sp-text-data-tiny);
-  list-style: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  user-select: none;
-}
-
-.gate-node-xray-fold > summary::-webkit-details-marker {
-  display: none;
-}
-
-.gate-node-xray-fold > summary::before {
-  content: "▸";
-  display: inline-block;
-  transition: transform 140ms ease;
-}
-
-.gate-node-xray-fold[open] > summary::before {
-  transform: rotate(90deg);
 }
 
 .gate-route-field-error {

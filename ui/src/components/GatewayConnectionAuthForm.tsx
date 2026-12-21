@@ -66,6 +66,7 @@ export interface GatewayConnectionAuthFormProps {
   idFieldId?: string;
   showIdEmptyError?: boolean;
   idResetKey?: string | number;
+  timeoutError?: string;
   subscriptionTargets: readonly SubscriptionTargetInfo[];
   subscriptionStatus: GatewayAuthStatus | null;
   subscriptionLoading: boolean;
@@ -96,6 +97,7 @@ export function GatewayConnectionAuthForm({
   idFieldId,
   showIdEmptyError = false,
   idResetKey,
+  timeoutError,
   subscriptionTargets,
   subscriptionStatus,
   subscriptionLoading,
@@ -468,16 +470,19 @@ export function GatewayConnectionAuthForm({
       {showOpenRouterMgmtKey && (
         <AdvancedSection
           title={gt("gate.conn.mgmtKey.label")}
-          defaultOpen={Boolean(selected?.managementKeyConfigured || draft.managementKey.trim())}
           summaryItems={
-            selected?.managementKeyConfigured || draft.managementKey.trim()
-              ? [{ key: "mgmt", label: gt("gate.detail.prop.vaultSaved") }]
-              : []
+            draft.clearManagementKey
+              ? [{ key: "mgmt", label: gt("gate.adv.sum.mgmtClear"), tone: "warn" }]
+              : draft.managementKey.trim()
+                ? [{ key: "mgmt", label: gt("gate.adv.sum.mgmtPending") }]
+                : selected?.managementKeyConfigured
+                  ? [{ key: "mgmt", label: gt("gate.adv.sum.mgmtSaved") }]
+                  : []
           }
         >
           <div className="sp-form-row">
             <Field
-              label={gt("gate.conn.mgmtKey.label")}
+              label={gt("gate.conn.mgmtKey.fieldShort")}
               helpTip={<HelpTip fieldLabel={gt("gate.conn.mgmtKey.label")} content={gt("gate.conn.mgmtKey.hint")} />}
               htmlFor={`${idPrefix}-mgmtkey`}
             >
@@ -831,12 +836,16 @@ export function GatewayConnectionAuthForm({
           <AdvancedSection
             title={gt("gate.adv.providerBasic")}
             summaryItems={basicAdvSummary}
+            hasError={Boolean(timeoutError)}
           >
             <div className="sp-form-row">
               <Field
                 label={gt("gate.conn.timeout.label")}
                 helpTip={<HelpTip fieldLabel={gt("gate.conn.timeout.label")} content={gt("gate.tip.group.timeout")} />}
                 htmlFor="gate-provider-timeout"
+                fieldId="gate-provider-timeout"
+                error={timeoutError}
+                reserveMessageSlot
               >
                 <input
                   id="gate-provider-timeout"
@@ -847,6 +856,7 @@ export function GatewayConnectionAuthForm({
                   step={1000}
                   name="timeoutMs"
                   value={draft.timeoutMs}
+                  aria-invalid={timeoutError ? "true" : undefined}
                   onChange={(event) => onDraftChange((prev) => ({ ...prev, timeoutMs: event.target.value }))}
                 />
               </Field>

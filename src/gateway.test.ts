@@ -234,6 +234,21 @@ test("external gateways are read-only and never use the official credential name
 });
 // The other test entrypoints reuse the fixture without registering this file's tests again.
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  test("saving a gateway exposes the field rejected by the advanced policy validator", async t => {
+    const app = await setup(t);
+    const upstream = provider("https://provider.example/v1");
+    const cases = [
+      ["timeoutMs", { ...upstream, timeoutMs: 100 }],
+      ["timeoutMs", group(["provider"], { timeoutMs: 100 })],
+      ["failover.cooldownMs", group(["provider"], { failover: { cooldownMs: 100 } })],
+      ["failover.maxAttempts", group(["provider"], { failover: { maxAttempts: 0 } })],
+      ["failover.retryableStatuses", group(["provider"], { failover: { retryableStatuses: [200] } })],
+    ] as const;
+    for (const [field, document] of cases) {
+      await assert.rejects(app.save("gateway", document), { code: "INVALID_ARGUMENT", details: { field } });
+    }
+  });
+
   test("editing a gateway description keeps the API key binding and a deleted gateway cannot be updated", async t => {
     const app = await setup(t);
     const id = "gateway-revision";

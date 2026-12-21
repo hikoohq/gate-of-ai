@@ -71,8 +71,14 @@ function draftGateway(id: string, document: unknown): { gateway: ManagedGateway;
     }
     return { gateway: validateGateway(id, document) as ManagedGateway };
   } catch (error) {
-    if (isVortexError(error) && (error.details?.code === "GATEWAY_FORBIDDEN_HEADER" ||
-      error.details?.code === "GATEWAY_DUPLICATE_VIRTUAL_MODEL")) throw error;
+    if (isVortexError(error)) {
+      if (error.details?.code === "GATEWAY_FORBIDDEN_HEADER" ||
+        error.details?.code === "GATEWAY_DUPLICATE_VIRTUAL_MODEL") throw error;
+      if (error.code === "INVALID_ARGUMENT") {
+        const field = /^(timeoutMs|failover\.(?:cooldownMs|maxAttempts|retryableStatuses)) /.exec(error.message)?.[1];
+        if (field) throw invalidArgument(error.message, { field });
+      }
+    }
     throw invalidArgument("网关配置无效。请检查地址、协议、请求头、模型、代理和路线后重试。");
   }
 }

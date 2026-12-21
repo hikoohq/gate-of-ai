@@ -505,9 +505,10 @@ export const GATE_MESSAGES = {
   "gate.conn.revealTitle": { "zh-CN": "已存 API Key（按需从本机加密保险库解密查看）", en: "Stored API Key (decrypt from local encrypted vault on demand)" },
   "gate.conn.revealEmpty": { "zh-CN": "本机加密保险库中尚未存储 API Key。", en: "No API Key stored in local encrypted vault." },
   "gate.conn.mgmtKey.label": { "zh-CN": "账户余额 Management Key（可选 · 仅 OpenRouter 官方 HTTPS）", en: "Account Credits Management Key (Optional · OpenRouter HTTPS)" },
+  "gate.conn.mgmtKey.fieldShort": { "zh-CN": "Management Key 密钥值", en: "Management Key Value" },
   "gate.conn.mgmtKey.hint": {
-    "zh-CN": "仅用于查询 OpenRouter 账户总余额（/api/v1/credits），与上方单 Key 支出上限（/api/v1/key）分开展示；仅限 https://openrouter.ai，密文独立存本地 Vault。",
-    en: "Queries OpenRouter account total credits (/api/v1/credits) separately from the per-key limit (/api/v1/key). Restricted to https://openrouter.ai and stored in local Vault.",
+    "zh-CN": "用于查询 OpenRouter 账户总余额（与单 Key 限额分开展示），仅限官方 HTTPS，加密存本机。",
+    en: "Queries OpenRouter account total credits separately from per-key limits. Official HTTPS only; encrypted locally.",
   },
   "gate.conn.mgmtKey.phSaved": { "zh-CN": "Vault 已加密存储（留空沿用，输入即覆盖）", en: "Encrypted in Vault (leave blank to keep, type to overwrite)" },
   "gate.conn.mgmtKey.phEmpty": { "zh-CN": "可选：填入 Management Key 以查询账户总余额", en: "Optional: enter Management Key to query account credits" },
@@ -1201,8 +1202,8 @@ export const GATE_MESSAGES = {
   "gate.proxyTab.fallbackSub": { "zh-CN": "以上规则均未命中时生效", en: "Applied when no rule above matches" },
   "gate.proxyTab.lockdownTitle": { "zh-CN": "高级：尝试禁止 Harness 子进程绕过代理直连外网", en: "Advanced: Prevent Harness child processes from bypassing proxy" },
   "gate.proxyTab.lockdownHint": {
-    "zh-CN": "Hikoo 已自动为每个 Harness 分配专属本地代理通道并注入代理环境变量（含 NODE_USE_ENV_PROXY=1）。开启此项后，macOS 将尝试通过 Seatbelt 进一步限制子进程直连外网（Linux/Windows 维持环境变量软收口），若与 CLI 内层沙箱冲突将自动降级并提示。",
-    en: "Hikoo injects a dedicated local proxy channel for each Harness (including NODE_USE_ENV_PROXY=1). On macOS, enabling this adds a Seatbelt outbound guard with automatic fallback if a CLI sandbox conflicts.",
+    "zh-CN": "Hikoo 已为本地引擎注入代理通道；开启后将进一步限制子进程绕过代理直连外网，冲突时自动降级提示。",
+    en: "Hikoo routes local engines through its local proxy; enabling this further blocks direct outbound bypass with automatic fallback.",
   },
   "gate.proxyTab.saveRulesBtn": { "zh-CN": "保存路由规则并热生效", en: "Save Routing Rules (Live)" },
   "gate.proxyTab.revertRulesBtn": { "zh-CN": "还原未保存修改", en: "Revert Changes" },
@@ -2744,10 +2745,6 @@ export const GATE_MESSAGES = {
     "zh-CN": "模型组基础",
     en: "Model Group Basics",
   },
-  "gate.group.emptyVmShort": {
-    "zh-CN": "尚未添加对外虚拟模型，点击下方新增或从供应商批量导入。",
-    en: "No virtual models yet. Add one below or batch-import from providers.",
-  },
   "gate.tip.group.strategy": {
     "zh-CN": "全协议自适应（Chat/Responses/Anthropic 自动转换）。主备按顺位降级，轮询均分流量，智能重置优先最早恢复路线。",
     en: "Protocol-agnostic with auto-bridging. Priority fails over in order; Round-Robin balances traffic; Smart Reset picks the earliest recovery.",
@@ -2768,14 +2765,11 @@ export const GATE_MESSAGES = {
     "zh-CN": "上游失败后的熔断冷却时长（默认 60000ms，范围 5000–600000）；若返回 Retry-After 则优先遵循。",
     en: "Circuit cooldown after failure (default 60000ms, range 5000–600000); upstream Retry-After takes precedence.",
   },
-  "gate.tip.group.maxAttempts": {
-    "zh-CN": "单次请求最多顺位尝试的路线数；留空默认 min(启用路线数, 3)，范围 1–10。",
-    en: "Maximum routes attempted per request; blank defaults to min(active routes, 3), range 1–10.",
-  },
-  "gate.tip.group.retryStatuses": {
-    "zh-CN": "逗号分隔的触发故障切换 HTTP 状态码（默认 402/408/429/500/502/503/504/529）；4xx 客户端错不重试。",
-    en: "Comma-separated HTTP status codes triggering failover (default 402/408/429/500/502/503/504/529); 4xx client errors are skipped.",
-  },
+  "gate.adv.sum.mgmtSaved": { "zh-CN": "已存密", en: "Saved" },
+  "gate.adv.sum.mgmtPending": { "zh-CN": "待保存", en: "Pending" },
+  "gate.adv.sum.mgmtClear": { "zh-CN": "待清除", en: "Will clear" },
+  "gate.adv.sum.protoUrls": { "zh-CN": "多协议地址", en: "Custom URLs" },
+  "gate.adv.sum.regions": { "zh-CN": "{count} 区域", en: "{count} regions" },
   "gate.adv.sum.cooldown": { "zh-CN": "冷却 {val}", en: "Cooldown {val}" },
   "gate.adv.sum.maxAtt": { "zh-CN": "重试 {count}次", en: "Max {count} tries" },
   "gate.adv.sum.timeout": { "zh-CN": "超时 {val}", en: "Timeout {val}" },
@@ -2802,8 +2796,8 @@ export const GATE_MESSAGES = {
     en: "Max route attempts per request (including initial, 1–10); blank uses runnable candidates (virtual) or 3 (legacy).",
   },
   "gate.tip.group.retryStatusesV2": {
-    "zh-CN": "逗号分隔的可重试 HTTP 状态码（默认 402/408/429/500/502/503/504/529）；400/401/403/404/413/422 不可重试。",
-    en: "Comma-separated retryable HTTP codes (default 402/408/429/500/502/503/504/529); 400/401/403/404/413/422 are never retried.",
+    "zh-CN": "逗号分隔的可重试状态码（默认 402/408/429/5xx）；常见 4xx 客户端错误不重试。",
+    en: "Comma-separated retryable HTTP codes (default 402/408/429/5xx); client 4xx errors are never retried.",
   },
   "gate.tip.group.exportKeys": {
     "zh-CN": "仅本机回环访问（127.0.0.1），密文加密存 Vault，可给外部 CLI 或第三方工具直连本模型组。",

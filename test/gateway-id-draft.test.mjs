@@ -207,6 +207,12 @@ test("Wave C1 B: validateGroupRoutesForSave produces field-level validation issu
   assert.equal(allDisabledErr?.fieldId, "gate-group-routes-card");
 });
 
+test("structured timeout rejections locate the advanced field in each gateway form", () => {
+  const error = invalidArgument("timeoutMs must be an integer between 5000 and 600000", { field: "timeoutMs" });
+  assert.equal(parseBackendGroupRouteError(error, { entryKind: "provider", virtualModels: [] })?.fieldId, "gate-provider-timeout");
+  assert.equal(parseBackendGroupRouteError(error, { entryKind: "group", virtualModels: [] })?.fieldId, "gate-group-timeout");
+});
+
 test("Wave C1 R-5: formatTestResultSummary classifies 401/403/404/429/500/invalid/public/verified/no-auth honestly", () => {
   i18n.set("zh-CN");
   const base = { latencyMs: 42, testedUrl: "https://api.example.com/v1/chat/completions", endpointReachable: true };

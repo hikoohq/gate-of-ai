@@ -1108,11 +1108,14 @@ export function ProxyTabView({
   }, [locale, nodesDirty, portDirty, rulesDirty]);
 
   const proxySystemSummary: AdvancedSummaryItem[] = [];
-  proxySystemSummary.push({
-    key: "port",
-    label: gt("gate.adv.sum.port", { port: actualPort || configuredPort }),
-    tone: proxyStatus.portFallback ? "warn" : "default",
-  });
+  const effectivePort = actualPort || configuredPort;
+  if (proxyStatus.portFallback || effectivePort !== 18321) {
+    proxySystemSummary.push({
+      key: "port",
+      label: gt("gate.adv.sum.port", { port: effectivePort }),
+      tone: proxyStatus.portFallback ? "warn" : "default",
+    });
+  }
   const kernelReady = kernelStatus?.state === "running" || kernelStatus?.state === "stopped";
   if (kernelReady) {
     proxySystemSummary.push({ key: "kernel", label: gt("gate.adv.sum.kernelReady") });
@@ -1218,10 +1221,15 @@ export function ProxyTabView({
                       {renderProbeBadge(node.id)}
                     </div>
                     {xraySummary && (
-                      <details className="gate-node-xray-fold" data-proxy-advanced="node-xray">
-                        <summary>{gt("gate.proxyTab.advancedParamsSummary")}</summary>
-                        <span className="sp-meta sp-mono gate-node-xray-meta">{xraySummary}</span>
-                      </details>
+                      <div data-proxy-advanced="node-xray">
+                        <AdvancedSection
+                          title={gt("gate.proxyTab.advancedParamsSummary")}
+                          emptySummary={protoBadge || node.protocol.toUpperCase()}
+                          summaryItems={[]}
+                        >
+                          <span className="sp-meta sp-mono gate-node-xray-meta">{xraySummary}</span>
+                        </AdvancedSection>
+                      </div>
                     )}
                     {tags.length > 0 && (
                       <div className="sp-tags" aria-label={gt("gate.proxyTab.nodeTagsAria")}>
@@ -1547,10 +1555,11 @@ export function ProxyTabView({
             </div>
           </div>
 
-          <ConfigSectionCard
-            title={gt("gate.proxyTab.card3.title")}
-            count={providers.length}
-          >
+          <div className="gate-proxy-embedded-section">
+            <div className="gate-proxy-embedded-head">
+              <strong>{gt("gate.proxyTab.card3.title")}</strong>
+              <span className="sp-meta">({providers.length})</span>
+            </div>
             {providers.length === 0 ? (
               gatewaysLoading ? (
                 <EmptyState inline loading loadingText={gt("gate.proxyTab.loadingProviders")} />
@@ -1586,7 +1595,7 @@ export function ProxyTabView({
                 })}
               </div>
             )}
-          </ConfigSectionCard>
+          </div>
         </AdvancedSection>
       </div>
 
@@ -1656,7 +1665,14 @@ export function ProxyTabView({
                 </Field>
 
                 <div data-proxy-advanced="editor-xray">
-                  <AdvancedSection title={gt("gate.proxyTab.advancedParamsSummary")}>
+                  <AdvancedSection
+                    title={gt("gate.proxyTab.advancedParamsSummary")}
+                    emptySummary={
+                      formatProxyProtocolBadge({ protocol: nodeEditor.protocol, xray: nodeEditor.xray }) ||
+                      nodeEditor.protocol.toUpperCase()
+                    }
+                    summaryItems={[]}
+                  >
                     <div className="gate-encrypted-meta-box">
                       <div className="gate-encrypted-meta-head">
                         <span className="gate-encrypted-meta-title">{gt("gate.proxyTab.encryptedMetaTitle")}</span>

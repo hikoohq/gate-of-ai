@@ -517,6 +517,7 @@ export function ModelGroupForm({
         idPrefix={idPrefix}
         draft={draft}
         dirty={isAdvancedDirty}
+        routeErrors={routeErrors}
         tagsSlot={tagsSlot}
         onDraftChange={onDraftChange}
       />

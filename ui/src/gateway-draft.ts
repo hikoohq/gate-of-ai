@@ -743,17 +743,35 @@ export function validateGroupRoutesForSave(
 }
 
 /**
- * Maps structured backend group validation errors (`field` / `routeIndex` / `virtualModelIndex`)
+ * Maps structured backend validation errors (`field` / `routeIndex` / `virtualModelIndex`)
  * onto existing ModelGroupForm field IDs so PageSaveBar can expand & focus the exact offending row.
  */
 export function parseBackendGroupRouteError(
   error: unknown,
   draft: Pick<GatewayDraft, "entryKind" | "virtualModels">,
 ): GroupRouteValidationError | null {
-  if (draft.entryKind !== "group" || !error || typeof error !== "object") return null;
+  if (!error || typeof error !== "object") return null;
+  const message = error instanceof Error ? error.message : String(error);
   const details = (error as { details?: Record<string, unknown> }).details;
+  const field = details && typeof details === "object" && typeof details.field === "string" ? details.field : undefined;
+
+  if (field === "timeoutMs") {
+    return draft.entryKind === "group"
+      ? { fieldId: "gate-group-timeout", label: gt("gate.group.timeout.labelShort"), message }
+      : { fieldId: "gate-provider-timeout", label: gt("gate.conn.timeout.label"), message };
+  }
+  if (draft.entryKind !== "group") return null;
+  if (field === "failover.cooldownMs") {
+    return { fieldId: "gate-group-cooldown", label: gt("gate.group.cooldownLabelShort"), message };
+  }
+  if (field === "failover.maxAttempts") {
+    return { fieldId: "gate-group-maxattempts", label: gt("gate.group.maxAttLabelShort"), message };
+  }
+  if (field === "failover.retryableStatuses") {
+    return { fieldId: "gate-group-retrycodes", label: gt("gate.group.retryLabelShort"), message };
+  }
+
   if (!details || typeof details !== "object") return null;
-  const field = typeof details.field === "string" ? details.field : undefined;
   const vmIdx =
     typeof details.virtualModelIndex === "number" && Number.isInteger(details.virtualModelIndex) && details.virtualModelIndex >= 0
       ? details.virtualModelIndex
@@ -763,8 +781,6 @@ export function parseBackendGroupRouteError(
       ? details.routeIndex
       : undefined;
   if (!field && vmIdx === undefined && rIdx === undefined) return null;
-
-  const message = error instanceof Error ? error.message : String(error);
   if (vmIdx !== undefined) {
     const vmLabel = draft.virtualModels[vmIdx]?.id?.trim() || `#${vmIdx + 1}`;
     if (rIdx !== undefined) {

@@ -3,6 +3,7 @@ import { type ProviderQuotaMode, type QuotaUnit } from "@hikoo-core/ai-law-contr
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   ActionableErrorNotice,
+  AdvancedSection,
   Button,
   ConfirmDialog,
   EmptyState,
@@ -945,14 +946,20 @@ export function LocalAdapterLibraryDialog({
                   />
                 </Field>
 
-                <details
-                  className="gate-lad-details"
+                <AdvancedSection
+                  id={`${idPrefix}-advanced-endpoints`}
+                  title={gt("gate.localAdapter.advancedEndpoints")}
                   open={advancedOpen}
-                  onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}
+                  onOpenChange={setAdvancedOpen}
+                  summaryItems={[
+                    ...(Object.values(draft.protocolUpstreamUrls).some((v) => v?.trim())
+                      ? [{ key: "protoUrls", label: gt("gate.adv.sum.protoUrls") }]
+                      : []),
+                    ...(draft.regionalEndpoints.length > 0
+                      ? [{ key: "regions", label: gt("gate.adv.sum.regions", { count: draft.regionalEndpoints.length }) }]
+                      : []),
+                  ]}
                 >
-                  <summary className="gate-lad-details-summary">
-                    <span>{gt("gate.localAdapter.advancedEndpoints")}</span>
-                  </summary>
                   <div className="gate-lad-details-body">
                     {draft.supportedProtocols.map((proto) => {
                       const pUrl = draft.protocolUpstreamUrls[proto] ?? "";
@@ -1059,7 +1066,7 @@ export function LocalAdapterLibraryDialog({
                       })}
                     </div>
                   </div>
-                </details>
+                </AdvancedSection>
               </div>
             </section>
 

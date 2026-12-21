@@ -331,10 +331,14 @@ export function GatewayDetail(props: GatewayDetailProps) {
   }, [backendGroupError, draft, isGroup]);
 
   useEffect(() => {
-    if (!isGroup || !backendGroupError) return;
+    if (!backendGroupError) return;
     setSubmitAttempted(true);
-    focusFormField(backendGroupError.fieldId);
-  }, [backendGroupError, isGroup]);
+    if (!creating) {
+      if (isGroup) setGroupSubTab("routes");
+      else setSubTab("conn");
+    }
+    window.requestAnimationFrame(() => focusFormField(backendGroupError.fieldId));
+  }, [backendGroupError, creating, isGroup]);
   const groupExternalBlocked = isGroup && externalRouteRefs.length > 0;
   const groupExternalBlockedMessage = useMemo(() => {
     if (!groupExternalBlocked) return "";
@@ -364,11 +368,20 @@ export function GatewayDetail(props: GatewayDetailProps) {
         tabId: "conn",
       });
     }
+    if (!isGroup && backendGroupError) {
+      list.push({
+        fieldId: backendGroupError.fieldId,
+        label: backendGroupError.label,
+        message: cleanIssue(backendGroupError.message),
+        tabId: creating ? undefined : "conn",
+      });
+    }
     if (groupExternalBlocked) {
       list.push({
         fieldId: "gateway-editor",
         label: gt("gate.group.card2.title"),
         message: cleanIssue(groupExternalBlockedMessage),
+        tabId: creating ? undefined : "routes",
       });
     }
     if (isGroup && (creating || dirty || submitAttempted || Boolean(backendGroupError))) {
@@ -377,6 +390,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
           fieldId: issue.fieldId,
           label: issue.label,
           message: cleanIssue(issue.message),
+          tabId: creating ? undefined : "routes",
         });
       }
     }
@@ -856,6 +870,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               idFieldId={idFieldId}
               showIdEmptyError={submitAttempted}
               idResetKey={`${editorKey}:${presetResetTick}`}
+              timeoutError={!isGroup && backendGroupError?.fieldId === "gate-provider-timeout" ? backendGroupError.message : undefined}
               subscriptionTargets={subscriptionTargets}
               subscriptionStatus={subscriptionStatus}
               subscriptionLoading={subscriptionLoading}
@@ -957,6 +972,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 selected={selected}
                 draft={draft}
                 adapters={adapters}
+                timeoutError={!isGroup && backendGroupError?.fieldId === "gate-provider-timeout" ? backendGroupError.message : undefined}
                 subscriptionTargets={subscriptionTargets}
                 subscriptionStatus={subscriptionStatus}
                 subscriptionLoading={subscriptionLoading}

@@ -5,7 +5,6 @@ import {
   PropList,
   QuotaInlineBadge,
   StatusBadge,
-  type LockedPreviewItem,
   type PageSaveBarDirtySection,
 } from "@hikoo-core/ai-weaver-ui/react";
 import {
@@ -35,20 +34,6 @@ export function GatewayDetailNotices({
       <Notice tone="error" text={groupExternalBlockedMessage} />
     </div>
   );
-}
-
-export function buildGatewayLockedItems(isGroup: boolean): LockedPreviewItem[] {
-  return isGroup
-    ? [
-        { id: "group-health", title: gt("gate.detail.locked.group.health.title"), description: gt("gate.detail.locked.group.health.desc") },
-        { id: "group-diag", title: gt("gate.detail.locked.group.diag.title"), description: gt("gate.detail.locked.group.diag.desc") },
-        { id: "group-market", title: gt("gate.detail.locked.group.market.title"), description: gt("gate.detail.locked.group.market.desc") },
-      ]
-    : [
-        { id: "provider-auth", title: gt("gate.detail.locked.provider.auth.title"), description: gt("gate.detail.locked.provider.auth.desc") },
-        { id: "provider-quota", title: gt("gate.detail.locked.provider.quota.title"), description: gt("gate.detail.locked.provider.quota.desc") },
-        { id: "provider-diag", title: gt("gate.detail.locked.provider.diag.title"), description: gt("gate.detail.locked.provider.diag.desc") },
-      ];
 }
 
 export function buildGatewayDirtySections(params: {
