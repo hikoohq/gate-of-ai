@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { build as esbuild, stop as stopEsbuild } from "esbuild";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+async function loadTsModule(relPath) {
+  const entry = resolve(REPO_ROOT, relPath);
+  const built = await esbuild({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    external: ["react", "react-dom"],
+  });
+  const code = built.outputFiles[0].text;
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+}
+
+after(() => stopEsbuild());
+
+function makeProviderGateway(overrides = {}) {
+  return {
+    id: "openai-main",
+    name: "OpenAI Main",
+    entryKind: "provider",
+    protocol: "openai-chat",
+    authMode: "api-key",
+    upstreamUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o",
+    headers: { "X-Title": "Hikoo" },
+    proxy: { mode: "system" },
+    document: {
+      name: "OpenAI Main",
+      protocol: "openai-chat",
+      authMode: "api-key",
+      upstreamUrl: "https://api.openai.com/v1",
+      defaultModel: "gpt-4o",
+      headers: { "X-Title": "Hikoo" },
+      proxy: { mode: "system" },
+    },
+    docDigest: "digest-v1",
+    diskDigest: "disk-v1",
+    confirmedDigest: "disk-v1",
+    configConfirmed: true,
+    apiKeyConfigured: true,
+    proxyAuthConfigured: false,
+    managementKeyConfigured: false,
+    userTags: ["primary"],
+    health: { status: "healthy", consecutiveFailures: 0 },
+    quota: { providerId: "openai-main", updatedAt: "2026-01-01T00:00:00Z", metrics: [] },
+    ...overrides,
+  };
+}
+
+describe("gate-of-ai Track 2 UI modules", () => {
+  it("#105/#108 reconcileExternalGatewayUpdate auto-merges disjoint sections and flags overlapping conflicts", async () => {
+    const draftMod = await loadTsModule("ui/src/gateway-draft.ts");
+    const conc = await loadTsModule("ui/src/gateway-concurrency.ts");
+
+    const baseGw = makeProviderGateway();
+    const baselineDraft = draftMod.createDraftFromGateway(baseGw, "provider");
+
+    // Local edits tags only; external edits headers only -> clean 3-way auto-merge
+    const localTagsDraft = { ...baselineDraft, draftUserTags: ["primary", "mine"] };
+    const incomingHeadersGw = makeProviderGateway({
+      docDigest: "digest-v2",
+      headers: { "X-Title": "Hikoo", "HTTP-Referer": "https://hikoo.ai" },
+      document: {
+        ...baseGw.document,
+        headers: { "X-Title": "Hikoo", "HTTP-Referer": "https://hikoo.ai" },
+      },
+    });
+    const merged = conc.reconcileExternalGatewayUpdate({
+      baselineDraft,
+      localDraft: localTagsDraft,
+      incomingGateway: incomingHeadersGw,
+    });
+    assert.deepEqual(merged.conflictedSections, []);
+    assert.deepEqual(merged.autoMergedSections, ["headers"]);
+    assert.deepEqual(merged.mergedDraft.draftUserTags, ["primary", "mine"]);
+    assert.ok(merged.mergedDraft.headers.some((row) => row.key === "HTTP-Referer"));
+
+    // Both local and external edit name (connBasic) -> section conflict
+    const localNameDraft = { ...baselineDraft, name: "Local Rename" };
+    const incomingNameGw = makeProviderGateway({
+      name: "Remote Rename",
+      docDigest: "digest-v3",
+      document: { ...baseGw.document, name: "Remote Rename" },
+    });
+    const conflicted = conc.reconcileExternalGatewayUpdate({
+      baselineDraft,
+      localDraft: localNameDraft,
+      incomingGateway: incomingNameGw,
+    });
+    assert.deepEqual(conflicted.conflictedSections, ["connBasic"]);
+
+    // Parse conflict error & deleted-on-disk sentinel
+    assert.deepEqual(
+      conc.parseGatewayConflictError({ details: { code: "GATEWAY_CONFLICT", currentDocDigest: null } }),
+      { isConflict: true, deletedOnDisk: true, currentDocDigest: null },
+    );
+    assert.deepEqual(
+      conc.parseGatewayConflictError({ details: { code: "GATEWAY_CONFLICT", currentDocDigest: "digest-v4" } }),
+      { isConflict: true, deletedOnDisk: false, currentDocDigest: "digest-v4" },
+    );
+
+    // #108 external deletion: dirty -> deletedExternally, clean -> clearSelection
+    assert.deepEqual(
+      conc.reconcileExternalGatewayDeletion({ activeId: "openai-main", gateways: [], dirty: true }),
+      { deletedExternally: true, clearSelection: false },
+    );
+    assert.deepEqual(
+      conc.reconcileExternalGatewayDeletion({ activeId: "openai-main", gateways: [], dirty: false }),
+      { deletedExternally: false, clearSelection: true },
+    );
+
+    const stripped = conc.stripStaleHealthForDeletedGateway({
+      ...baseGw,
+      health: { status: "cooldown", consecutiveFailures: 3, cooldownUntil: Date.now() + 60_000 },
+    });
+    assert.deepEqual(stripped.health, { status: "healthy", consecutiveFailures: 0 });
+    assert.equal(stripped.quota, undefined);
+
+    const savedAsNew = conc.buildSaveAsNewDraft(localNameDraft, new Set(["openai-main"]));
+    assert.notEqual(savedAsNew.id, "openai-main");
+    assert.equal(savedAsNew.name, "Local Rename");
+  });
+
+  it("#119 validateGatewayHeadersForSave and validateDuplicateVirtualModels catch forbidden/duplicate entries", async () => {
+    const draftMod = await loadTsModule("ui/src/gateway-draft.ts");
+    const val = await loadTsModule("ui/src/gateway-validation.ts");
+
+    const providerDraft = draftMod.createDraftFromGateway(makeProviderGateway(), "provider");
+    const withBadHeaders = {
+      ...providerDraft,
+      authHeader: "Host",
+      headers: [
+        { key: "Authorization", value: "Bearer bad" },
+        { key: "X-Custom", value: "1" },
+        { key: "x-custom", value: "2" },
+      ],
+      endpoints: {
+        ...providerDraft.endpoints,
+        "openai-chat": {
+          ...providerDraft.endpoints["openai-chat"],
+          enabled: true,
+          headers: [{ key: "x-api-key", value: "secret" }],
+        },
+      },
+    };
+    const headerIssues = val.validateGatewayHeadersForSave(withBadHeaders);
+    assert.ok(headerIssues.some((i) => i.scope === "authHeader" && i.reason === "forbidden"));
+    assert.ok(headerIssues.some((i) => i.scope === "shared" && i.header === "Authorization" && i.reason === "forbidden"));
+    assert.ok(headerIssues.some((i) => i.scope === "shared" && i.header === "x-custom" && i.reason === "duplicate"));
+    assert.ok(headerIssues.some((i) => i.scope === "endpoint" && i.header === "x-api-key" && i.reason === "forbidden"));
+
+    const dupVmIssues = val.validateDuplicateVirtualModels({
+      entryKind: "group",
+      virtualModels: [
+        { id: "smart", displayName: "", exposed: true, strategy: "", routes: [] },
+        { id: "fast", displayName: "", exposed: true, strategy: "", routes: [] },
+        { id: "smart", displayName: "", exposed: true, strategy: "", routes: [] },
+      ],
+    });
+    assert.equal(dupVmIssues.length, 1);
+    assert.equal(dupVmIssues[0].fieldId, "gate-group-vm-id-2");
+  });
+
+  it("#119 formatProxyImportSkipReason localizes all 8 reason codes without leaking raw English", async () => {
+    const i18nMod = await loadTsModule("ui/src/proxy-import-i18n.ts");
+    const codes = [
+      "DOCUMENT_TOO_LARGE",
+      "INVALID_DOCUMENT",
+      "NODE_LIMIT_EXCEEDED",
+      "KERNEL_PROTOCOL_UNSUPPORTED",
+      "PROTOCOL_UNSUPPORTED",
+      "SHADOWSOCKS_PLUGIN_UNSUPPORTED",
+      "INVALID_NODE_OPTIONS",
+      "INVALID_ENDPOINT_OR_CREDENTIALS",
+    ];
+    for (const reasonCode of codes) {
+      const text = i18nMod.formatProxyImportSkipReason({
+        reasonCode,
+        reason: "raw english fallback text",
+      });
+      assert.ok(text.length > 0 && !text.includes("raw english fallback text"), `expected localized copy for ${reasonCode}`);
+    }
+  });
+
+  it("#132 & #139 static guards: page title and single-column proxy node URL without constant hints", () => {
+    const html = readFileSync(resolve(REPO_ROOT, "ui/index.html"), "utf8");
+    assert.match(html, /<title>网关 · Gateway<\/title>/);
+
+    const proxyTab = readFileSync(resolve(REPO_ROOT, "ui/src/components/ProxyTabView.tsx"), "utf8");
+    assert.doesNotMatch(proxyTab, /<div className="sp-form-row">\s*<Field label=\{gt\("gate\.proxyTab\.nodeNameLabel"\)\}/);
+    assert.match(proxyTab, /itemKey=\{nodeEditor\.editingId \? `proxy-node:\$\{nodeEditor\.editingId\}` : "proxy-node:new"\}\s+userTags=\{nodeEditor\.userTags\}\s+suggestions=\{allNodeTags\}\s+hint=""/);
+
+    const i18nSrc = readFileSync(resolve(REPO_ROOT, "ui/src/i18n.ts"), "utf8");
+    assert.match(i18nSrc, /"gate\.proxyTab\.nodeUrlLabel":\s*\{\s*"zh-CN":\s*"代理地址",\s*en:\s*"Proxy URL"/);
+
+    // P0 guard: optimistic lock must pass expectedDocDigest (never expectedDiskDigest) to gateways.save
+    const ctrlSrc = readFileSync(resolve(REPO_ROOT, "ui/src/useGatewayController.ts"), "utf8");
+    assert.match(ctrlSrc, /expectedDocDigest:\s*prevSelected\.docDigest/);
+    assert.match(ctrlSrc, /expectedDocDigest:\s*latest\.docDigest/);
+    assert.doesNotMatch(ctrlSrc, /"gateways\.save",\s*\{[\s\S]{0,240}expectedDiskDigest/);
+  });
+});

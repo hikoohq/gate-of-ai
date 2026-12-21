@@ -228,6 +228,42 @@ export const GATE_MESSAGES = {
     "zh-CN": "请先输入当前目标对应的 API Key 后再执行操作。",
     en: "Enter an API key for the current destination before continuing.",
   },
+  "gate.err.gatewayConflict": {
+    "zh-CN": "此网关已在其他窗口修改或删除，请先核对最新状态后再保存。",
+    en: "This gateway was modified or deleted in another window. Review the latest state before saving.",
+  },
+  "gate.concurrency.autoMerged": {
+    "zh-CN": "已同步其他窗口的外部更新，本地未保存改动已保留。",
+    en: "Synced external updates from another window while keeping your local edits.",
+  },
+  "gate.concurrency.conflictNotice": {
+    "zh-CN": "其他窗口同时修改了「{sections}」，请选择采用外部最新或保留本地覆盖。",
+    en: "Another window also modified \"{sections}\". Choose whether to adopt external changes or overwrite with yours.",
+  },
+  "gate.concurrency.adoptExternal": {
+    "zh-CN": "采用外部最新",
+    en: "Adopt External",
+  },
+  "gate.concurrency.keepLocal": {
+    "zh-CN": "保留本地覆盖",
+    en: "Keep Local",
+  },
+  "gate.concurrency.deletedBadge": {
+    "zh-CN": "已在其他窗口删除",
+    en: "Deleted Elsewhere",
+  },
+  "gate.concurrency.deletedNotice": {
+    "zh-CN": "此网关已在其他窗口删除，当前草稿仅保留在本地。",
+    en: "This gateway was deleted in another window. Your unsaved draft is kept locally.",
+  },
+  "gate.concurrency.saveAsNew": {
+    "zh-CN": "另存为新项",
+    en: "Save as New",
+  },
+  "gate.concurrency.discardClose": {
+    "zh-CN": "放弃并关闭",
+    en: "Discard & Close",
+  },
 
   // Controller runtime status & feedback
   "gate.ctrl.created": { "zh-CN": "已新建{label}「{name}」。", en: "Created {label} \"{name}\"." },
@@ -752,6 +788,23 @@ export const GATE_MESSAGES = {
     "zh-CN": "禁止填写 Authorization / X-API-Key / 当前自定义鉴权头及 Host 等传输控制头。",
     en: "Do not add Authorization, X-API-Key, custom auth headers, or transport control headers like Host.",
   },
+  "gate.headers.valLabel": { "zh-CN": "自定义请求头", en: "Custom Headers" },
+  "gate.headers.errForbidden": {
+    "zh-CN": "请求头「{header}」属于禁用或系统保留头，请移除。",
+    en: "Header \"{header}\" is forbidden or reserved. Remove it.",
+  },
+  "gate.headers.errDuplicate": {
+    "zh-CN": "请求头「{header}」重复定义。",
+    en: "Duplicate header \"{header}\".",
+  },
+  "gate.headers.errInvalidName": {
+    "zh-CN": "请求头名称「{header}」格式无效。",
+    en: "Invalid header name \"{header}\".",
+  },
+  "gate.group.errDuplicateVmId": {
+    "zh-CN": "虚拟模型标识「{id}」重复，请改用唯一名称。",
+    en: "Duplicate virtual model ID \"{id}\". Use a unique name.",
+  },
 
   "gate.remote.fetchBtn": { "zh-CN": "刷新上游模型列表", en: "Fetch Upstream Models" },
   "gate.remote.fetching": { "zh-CN": "拉取中…", en: "Fetching…" },
@@ -1116,8 +1169,8 @@ export const GATE_MESSAGES = {
   "gate.proxyTab.nodeNameLabel": { "zh-CN": "节点名称", en: "Node Name" },
   "gate.proxyTab.nodeNamePh": { "zh-CN": "例如 公司代理 / 东京节点 A", en: "e.g. Corp Proxy / Tokyo Node A" },
   "gate.proxyTab.nodeUrlLabel": {
-    "zh-CN": "代理地址（支持 http://user:pass@host:port 或 host:port:user:pass 四段式）",
-    en: "Proxy Address (http://user:pass@host:port or host:port:user:pass)",
+    "zh-CN": "代理地址",
+    en: "Proxy URL",
   },
   "gate.proxyTab.nodeUrlPh": {
     "zh-CN": "http://127.0.0.1:7890 或 198.51.100.10:6011:user:pass",
@@ -1259,6 +1312,38 @@ export const GATE_MESSAGES = {
   "gate.import.unsupportedReason": {
     "zh-CN": "内置 Xray-core 内核暂不支持该协议或传输组合。",
     en: "Protocol or transport combination is not supported by the built-in Xray-core kernel.",
+  },
+  "gate.import.skip.documentTooLarge": {
+    "zh-CN": "导入内容超过 1 MiB 上限。",
+    en: "Proxy import exceeds the 1 MiB limit.",
+  },
+  "gate.import.skip.invalidDocument": {
+    "zh-CN": "无效的 JSON 或 YAML 代理配置。",
+    en: "Invalid JSON or YAML proxy configuration.",
+  },
+  "gate.import.skip.nodeLimitExceeded": {
+    "zh-CN": "单次最多导入 500 个代理节点，超出部分已跳过。",
+    en: "Proxy import is limited to 500 nodes.",
+  },
+  "gate.import.skip.kernelProtocolUnsupported": {
+    "zh-CN": "内置 Xray-core 内核暂不支持该协议。",
+    en: "Protocol is not supported by the built-in Xray-core kernel.",
+  },
+  "gate.import.skip.protocolUnsupported": {
+    "zh-CN": "暂不支持该代理协议。",
+    en: "Unsupported proxy protocol.",
+  },
+  "gate.import.skip.ssPluginUnsupported": {
+    "zh-CN": "暂不支持 Shadowsocks SIP003 插件。",
+    en: "Shadowsocks SIP003 plugins are not supported.",
+  },
+  "gate.import.skip.invalidNodeOptions": {
+    "zh-CN": "节点传输参数无效或存在不安全配置。",
+    en: "Invalid or unsafe proxy node options.",
+  },
+  "gate.import.skip.invalidEndpoint": {
+    "zh-CN": "代理地址、端口或鉴权格式无效。",
+    en: "Invalid proxy endpoint or credentials.",
   },
   "gate.import.summaryReady": { "zh-CN": "可导入 {count} 个节点", en: "{count} node(s) ready" },
   "gate.import.summaryEncrypted": { "zh-CN": "含 {count} 个加密节点", en: "{count} encrypted" },

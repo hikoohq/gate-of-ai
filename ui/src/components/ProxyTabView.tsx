@@ -51,11 +51,19 @@ import {
   type ProxyKernelStatus,
   type ProxyNode,
   type ProxyNodeProbeResult,
-  type ProxyNodeProtocol,
-  type ProxyNodeXrayOptions,
   type RevealNodeSecretResult,
   type VendorRouteRule,
 } from "../network-types.js";
+import {
+  EMPTY_NODE_DRAFT,
+  allocateUniqueNodeId,
+  applyNodeUrlInputChange,
+  normalizeTagList,
+  sameNodes,
+  sameRoutingEditable,
+  sameTagList,
+  type NodeEditorDraft,
+} from "../proxy-import-i18n.js";
 import { ProxyCredentialsFields } from "./ProxyCredentialsFields.js";
 import { ProxyImportDrawer } from "./ProxyImportDrawer.js";
 import { ProxyKernelCard } from "./ProxyKernelCard.js";
@@ -85,26 +93,6 @@ export interface ProxyTabViewProps {
   onDirtyChange?: (dirty: boolean) => void;
 }
 
-interface NodeEditorDraft {
-  editingId: string | null;
-  name: string;
-  url: string;
-  protocol: ProxyNodeProtocol;
-  host: string;
-  port: string;
-  proxyUsername: string;
-  proxyPassword: string;
-  clearProxyAuth: boolean;
-  hasAuth: boolean;
-  fourPartDetected: boolean;
-  /** HTTP or the SOCKS5 option; the SOCKS5 option always maps to remote-DNS `socks5h`. */
-  fourPartProtocol: FourPartProtocolOption;
-  userTags: string[];
-  xray?: ProxyNodeXrayOptions;
-}
-
-type FourPartProtocol = "http" | "socks5h";
-
 const FOUR_PART_PROTO_OPTION_VALUES: ReadonlyArray<{
   value: FourPartProtocolOption;
   labelKey: "gate.proxyTab.fourPartProtoHttp" | "gate.proxyTab.fourPartProtoSocks5";
@@ -113,87 +101,6 @@ const FOUR_PART_PROTO_OPTION_VALUES: ReadonlyArray<{
   { value: "http", labelKey: "gate.proxyTab.fourPartProtoHttp", titleKey: "gate.proxyTab.fourPartProtoHttpTitle" },
   { value: "socks5", labelKey: "gate.proxyTab.fourPartProtoSocks5", titleKey: "gate.proxyTab.fourPartProtoSocks5Title" },
 ];
-
-const EMPTY_NODE_DRAFT: NodeEditorDraft = {
-  editingId: null,
-  name: "",
-  url: "",
-  protocol: "http",
-  host: "",
-  port: "7890",
-  proxyUsername: "",
-  proxyPassword: "",
-  clearProxyAuth: false,
-  hasAuth: false,
-  fourPartDetected: false,
-  fourPartProtocol: "http",
-  userTags: [],
-};
-
-function toIdSlug(raw: string): string {
-  return raw
-    .normalize("NFKD")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
-function allocateUniqueNodeId(
-  name: string,
-  host: string,
-  port: number,
-  takenIds: ReadonlySet<string>,
-  preferredId?: string,
-): string {
-  const prefSlug = preferredId ? toIdSlug(preferredId) : "";
-  const nameSlug = toIdSlug(name);
-  const hostSlug = toIdSlug(host) || "proxy";
-  const rawPrefix = prefSlug
-    ? prefSlug.slice(0, 44)
-    : nameSlug
-      ? `${nameSlug}-${hostSlug}-${port}`.slice(0, 48)
-      : `${hostSlug}-${port}`.slice(0, 48);
-  const prefix = rawPrefix.replace(/^-|-$/g, "") || `node-${port}`;
-  let candidate = prefix === PROXY_NODE_DIRECT || prefix === PROXY_NODE_SYSTEM ? `node-${prefix}` : prefix;
-  let seq = 2;
-  while (takenIds.has(candidate)) {
-    const suffix = `-${seq}`;
-    candidate = `${prefix.slice(0, Math.max(1, 48 - suffix.length)).replace(/-$/g, "")}${suffix}`;
-    seq += 1;
-  }
-  return candidate;
-}
-
-function normalizeTagList(tags?: readonly string[]): string[] {
-  if (!tags || tags.length === 0) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of tags) {
-    const trimmed = raw.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
-  }
-  return out;
-}
-
-function sameTagList(a?: readonly string[], b?: readonly string[]): boolean {
-  const na = normalizeTagList(a);
-  const nb = normalizeTagList(b);
-  return na.length === nb.length && na.every((tag, idx) => tag === nb[idx]);
-}
-
-function sameRoutingEditable(a: NetworkRoutingConfig, b: NetworkRoutingConfig): boolean {
-  return (
-    a.defaultNodeId === b.defaultNodeId &&
-    Boolean(a.harnessLockdown) === Boolean(b.harnessLockdown) &&
-    JSON.stringify(a.rules) === JSON.stringify(b.rules)
-  );
-}
-
-function sameNodes(a: readonly ProxyNode[], b: readonly ProxyNode[]): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
 
 interface ProxyPageDraft {
   routing: NetworkRoutingConfig;
@@ -1816,69 +1723,35 @@ export function ProxyTabView({
               </>
             ) : (
               <>
-                <div className="sp-form-row">
-                  <Field label={gt("gate.proxyTab.nodeNameLabel")} htmlFor={`${idPrefix}-node-name`} required>
-                    <input
-                      id={`${idPrefix}-node-name`}
-                      className="sp-input"
-                      data-drawer-autofocus=""
-                      value={nodeEditor.name}
-                      placeholder={gt("gate.proxyTab.nodeNamePh")}
-                      onChange={(e) => setNodeEditor((prev) => (prev ? { ...prev, name: e.target.value } : prev))}
-                    />
-                  </Field>
-                  <Field
-                    label={gt("gate.proxyTab.nodeUrlLabel")}
-                    htmlFor={`${idPrefix}-node-url`}
-                    required
-                    error={nodeUrlError || undefined}
-                    reserveMessageSlot
-                  >
-                    <input
-                      id={`${idPrefix}-node-url`}
-                      className="sp-input sp-input--mono"
-                      value={nodeEditor.url}
-                      aria-invalid={nodeUrlError ? "true" : undefined}
-                      placeholder={gt("gate.proxyTab.nodeUrlPh")}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        if (nodeUrlError) setNodeUrlError(null);
-                        setNodeEditor((prev) => {
-                          if (!prev) return prev;
-                          const split = splitProxyUrlCredentials(raw, prev.fourPartProtocol);
-                          const splitProtocol =
-                            split?.fourPart && split.protocol === "socks5"
-                              ? fourPartProtocolValue("socks5")
-                              : split?.protocol;
-                          if (split && (split.username || split.password)) {
-                            return {
-                              ...prev,
-                              url:
-                                split.fourPart && splitProtocol && split.host && split.port
-                                  ? `${splitProtocol}://${formatProxyHostPort(split.host, split.port)}`
-                                  : split.cleanUrl,
-                              protocol: splitProtocol ?? prev.protocol,
-                              host: split.host ?? prev.host,
-                              port: split.port ? String(split.port) : prev.port,
-                              proxyUsername: split.username ?? prev.proxyUsername,
-                              proxyPassword: split.password ?? prev.proxyPassword,
-                              clearProxyAuth: false,
-                              fourPartDetected: Boolean(split.fourPart),
-                            };
-                          }
-                          return {
-                            ...prev,
-                            url: raw,
-                            fourPartDetected: false,
-                            ...(splitProtocol ? { protocol: splitProtocol } : {}),
-                            ...(split?.host ? { host: split.host } : {}),
-                            ...(split?.port ? { port: String(split.port) } : {}),
-                          };
-                        });
-                      }}
-                    />
-                  </Field>
-                </div>
+                <Field label={gt("gate.proxyTab.nodeNameLabel")} htmlFor={`${idPrefix}-node-name`} required>
+                  <input
+                    id={`${idPrefix}-node-name`}
+                    className="sp-input"
+                    data-drawer-autofocus=""
+                    value={nodeEditor.name}
+                    placeholder={gt("gate.proxyTab.nodeNamePh")}
+                    onChange={(e) => setNodeEditor((prev) => (prev ? { ...prev, name: e.target.value } : prev))}
+                  />
+                </Field>
+                <Field
+                  label={gt("gate.proxyTab.nodeUrlLabel")}
+                  htmlFor={`${idPrefix}-node-url`}
+                  required
+                  error={nodeUrlError || undefined}
+                >
+                  <input
+                    id={`${idPrefix}-node-url`}
+                    className="sp-input sp-input--mono"
+                    value={nodeEditor.url}
+                    aria-invalid={nodeUrlError ? "true" : undefined}
+                    placeholder={gt("gate.proxyTab.nodeUrlPh")}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (nodeUrlError) setNodeUrlError(null);
+                      setNodeEditor((prev) => (prev ? applyNodeUrlInputChange(prev, raw) : prev));
+                    }}
+                  />
+                </Field>
 
                 {nodeEditor.fourPartDetected && (
                   <div className="gate-import-fourpart-bar">
@@ -1930,6 +1803,7 @@ export function ProxyTabView({
               itemKey={nodeEditor.editingId ? `proxy-node:${nodeEditor.editingId}` : "proxy-node:new"}
               userTags={nodeEditor.userTags}
               suggestions={allNodeTags}
+              hint=""
               onChange={(userTags) => setNodeEditor((prev) => (prev ? { ...prev, userTags } : prev))}
             />
           </div>

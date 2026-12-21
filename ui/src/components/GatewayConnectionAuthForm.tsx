@@ -68,6 +68,7 @@ export interface GatewayConnectionAuthFormProps {
   idFieldId?: string;
   showIdEmptyError?: boolean;
   idResetKey?: string | number;
+  authHeaderError?: string;
   subscriptionTargets: readonly SubscriptionTargetInfo[];
   subscriptionStatus: GatewayAuthStatus | null;
   subscriptionLoading: boolean;
@@ -98,6 +99,7 @@ export function GatewayConnectionAuthForm({
   idFieldId,
   showIdEmptyError = false,
   idResetKey,
+  authHeaderError,
   subscriptionTargets,
   subscriptionStatus,
   subscriptionLoading,
@@ -335,12 +337,18 @@ export function GatewayConnectionAuthForm({
 
   const customAuthHeadersFields = (
     <div className="sp-form-row">
-      <Field label={gt("gate.conn.authHeader.label")} htmlFor={`${idPrefix}-authhdr`}>
+      <Field
+        label={gt("gate.conn.authHeader.label")}
+        htmlFor="gate-auth-header"
+        fieldId="gate-auth-header"
+        error={authHeaderError}
+      >
         <input
-          id={`${idPrefix}-authhdr`}
+          id="gate-auth-header"
           className="sp-input sp-input--mono"
           name="authHeader"
           value={draft.authHeader}
+          aria-invalid={authHeaderError ? "true" : undefined}
           placeholder={gt("gate.conn.authHeader.ph", { header: defaultHeader })}
           onChange={(event) =>
             onDraftChange((prev) => ({ ...prev, authHeader: event.target.value }), {

@@ -12,6 +12,7 @@ import {
 } from "@hikoo-core/ai-weaver-ui/react";
 import { errorText } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
+import { formatProxyImportSkipReason } from "../proxy-import-i18n.js";
 import {
   formatProxyHostPort,
   formatProxyNodeAddress,
@@ -68,6 +69,7 @@ function parseLocallyFallback(
         name: gt("gate.import.nodeName", { n: idx }),
         type: scheme,
         reason: gt("gate.import.unsupportedReason"),
+        reasonCode: "KERNEL_PROTOCOL_UNSUPPORTED",
       });
       idx += 1;
       continue;
@@ -419,7 +421,7 @@ export function ProxyImportDrawer({
                     <li key={`${item.name}-${item.type}-${idx}`}>
                       <strong className="gate-import-skipped-name">{item.name}</strong>
                       <code className="sp-mono">{` (${item.type})`}</code>
-                      <span>{` — ${item.reason}`}</span>
+                      <span>{` — ${formatProxyImportSkipReason(item)}`}</span>
                     </li>
                   ))}
                   {parsed.skippedUnsupported.length > 6 && (

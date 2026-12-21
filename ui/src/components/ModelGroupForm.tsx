@@ -51,6 +51,7 @@ import {
   validateOptionalIntRange,
   validateRetryableStatusesInput,
 } from "../gate-validation.js";
+import { remapPrefixedRecord, reorderItemsByIndices } from "../gateway-validation.js";
 import { gt } from "../i18n.js";
 import {
   buildRouteMatrixRows,
@@ -642,21 +643,7 @@ export function ModelGroupForm({
     prevLength: number,
     mapOldIndex: (oldIdx: number) => number | null,
   ) => {
-    setExpandedRowIds((prev) => {
-      const next: Record<string, boolean> = {};
-      const token = `${prefix}:`;
-      for (const [key, val] of Object.entries(prev)) {
-        if (!key.startsWith(token)) next[key] = val;
-      }
-      for (let i = 0; i < prevLength; i++) {
-        const oldKey = `${token}${i}`;
-        if (oldKey in prev) {
-          const nextIdx = mapOldIndex(i);
-          if (nextIdx !== null) next[`${token}${nextIdx}`] = prev[oldKey];
-        }
-      }
-      return next;
-    });
+    setExpandedRowIds((prev) => remapPrefixedRecord(prev, prefix, prevLength, mapOldIndex));
   };
 
   const reorderRouteList = (
@@ -664,19 +651,10 @@ export function ModelGroupForm({
     routes: readonly RouteRow[],
     orderedIndices: readonly number[],
   ): RouteRow[] | null => {
-    if (orderedIndices.length !== routes.length) return null;
-    const seen = new Set<number>();
-    const next: RouteRow[] = [];
-    const oldToNew = new Map<number, number>();
-    for (let newIdx = 0; newIdx < orderedIndices.length; newIdx++) {
-      const oldIdx = orderedIndices[newIdx];
-      if (oldIdx < 0 || oldIdx >= routes.length || seen.has(oldIdx)) return null;
-      seen.add(oldIdx);
-      next.push(routes[oldIdx]);
-      oldToNew.set(oldIdx, newIdx);
-    }
-    remapExpandedForPrefix(prefix, routes.length, (oldIdx) => oldToNew.get(oldIdx) ?? null);
-    return next;
+    const result = reorderItemsByIndices(routes, orderedIndices);
+    if (!result) return null;
+    remapExpandedForPrefix(prefix, routes.length, (oldIdx) => result.oldToNew.get(oldIdx) ?? null);
+    return result.next;
   };
 
   const addVmRoute = (vmIdx: number) => {

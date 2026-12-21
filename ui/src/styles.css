@@ -505,6 +505,13 @@ body {
   align-items: center;
 }
 
+.gate-kv-row-error {
+  grid-column: 1 / -1;
+  color: var(--sp-error);
+  font-size: var(--sp-fs-xs, 12px);
+  line-height: 1.4;
+}
+
 .gate-kv-actions {
   margin-top: 8px;
 }

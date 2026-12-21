@@ -469,6 +469,7 @@ export function gateErrorOverrides(): VortexErrorOverrides {
     },
     GATEWAY_KEY_DESTINATION_CHANGED: () => gt("gate.err.keyDestinationChanged"),
     GATEWAY_KEY_MISSING: () => gt("gate.err.keyMissing"),
+    GATEWAY_CONFLICT: () => gt("gate.err.gatewayConflict"),
     GATEWAY_GROUP_INVALID: (err) => {
       const reasons = Array.isArray(err.details?.reasons)
         ? err.details.reasons.filter((r): r is string => typeof r === "string")
