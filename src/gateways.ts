@@ -18,7 +18,7 @@ import type { AdapterRegistry } from "./adapters.js";
 import {
   OPENCODE_GO_ADAPTER, OPENCODE_SESSION_HEADER, PLUGIN_ID, type GatewayCachedModels, type GatewayListItem, type GatewayModelListResult,
   type GatewayDestinationChangedField, type GatewayDestinationSummarySide, type GatewayKeyDestinationChangedDetails,
-  type GatewayRouteValidationIssue, type GatewaySecretRevealResult, type GatewayTestResult,
+  type GatewayRouteValidationIssue, type GatewaySecretRevealResult, type GatewayTestResult, type SaveGatewayInput,
 } from "./contract.js";
 import { collectGroupModelIds, deriveGroupProtocol, findReferencingGroups, groupRoutes, probeModelGroup, validateGroupDraftFields, validateGroupRoutes } from "./groups.js";
 import type { HealthTracker } from "./health.js";
@@ -40,13 +40,7 @@ export type AuthorizedRouteTarget =
   | { ok: true; gateway: ProviderGateway; apiKey?: string; proxy: ResolvedProxyConfig; refreshAccessToken?: RefreshAccessToken; quotaGeneration?: symbol }
   | { ok: false; code: string; message: string };
 
-export interface SaveGatewayInput extends ProviderProxyAuthInput {
-  id: string; document: unknown; create?: boolean; apiKey?: string; clearApiKey?: boolean;
-  expectedDiskDigest?: string;
-  confirmReuseApiKey?: boolean;
-  managementKey?: string; clearManagementKey?: boolean;
-  userTags?: string[];
-}
+export type { SaveGatewayInput } from "./contract.js";
 export interface TestGatewayInput {
   id?: string; document: unknown; model?: string; apiKey?: string; proxyUsername?: string; proxyPassword?: string;
   protocol?: GatewayProtocol;
@@ -598,7 +592,7 @@ export class Gateways {
   }
 
   async save(params: SaveGatewayInput): Promise<GatewayListItem> {
-    const { id, expectedDiskDigest } = params;
+    const { id, expectedDocDigest } = params;
     const { gateway, pastedAuth } = draftGateway(id, params.document);
     const requestedTags = params.userTags === undefined ? undefined : normalizeUserTags(params.userTags);
     const subscription = !isGatewayGroup(gateway) && gateway.authMode === "subscription";
@@ -613,12 +607,12 @@ export class Gateways {
       if (params.create === true) await this.assertEditableId(id);
       const path = await this.file(id, params.create === true);
       const previous = path.exists ? await readFile(path.name).catch(error => {
-        if (expectedDiskDigest === undefined || !absent(error)) throw error;
+        if (expectedDocDigest === undefined || !absent(error)) throw error;
       }) : undefined;
       const previousGateway = previous && savedGateway(id, path.name, previous, params.create === undefined);
-      if (params.create !== true && expectedDiskDigest !== undefined) {
+      if (params.create !== true && expectedDocDigest !== undefined) {
         const currentDocDigest = previousGateway ? configDigest(previousGateway.document) : null;
-        if (expectedDiskDigest !== currentDocDigest) {
+        if (expectedDocDigest !== currentDocDigest) {
           throw conflict("网关配置已在其他窗口修改或删除。", { code: "GATEWAY_CONFLICT", currentDocDigest });
         }
       }

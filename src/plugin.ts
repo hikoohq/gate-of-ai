@@ -7,11 +7,12 @@ import { nonEmptyStringSchema, parseWithSchema, readJsonFile, redactSecrets, hik
 import { definePlugin, rpcMethod } from "@hikoo-core/ai-tide-core/plugin";
 import { BUILTIN_EGRESS_PRESETS } from "./adapter-presets.js";
 import { AdapterRegistry } from "./adapters.js";
-import { GATEWAY_AUTH_CHANGED_EVENT, PLUGIN_MANIFEST, type GatewayScopedUsageSummary, type GatewayUsageBudgetConfig, type LocalAdapterGatewayRef } from "./contract.js";
+import { GATEWAY_AUTH_CHANGED_EVENT, PLUGIN_MANIFEST, type GatewayScopedUsageSummary, type GatewayUsageBudgetConfig,
+  type LocalAdapterGatewayRef, type SaveGatewayInput } from "./contract.js";
 import { PLUGIN_ERROR_REGISTRY } from "./error-registry.js";
 import { ExportKeys, exportKeyGroup, exportKeyName, exportKeyRef, probeModelId, probeProtocol } from "./export-keys.js";
 import { ExternalModelConfig, externalConfigList, externalConfigPreview, externalConfigRemove, externalConfigWrite } from "./external-config.js";
-import { Gateways, type SaveGatewayInput } from "./gateways.js";
+import { Gateways } from "./gateways.js";
 import { canRunModel, collectGroupModelIds, groupModelLimits, providerModelLimits, type GatewayModelLimits } from "./groups.js";
 import { ProviderMerge } from "./provider-merge.js";
 import { HealthTracker } from "./health.js";
@@ -76,7 +77,7 @@ const saveSchema = z.object({
   id: hikooIdSchema,
   document: z.unknown(),
   create: z.boolean().optional(),
-  expectedDiskDigest: z.string().optional(),
+  expectedDocDigest: z.string().optional(),
   userTags: z.array(z.string()).max(32).optional(),
   apiKey: singleLineSchema.optional(),
   clearApiKey: z.boolean().optional(),

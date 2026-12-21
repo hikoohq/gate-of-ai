@@ -317,6 +317,22 @@ export interface SubscriptionTargetInfo {
   supportsQuota: boolean;
 }
 
+export interface SaveGatewayInput {
+  id: string;
+  document: unknown;
+  create?: boolean;
+  expectedDocDigest?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  confirmReuseApiKey?: boolean;
+  managementKey?: string;
+  clearManagementKey?: boolean;
+  userTags?: string[];
+  proxyUsername?: string;
+  proxyPassword?: string;
+  clearProxyAuth?: boolean;
+}
+
 export interface GatewayListItem {
   id: string;
   name: string;
