@@ -2,9 +2,11 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { GatewayAuthStatus } from "@hikoo-core/ai-law-contracts";
 import type { GatewayAuthMode, GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
+  AdvancedSection,
   Button,
   ConfigSectionCard,
   Field,
+  HelpTip,
   Notice,
   ResourceIdField,
   Select,
@@ -12,6 +14,7 @@ import {
   usePaperToast,
   useUiBridge,
   useUiLocale,
+  type AdvancedSummaryItem,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type { RevealApiKeyResult, RevealManagementKeyResult } from "../gateway-cards.js";
 import {
@@ -463,12 +466,20 @@ export function GatewayConnectionAuthForm({
       )}
 
       {showOpenRouterMgmtKey && (
-        <>
+        <AdvancedSection
+          title={gt("gate.conn.mgmtKey.label")}
+          defaultOpen={Boolean(selected?.managementKeyConfigured || draft.managementKey.trim())}
+          summaryItems={
+            selected?.managementKeyConfigured || draft.managementKey.trim()
+              ? [{ key: "mgmt", label: gt("gate.detail.prop.vaultSaved") }]
+              : []
+          }
+        >
           <div className="sp-form-row">
             <Field
               label={gt("gate.conn.mgmtKey.label")}
+              helpTip={<HelpTip fieldLabel={gt("gate.conn.mgmtKey.label")} content={gt("gate.conn.mgmtKey.hint")} />}
               htmlFor={`${idPrefix}-mgmtkey`}
-              hint={gt("gate.conn.mgmtKey.hint")}
             >
               <input
                 id={`${idPrefix}-mgmtkey`}
@@ -553,40 +564,26 @@ export function GatewayConnectionAuthForm({
               </div>
             </div>
           )}
-        </>
+        </AdvancedSection>
       )}
 
       {collapseCustomHeaders ? (
-        <div className="gate-auth-adv-section" data-auth-advanced-headers="collapsible">
-          <button
-            type="button"
-            className="gate-auth-adv-trigger"
-            aria-expanded={advHeadersOpen}
-            aria-controls={`${idPrefix}-adv-headers`}
-            onClick={() => setAdvHeadersOpen((open) => !open)}
+        <div data-auth-advanced-headers="collapsible">
+          <AdvancedSection
+            title={gt("gate.conn.advHeader.toggle")}
+            open={advHeadersOpen}
+            onOpenChange={setAdvHeadersOpen}
+            summaryItems={
+              hasCustomHeaders ? [{ key: "customHeader", label: gt("gate.conn.advHeader.configured") }] : []
+            }
           >
-            <svg className="gate-auth-adv-chevron" viewBox="0 0 12 12" aria-hidden="true">
-              <path d="M2.5 4.5L6 8l3.5-3.5" vectorEffect="non-scaling-stroke" />
-            </svg>
-            <span>{gt("gate.conn.advHeader.toggle")}</span>
-            {hasCustomHeaders && (
-              <span className="gate-auth-adv-badge">{gt("gate.conn.advHeader.configured")}</span>
-            )}
-          </button>
-          <div
-            id={`${idPrefix}-adv-headers`}
-            className="sp-collapse"
-            data-open={advHeadersOpen ? "true" : "false"}
-          >
-            <div className="sp-collapse-inner">
-              <div className="gate-auth-adv-body">
-                <p className="sp-field-hint" style={{ margin: 0 }}>
-                  {gt("gate.conn.advHeader.hint", { header: defaultHeader })}
-                </p>
-                {customAuthHeadersFields}
-              </div>
+            <div className="gate-auth-adv-body">
+              <p className="sp-field-hint" style={{ margin: 0 }}>
+                {gt("gate.conn.advHeader.hint", { header: defaultHeader })}
+              </p>
+              {customAuthHeadersFields}
             </div>
-          </div>
+          </AdvancedSection>
         </div>
       ) : (
         customAuthHeadersFields
@@ -594,11 +591,20 @@ export function GatewayConnectionAuthForm({
     </>
   );
 
+  const basicAdvSummary: AdvancedSummaryItem[] = [];
+  if (draft.timeoutMs.trim() && draft.timeoutMs.trim() !== "120000") {
+    const ms = Number(draft.timeoutMs.trim());
+    const val = Number.isInteger(ms) && ms > 0 && ms % 1000 === 0 ? `${ms / 1000}s` : `${draft.timeoutMs.trim()}ms`;
+    basicAdvSummary.push({ key: "timeout", label: gt("gate.adv.sum.timeout", { val }) });
+  }
+  if (draft.description.trim()) {
+    basicAdvSummary.push({ key: "desc", label: gt("gate.adv.sum.desc") });
+  }
+
   return (
     <>
       <ConfigSectionCard
         title={gt("gate.conn.card1.title")}
-        subtitle={gt("gate.conn.card1.sub")}
         tone={creating ? "highlight" : "default"}
         dirty={isBasicDirty}
       >
@@ -656,7 +662,7 @@ export function GatewayConnectionAuthForm({
               required={creating}
               readOnly={!creating}
               showEmptyError={showIdEmptyError}
-              hint={creating ? gt("gate.conn.id.hint") : undefined}
+              hint=""
               placeholder={gt("gate.conn.id.placeholder")}
               resetKey={idResetKey ?? (creating ? "create" : (selected?.id ?? ""))}
               reserveMessageSlot={creating ? 2 : false}
@@ -668,7 +674,7 @@ export function GatewayConnectionAuthForm({
               <>
                 <Field
                   label={gt("gate.conn.adapter.label")}
-                  hint={gt("gate.conn.adapter.subHint")}
+                  helpTip={<HelpTip fieldLabel={gt("gate.conn.adapter.label")} content={gt("gate.conn.adapter.subHint")} />}
                 >
                   <input
                     className="sp-input"
@@ -698,38 +704,18 @@ export function GatewayConnectionAuthForm({
                 </Field>
               </>
             ) : (
-              <>
-                <Field
-                  label={gt("gate.conn.adapter.label")}
-                  hint={gt("gate.conn.adapter.apiHint")}
-                >
-                  <AdapterSelector
-                    adapters={adapters}
-                    value={draft.adapter}
-                    onChange={onAdapterChange}
-                    onCreateLocalAdapter={onCreateLocalAdapter}
-                    onManageLocalAdapters={onManageLocalAdapters}
-                  />
-                </Field>
-                <Field
-                  label={gt("gate.conn.timeout.label")}
-                  htmlFor="gate-provider-timeout"
-                  hint={gt("gate.group.timeout.hint")}
-                  reserveMessageSlot
-                >
-                  <input
-                    id="gate-provider-timeout"
-                    className="sp-input sp-input--mono"
-                    type="number"
-                    min={5000}
-                    max={600000}
-                    step={1000}
-                    name="timeoutMs"
-                    value={draft.timeoutMs}
-                    onChange={(event) => onDraftChange((prev) => ({ ...prev, timeoutMs: event.target.value }))}
-                  />
-                </Field>
-              </>
+              <Field
+                label={gt("gate.conn.adapter.label")}
+                helpTip={<HelpTip fieldLabel={gt("gate.conn.adapter.label")} content={gt("gate.conn.adapter.apiHint")} />}
+              >
+                <AdapterSelector
+                  adapters={adapters}
+                  value={draft.adapter}
+                  onChange={onAdapterChange}
+                  onCreateLocalAdapter={onCreateLocalAdapter}
+                  onManageLocalAdapters={onManageLocalAdapters}
+                />
+              </Field>
             )}
           </div>
 
@@ -825,27 +811,32 @@ export function GatewayConnectionAuthForm({
           )}
 
           {isSubscription && (
-            <div className="gate-url-timeout-row">
-              <Field
-                label={gt("gate.conn.url.label")}
-                htmlFor={`${idPrefix}-url`}
-                required
-                hint={gt("gate.conn.url.subHint")}
-              >
-                <input
-                  id={`${idPrefix}-url`}
-                  className="sp-input sp-input--mono"
-                  name="upstreamUrl"
-                  value={draft.upstreamUrl}
-                  readOnly
-                  placeholder={gt("gate.conn.url.placeholder")}
-                />
-              </Field>
+            <Field
+              label={gt("gate.conn.url.label")}
+              helpTip={<HelpTip fieldLabel={gt("gate.conn.url.label")} content={gt("gate.conn.url.subHint")} />}
+              htmlFor={`${idPrefix}-url`}
+              required
+            >
+              <input
+                id={`${idPrefix}-url`}
+                className="sp-input sp-input--mono"
+                name="upstreamUrl"
+                value={draft.upstreamUrl}
+                readOnly
+                placeholder={gt("gate.conn.url.placeholder")}
+              />
+            </Field>
+          )}
+
+          <AdvancedSection
+            title={gt("gate.adv.providerBasic")}
+            summaryItems={basicAdvSummary}
+          >
+            <div className="sp-form-row">
               <Field
                 label={gt("gate.conn.timeout.label")}
+                helpTip={<HelpTip fieldLabel={gt("gate.conn.timeout.label")} content={gt("gate.tip.group.timeout")} />}
                 htmlFor="gate-provider-timeout"
-                hint={gt("gate.group.timeout.hint")}
-                reserveMessageSlot
               >
                 <input
                   id="gate-provider-timeout"
@@ -859,25 +850,23 @@ export function GatewayConnectionAuthForm({
                   onChange={(event) => onDraftChange((prev) => ({ ...prev, timeoutMs: event.target.value }))}
                 />
               </Field>
+              <Field label={gt("gate.conn.desc.labelShort")} htmlFor={`${idPrefix}-desc`}>
+                <input
+                  id={`${idPrefix}-desc`}
+                  className="sp-input"
+                  name="description"
+                  value={draft.description}
+                  placeholder={gt("gate.conn.desc.placeholder")}
+                  onChange={(event) => onDraftChange((prev) => ({ ...prev, description: event.target.value }))}
+                />
+              </Field>
             </div>
-          )}
-
-          <Field label={gt("gate.conn.desc.label")} htmlFor={`${idPrefix}-desc`}>
-            <input
-              id={`${idPrefix}-desc`}
-              className="sp-input"
-              name="description"
-              value={draft.description}
-              placeholder={gt("gate.conn.desc.placeholder")}
-              onChange={(event) => onDraftChange((prev) => ({ ...prev, description: event.target.value }))}
-            />
-          </Field>
+          </AdvancedSection>
         </div>
       </ConfigSectionCard>
 
       <ConfigSectionCard
         title={gt("gate.conn.card2.title")}
-        subtitle={gt("gate.conn.card2.sub")}
         dirty={isAuthDirty}
       >
         <div className="sp-form" data-auth-profile={authProfile}>
@@ -946,7 +935,6 @@ export function GatewayConnectionAuthForm({
                 />
                 <span className="gate-local-auth-copy">
                   <strong>{gt("gate.conn.localKey.toggleTitle")}</strong>
-                  <small>{gt("gate.conn.localKey.toggleDesc")}</small>
                 </span>
               </label>
 
@@ -975,7 +963,6 @@ export function GatewayConnectionAuthForm({
                   />
                   <span>
                     <strong>{gt("gate.conn.authMode.apiKey.title")}</strong>
-                    <small>{gt("gate.conn.authMode.apiKey.desc")}</small>
                   </span>
                 </label>
                 <label className="gate-mode-option">
@@ -1003,7 +990,6 @@ export function GatewayConnectionAuthForm({
                   />
                   <span>
                     <strong>{gt("gate.conn.authMode.none.title")}</strong>
-                    <small>{gt("gate.conn.authMode.none.desc")}</small>
                   </span>
                 </label>
               </div>

@@ -3,14 +3,13 @@ import type { GatewayAuthStatus, GatewayRemoteModel } from "@hikoo-core/ai-law-c
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   ActionMenu,
+  AdvancedSection,
   Avatar,
   Button,
   ConfigSectionCard,
   ConfigSubTabPanel,
   ConfigSubTabs,
-  CreateGuideBanner,
   DetailBar,
-  LockedPreviewGrid,
   MarketCategoryList,
   PageSaveBar,
   PropList,
@@ -20,6 +19,7 @@ import {
   usePaperToast,
   useUiLocale,
   validateHikooIdInput,
+  type AdvancedSummaryItem,
   type ConfigSubTabItem,
   type PageSaveBarProps,
   type PageSaveValidationIssue,
@@ -40,7 +40,6 @@ import {
   getDraftEnabledProtocols,
   marketSourceLabel,
   readGatewayMarketCategories,
-  resolveGroupModelNativeProtocols,
   summarizeGroupRoutes,
   validateGroupRoutesForSave,
   validateProviderEndpointsForSave,
@@ -64,14 +63,12 @@ import { GatewayConnectionAuthForm, type DraftUpdater } from "./GatewayConnectio
 import {
   GatewayDetailNotices,
   buildGatewayDirtySections,
-  buildGatewayLockedItems,
   buildGatewayPropItems,
 } from "./GatewayDetailChrome.js";
 import { GatewayHeadersModelsForm } from "./GatewayHeadersModelsForm.js";
 import { GatewayProxySection } from "./GatewayProxySection.js";
-import { collectGroupModelIds } from "../external-config-model.js";
-import { GroupExportKeysSection } from "./GroupExportKeysSection.js";
 import { ModelGroupForm } from "./ModelGroupForm.js";
+import { ModelGroupExportTabPanel, ModelGroupStatusStrip } from "./ModelGroupStatusStrip.js";
 import { ProtocolEndpointsCard } from "./ProtocolEndpointsCard.js";
 import { ProviderHealthBanner } from "./ProviderHealthBanner.js";
 import { ProviderPresetWall } from "./ProviderPresetWall.js";
@@ -79,6 +76,7 @@ import { buildGroupPoolInlineItems, canQueryProviderQuota, resolveProviderQuotaV
 import type { DraftGatewayPayload } from "./RemoteModelsPanel.js";
 
 type ProviderSubTab = "conn" | "routing" | "meta";
+type GroupSubTab = "routes" | "export" | "diagnostics";
 
 export interface GatewayDetailProps {
   active: boolean;
@@ -184,6 +182,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
   }, [createExiting, creating]);
 
   const [subTab, setSubTab] = useState<ProviderSubTab>("conn");
+  const [groupSubTab, setGroupSubTab] = useState<GroupSubTab>("routes");
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [endpointUrlError, setEndpointUrlError] = useState<{
     protocol: GatewayProtocol;
@@ -198,6 +197,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
 
   useEffect(() => {
     setSubTab("conn");
+    setGroupSubTab("routes");
     setSubmitAttempted(false);
     setEndpointUrlError(null);
   }, [selected?.id, creating, editorKey]);
@@ -247,6 +247,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
     if (groupExternalBlocked || saving) return;
     if (isGroup && groupRouteErrors.length > 0) {
       setSubmitAttempted(true);
+      setGroupSubTab("routes");
       toast.push({ tone: "error", text: groupRouteErrors[0].message });
       focusFormField(groupRouteErrors[0].fieldId);
       return;
@@ -410,10 +411,48 @@ export function GatewayDetail(props: GatewayDetailProps) {
     [connDirty, connHasError, locale, metaDirty, routingDirty, routingHasError],
   );
 
-  const lockedItems = useMemo(() => {
+  const groupRoutesTabDirty =
+    !creating &&
+    (sectionDirty.groupBasic || sectionDirty.groupRoutes || sectionDirty.groupFailover || sectionDirty.tags);
+  const groupRoutesHasError =
+    isGroup &&
+    (submitAttempted || dirty || Boolean(backendGroupError)) &&
+    (groupRouteErrors.length > 0 || groupExternalBlocked);
+  const groupSubTabs = useMemo<readonly ConfigSubTabItem<GroupSubTab>[]>(
+    () => [
+      {
+        id: "routes",
+        label: gt("gate.detail.groupTab.routes"),
+        dirty: groupRoutesTabDirty,
+        badge: groupRoutesHasError ? "!" : undefined,
+        badgeTone: groupRoutesHasError ? "error" : undefined,
+      },
+      { id: "export", label: gt("gate.detail.groupTab.export") },
+      {
+        id: "diagnostics",
+        label: gt("gate.detail.groupTab.diagnostics"),
+        badge: selected
+          ? diagnostics.filter((d) => d.gatewayId === selected.id).length || undefined
+          : undefined,
+      },
+    ],
+    [diagnostics, groupRoutesHasError, groupRoutesTabDirty, locale, selected],
+  );
+
+  const providerCreateAdvSummary = useMemo<AdvancedSummaryItem[]>(() => {
     void locale;
-    return buildGatewayLockedItems(isGroup);
-  }, [isGroup, locale]);
+    const items: AdvancedSummaryItem[] = [];
+    if (draft.proxyMode === "direct") items.push({ key: "proxy", label: gt("gate.adv.sum.direct") });
+    else if (draft.proxyMode === "node" && draft.proxyNodeId) items.push({ key: "proxy", label: gt("gate.adv.sum.proxyFixed") });
+    else if (draft.proxyMode === "custom") items.push({ key: "proxy", label: gt("gate.adv.sum.proxyCustom") });
+    if (draft.headers.some((h) => h.key.trim())) {
+      items.push({ key: "headers", label: gt("gate.adv.sum.headers", { count: draft.headers.filter((h) => h.key.trim()).length }) });
+    }
+    if (draft.draftUserTags.length > 0) {
+      items.push({ key: "tags", label: gt("gate.adv.sum.tags", { count: draft.draftUserTags.length }) });
+    }
+    return items;
+  }, [draft.draftUserTags.length, draft.headers, draft.proxyMode, draft.proxyNodeId, locale]);
 
   const providerQuotaView = useMemo(
     () =>
@@ -478,28 +517,31 @@ export function GatewayDetail(props: GatewayDetailProps) {
     });
   }, [creating, draft.authMode, isGroup, locale, sectionDirty]);
 
+  const groupTagsSlot = (
+    <div className="sp-form">
+      <UserTagEditor
+        itemKey={creating || !selected ? editorKey : `gateway:${selected.id}`}
+        userTags={draft.draftUserTags}
+        suggestions={allUserTags}
+        onChange={(draftUserTags) => onDraftChange((prev) => ({ ...prev, draftUserTags }))}
+      />
+      {!creating && selected && fromMarket && (
+        <MarketCategoryList
+          categories={readGatewayMarketCategories(selected)}
+          sourceLabel={marketSourceLabel()}
+          hideWhenEmpty
+        />
+      )}
+    </div>
+  );
+
   const tagsCard = (
     <ConfigSectionCard
       className={justCreated ? "spc-unlock-enter" : undefined}
       title={gt("gate.detail.tags.title")}
-      subtitle={creating ? gt("gate.detail.tags.subCreate") : gt("gate.detail.tags.subEdit")}
       dirty={creating ? draft.draftUserTags.length > 0 : sectionDirty.tags}
     >
-      <div className="sp-form">
-        <UserTagEditor
-          itemKey={creating || !selected ? editorKey : `gateway:${selected.id}`}
-          userTags={draft.draftUserTags}
-          suggestions={allUserTags}
-          onChange={(draftUserTags) => onDraftChange((prev) => ({ ...prev, draftUserTags }))}
-        />
-        {!creating && selected && fromMarket && (
-          <MarketCategoryList
-            categories={readGatewayMarketCategories(selected)}
-            sourceLabel={marketSourceLabel()}
-            hideWhenEmpty
-          />
-        )}
-      </div>
+      {groupTagsSlot}
     </ConfigSectionCard>
   );
 
@@ -628,7 +670,17 @@ export function GatewayDetail(props: GatewayDetailProps) {
         }
       />
 
-      <PropList items={fullPropItems} />
+      {isGroup && !creating && selected ? (
+        <ModelGroupStatusStrip
+          selected={selected}
+          detailId={detailId}
+          groupSummary={groupSummary}
+          groupPoolInlineItems={groupPoolInlineItems}
+          groupNativeProtos={groupNativeProtos}
+        />
+      ) : !isGroup ? (
+        <PropList items={fullPropItems} />
+      ) : null}
 
       {!isGroup && !creating && providerQuotaView && (
         <div className="gate-detail-quota-slot" data-gate-quota-grid="provider">
@@ -654,43 +706,50 @@ export function GatewayDetail(props: GatewayDetailProps) {
         groupExternalBlockedMessage={groupExternalBlockedMessage}
       />
 
-      {!isGroup && !creating && (
+      {!creating && (
         <div className={`gate-subtabs-bar${justCreated ? " spc-unlock-enter" : ""}`}>
-          <ConfigSubTabs
-            idPrefix={subtabPrefix}
-            ariaLabel={gt("gate.detail.subtabs.aria")}
-            dirtyLabel={gt("gate.detail.pill.dirty")}
-            items={providerSubTabs}
-            value={subTab}
-            onChange={setSubTab}
-          />
+          {isGroup ? (
+            <ConfigSubTabs
+              idPrefix={`${subtabPrefix}-grp`}
+              ariaLabel={gt("gate.detail.groupTab.aria")}
+              dirtyLabel={gt("gate.detail.pill.dirty")}
+              items={groupSubTabs}
+              value={groupSubTab}
+              onChange={setGroupSubTab}
+            />
+          ) : (
+            <ConfigSubTabs
+              idPrefix={subtabPrefix}
+              ariaLabel={gt("gate.detail.subtabs.aria")}
+              dirtyLabel={gt("gate.detail.pill.dirty")}
+              items={providerSubTabs}
+              value={subTab}
+              onChange={setSubTab}
+            />
+          )}
         </div>
       )}
 
       <div className="gate-config-stack">
-        {creating && (
-          <CreateGuideBanner>
-            {isGroup ? gt("gate.detail.guide.group") : gt("gate.detail.guide.provider")}
-          </CreateGuideBanner>
-        )}
-
         {isGroup ? (
-          <>
+          creating ? (
             <ModelGroupForm
               key={editorKey}
-              creating={creating}
+              creating
               dirty={dirty}
-              basicDirty={creating ? dirty : sectionDirty.groupBasic}
-              routesDirty={creating ? dirty : sectionDirty.groupRoutes}
-              failoverDirty={creating ? dirty : sectionDirty.groupFailover}
+              basicDirty={dirty}
+              routesDirty={dirty}
+              failoverDirty={dirty}
+              tagsDirty={draft.draftUserTags.length > 0}
+              tagsSlot={groupTagsSlot}
               selected={selected}
               draft={draft}
               allGateways={allGateways}
               existingGatewayIds={existingGatewayIds}
               adapters={adapters}
-              idFieldId={creating ? idFieldId : undefined}
+              idFieldId={idFieldId}
               showIdEmptyError={submitAttempted}
-              idResetKey={creating ? `${editorKey}:${presetResetTick}` : editorKey}
+              idResetKey={`${editorKey}:${presetResetTick}`}
               routeErrors={groupRouteErrors}
               showRouteErrors={submitAttempted || dirty || Boolean(backendGroupError)}
               testing={testing}
@@ -701,34 +760,73 @@ export function GatewayDetail(props: GatewayDetailProps) {
               onHealthResetDone={onHealthResetDone}
               onHealthError={onHealthError}
             />
-            {!creating && selected && (() => {
-              const groupAvailableModels = collectGroupModelIds(selected, allGateways);
-              const preferredDefault =
-                selected.defaultModel && groupAvailableModels.includes(selected.defaultModel)
-                  ? selected.defaultModel
-                  : (groupAvailableModels[0] ?? selected.defaultModel);
-              const defaultModelNativeProtos = resolveGroupModelNativeProtocols(
-                selected,
-                allGateways,
-                preferredDefault,
-              );
-              return (
-                <GroupExportKeysSection
-                  groupId={selected.id}
-                  groupName={selected.name}
-                  routeNativeProtocols={defaultModelNativeProtos}
-                  defaultModel={preferredDefault}
-                  availableModels={groupAvailableModels}
-                  active={active}
-                  proxyStatus={proxyStatus}
-                  onJumpPortConfig={onOpenGlobalProxy}
-                  onStatus={onStatus}
+          ) : (
+            <>
+              <ConfigSubTabPanel
+                id="routes"
+                activeValue={groupSubTab}
+                idPrefix={`${subtabPrefix}-grp`}
+                keepMounted
+                className="gate-subtab-panel"
+              >
+                <ModelGroupForm
+                  key={editorKey}
+                  creating={false}
+                  dirty={dirty}
+                  basicDirty={sectionDirty.groupBasic}
+                  routesDirty={sectionDirty.groupRoutes}
+                  failoverDirty={sectionDirty.groupFailover}
+                  tagsDirty={sectionDirty.tags}
+                  tagsSlot={groupTagsSlot}
+                  selected={selected}
+                  draft={draft}
+                  allGateways={allGateways}
+                  existingGatewayIds={existingGatewayIds}
+                  adapters={adapters}
+                  showIdEmptyError={submitAttempted}
+                  idResetKey={editorKey}
+                  routeErrors={groupRouteErrors}
+                  showRouteErrors={submitAttempted || dirty || Boolean(backendGroupError)}
+                  testing={testing}
+                  quotaRefreshingIds={quotaRefreshingIds}
+                  onRefreshProviderQuota={onRefreshProviderQuota}
+                  onRefreshPoolProviders={onRefreshPoolProviders}
+                  onDraftChange={onDraftChange}
+                  onHealthResetDone={onHealthResetDone}
+                  onHealthError={onHealthError}
                 />
-              );
-            })()}
-            {tagsCard}
-            {diagnosticsCard}
-          </>
+              </ConfigSubTabPanel>
+
+              <ConfigSubTabPanel
+                id="export"
+                activeValue={groupSubTab}
+                idPrefix={`${subtabPrefix}-grp`}
+                keepMounted
+                className="gate-subtab-panel"
+              >
+                {selected && (
+                  <ModelGroupExportTabPanel
+                    selected={selected}
+                    allGateways={allGateways}
+                    active={active && groupSubTab === "export"}
+                    proxyStatus={proxyStatus}
+                    onJumpPortConfig={onOpenGlobalProxy}
+                    onStatus={onStatus}
+                  />
+                )}
+              </ConfigSubTabPanel>
+
+              <ConfigSubTabPanel
+                id="diagnostics"
+                activeValue={groupSubTab}
+                idPrefix={`${subtabPrefix}-grp`}
+                keepMounted
+                className="gate-subtab-panel"
+              >
+                {diagnosticsCard}
+              </ConfigSubTabPanel>
+            </>
+          )
         ) : creating ? (
           <>
             <ProviderPresetWall
@@ -806,23 +904,29 @@ export function GatewayDetail(props: GatewayDetailProps) {
               onAutoAssignModels={onAutoAssignModels}
               onStatus={onStatus}
             />
-            <GatewayProxySection
-              active={active}
-              secretResetTick={secretResetTick}
-              creating={creating}
-              dirty={dirty}
-              selected={selected}
-              draft={draft}
-              routing={routing}
-              onDraftChange={onDraftChange}
-              onOpenGlobalProxy={onOpenGlobalProxy}
-            />
-            <GatewayHeadersModelsForm
-              dirty={dirty}
-              draft={draft}
-              onDraftChange={onDraftChange}
-            />
-            {tagsCard}
+            <AdvancedSection
+              id="gate-provider-create-advanced"
+              title={gt("gate.adv.providerCreate")}
+              summaryItems={providerCreateAdvSummary}
+            >
+              <GatewayProxySection
+                active={active}
+                secretResetTick={secretResetTick}
+                creating={creating}
+                dirty={dirty}
+                selected={selected}
+                draft={draft}
+                routing={routing}
+                onDraftChange={onDraftChange}
+                onOpenGlobalProxy={onOpenGlobalProxy}
+              />
+              <GatewayHeadersModelsForm
+                dirty={dirty}
+                draft={draft}
+                onDraftChange={onDraftChange}
+              />
+              {tagsCard}
+            </AdvancedSection>
           </>
         ) : (
           <>
@@ -940,14 +1044,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
             </ConfigSubTabPanel>
           </>
         )}
-
-        {creating && (
-          <LockedPreviewGrid
-            ariaLabel={gt("gate.detail.locked.aria")}
-            lockedLabel={gt("gate.detail.pill.locked")}
-            items={lockedItems}
-          />
-        )}
       </div>
 
       <GatewaySaveBar
@@ -958,7 +1054,13 @@ export function GatewayDetail(props: GatewayDetailProps) {
         dirtySections={dirtySections}
         validationIssues={validationIssues}
         onValidationBlocked={() => setSubmitAttempted(true)}
-        onSwitchTab={!isGroup && !creating ? (tabId) => setSubTab(tabId as ProviderSubTab) : undefined}
+        onSwitchTab={
+          !creating
+            ? isGroup
+              ? () => setGroupSubTab("routes")
+              : (tabId) => setSubTab(tabId as ProviderSubTab)
+            : undefined
+        }
         errorText={
           groupExternalBlocked
             ? groupExternalBlockedMessage

@@ -142,7 +142,6 @@ export function GatewayProxySection({
   return (
     <ConfigSectionCard
       title={gt("gate.proxySec.title")}
-      subtitle={gt("gate.proxySec.sub")}
       dirty={dirty}
     >
       <div className="sp-form">

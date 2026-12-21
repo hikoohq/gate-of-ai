@@ -268,7 +268,6 @@ export function ProtocolEndpointsCard({
   return (
     <ConfigSectionCard
       title={isSubscription ? gt("gate.models.card.title") : gt("gate.proto.cardTitle")}
-      subtitle={isSubscription ? gt("gate.models.card.sub") : gt("gate.proto.cardSub")}
       badge={cardBadge}
       dirty={dirty}
     >

@@ -23,7 +23,6 @@ export function GatewayHeadersModelsForm({
   return (
     <ConfigSectionCard
       title={gt("gate.proto.sharedHeadersTitle")}
-      subtitle={gt("gate.proto.sharedHeadersSub")}
       count={draft.headers.length}
       dirty={dirty}
     >

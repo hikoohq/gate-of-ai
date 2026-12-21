@@ -43,7 +43,8 @@ function loadGateUiHelpers() {
     const built = await esbuild({
       stdin: {
         contents: [
-          'export { buildGroupDefaultModelOptions, ModelGroupForm } from "./components/ModelGroupForm.tsx";',
+          'export { ModelGroupForm } from "./components/ModelGroupForm.tsx";',
+          'export { buildGroupDefaultModelOptions, buildModelGroupAdvancedSummary, reconcileGroupDefault } from "./components/model-group-routes-model.ts";',
           'export { buildPricingModelSuggestionsIndex, UsagePricingDrawer } from "./components/UsagePricingDrawer.tsx";',
           'export { buildGatewayPayload, createDraftFromGateway } from "./gateway-draft.ts";',
           'export { partitionCascadingModels } from "@hikoo-core/ai-weaver-ui/react";',
@@ -74,6 +75,20 @@ function findJsxNodes(tree, predicate, out = []) {
   if (Array.isArray(tree.children)) findJsxNodes(tree.children, predicate, out);
   return out;
 }
+
+test("model group summaries show overrides and the default follows a remaining exposed model", async () => {
+  const { buildModelGroupAdvancedSummary, createDraftFromGateway, reconcileGroupDefault } = await loadGateUiHelpers();
+  const draft = createDraftFromGateway(undefined, "group");
+  assert.deepEqual(buildModelGroupAdvancedSummary(draft), []);
+  const overrides = buildModelGroupAdvancedSummary({ ...draft, failoverCooldownMs: "60000", timeoutMs: "1500" });
+  assert.deepEqual(overrides.map(({ key }) => key), ["cooldown", "timeout"]);
+  assert.match(overrides[0].label, /60s/);
+  assert.match(overrides[1].label, /1500ms/);
+
+  const virtualModels = [{ id: "hidden", exposed: false }, { id: "public", exposed: true }];
+  assert.equal(reconcileGroupDefault("hidden", virtualModels), "public");
+  assert.equal(reconcileGroupDefault("", virtualModels), "");
+});
 
 test("B3 / P1-3: ModelGroupForm defaultModel emits public routable catalog IDs (never raw requestModel) and disables custom IDs in virtual mode", async () => {
   const {

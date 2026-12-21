@@ -5,6 +5,7 @@
 @import "@hikoo-core/ai-weaver-ui/styles/avatar.css";
 @import "@hikoo-core/ai-weaver-ui/styles/page.css";
 @import "@hikoo-core/ai-weaver-ui/styles/config-card.css";
+@import "@hikoo-core/ai-weaver-ui/styles/declutter-primitives.css";
 @import "@hikoo-core/ai-weaver-ui/styles/tag.css";
 @import "@hikoo-core/ai-weaver-ui/styles/market-dialogs.css";
 @import "@hikoo-core/ai-weaver-ui/styles/market.css";
@@ -513,6 +514,10 @@ body {
 }
 
 .gate-kv-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   margin-top: 8px;
 }
 
@@ -2135,4 +2140,68 @@ body {
     grid-template-columns: minmax(0, 1fr);
     gap: 3px;
   }
+}
+
+/* Config Declutter — compact single-line status strip, tags block & built-in proxy strip */
+.gate-group-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 14px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-m);
+  background: color-mix(in srgb, var(--sp-paper-raised) 72%, transparent);
+  color: var(--sp-ink-2);
+  font-size: var(--sp-text-data-small);
+}
+
+.gate-group-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.gate-group-status-sep {
+  color: var(--sp-line-strong);
+  user-select: none;
+}
+
+.gate-group-status-id {
+  font-family: var(--sp-font-mono);
+  font-size: var(--sp-text-data-tiny);
+  color: var(--sp-ink-3);
+}
+
+.gate-adv-tags-block {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sp-line);
+}
+
+.gate-adv-tags-label {
+  color: var(--sp-ink-2);
+  font-size: var(--sp-text-data);
+  font-weight: 600;
+}
+
+.gate-builtin-nodes-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-m);
+  background: color-mix(in srgb, var(--sp-paper-sunken) 45%, transparent);
+  font-size: var(--sp-text-data-tiny);
+  color: var(--sp-ink-3);
+}
+
+.gate-builtin-nodes-label {
+  font-weight: 600;
+  color: var(--sp-ink-2);
 }

@@ -2699,6 +2699,116 @@ export const GATE_MESSAGES = {
     "zh-CN": "第 {n} 条区域端点缺少有效的 http:// 或 https:// 地址。",
     en: "Regional endpoint #{n} requires a valid http:// or https:// URL without credentials, ?, or #.",
   },
+  // Declutter ModelGroupForm, Provider & Proxy copy
+  "gate.adv.groupPolicy": {
+    "zh-CN": "容灾冷却、超时与备注标签",
+    en: "Failover, Timeout & Tags",
+  },
+  "gate.adv.providerBasic": {
+    "zh-CN": "超时与备注说明",
+    en: "Timeout & Notes",
+  },
+  "gate.adv.providerCreate": {
+    "zh-CN": "网络代理、共享请求头与标签",
+    en: "Proxy, Headers & Tags",
+  },
+  "gate.adv.proxySystem": {
+    "zh-CN": "本地监听端口、代理内核与沙箱封锁",
+    en: "Listen Port, Kernel & Lockdown",
+  },
+  "gate.adv.sum.direct": { "zh-CN": "直连出口", en: "Direct" },
+  "gate.adv.sum.proxyFixed": { "zh-CN": "固定代理", en: "Pinned proxy" },
+  "gate.adv.sum.proxyCustom": { "zh-CN": "自定义代理", en: "Custom proxy" },
+  "gate.adv.sum.headers": { "zh-CN": "{count} 请求头", en: "{count} headers" },
+  "gate.adv.sum.port": { "zh-CN": "端口 {port}", en: "Port {port}" },
+  "gate.adv.sum.kernelReady": { "zh-CN": "内核就绪", en: "Kernel ready" },
+  "gate.adv.sum.kernelMissing": { "zh-CN": "待装内核", en: "Kernel needed" },
+  "gate.adv.sum.lockdownOn": { "zh-CN": "封锁开启", en: "Lockdown on" },
+  "gate.detail.groupTab.aria": {
+    "zh-CN": "模型组配置分区",
+    en: "Model group sections",
+  },
+  "gate.detail.groupTab.routes": {
+    "zh-CN": "路由与模型",
+    en: "Routes & Models",
+  },
+  "gate.detail.groupTab.export": {
+    "zh-CN": "外部接入与 Key",
+    en: "External Access & Keys",
+  },
+  "gate.detail.groupTab.diagnostics": {
+    "zh-CN": "请求诊断",
+    en: "Diagnostics",
+  },
+  "gate.group.card1.titleShort": {
+    "zh-CN": "模型组基础",
+    en: "Model Group Basics",
+  },
+  "gate.group.emptyVmShort": {
+    "zh-CN": "尚未添加对外虚拟模型，点击下方新增或从供应商批量导入。",
+    en: "No virtual models yet. Add one below or batch-import from providers.",
+  },
+  "gate.tip.group.strategy": {
+    "zh-CN": "全协议自适应（Chat/Responses/Anthropic 自动转换）。主备按顺位降级，轮询均分流量，智能重置优先最早恢复路线。",
+    en: "Protocol-agnostic with auto-bridging. Priority fails over in order; Round-Robin balances traffic; Smart Reset picks the earliest recovery.",
+  },
+  "gate.tip.group.defModel": {
+    "zh-CN": "调用方未指定 model 时默认路由到此对外模型；虚拟模型模式下仅可选已暴露模型。",
+    en: "Fallback public model when callers omit model; virtual mode only allows exposed virtual models.",
+  },
+  "gate.tip.group.routes": {
+    "zh-CN": "按顺位编排上游供应商与真实模型 ID，故障或限流时自动沿降级链切换下一路线。",
+    en: "Order upstream providers and real model IDs; requests automatically fail over down the chain on errors or rate limits.",
+  },
+  "gate.tip.group.timeout": {
+    "zh-CN": "单次上游尝试超时毫秒数；留空沿用各供应商自身超时（默认 120000，范围 5000–600000）。",
+    en: "Per-attempt upstream timeout in ms; blank inherits each provider default (120000ms, range 5000–600000).",
+  },
+  "gate.tip.group.cooldown": {
+    "zh-CN": "上游失败后的熔断冷却时长（默认 60000ms，范围 5000–600000）；若返回 Retry-After 则优先遵循。",
+    en: "Circuit cooldown after failure (default 60000ms, range 5000–600000); upstream Retry-After takes precedence.",
+  },
+  "gate.tip.group.maxAttempts": {
+    "zh-CN": "单次请求最多顺位尝试的路线数；留空默认 min(启用路线数, 3)，范围 1–10。",
+    en: "Maximum routes attempted per request; blank defaults to min(active routes, 3), range 1–10.",
+  },
+  "gate.tip.group.retryStatuses": {
+    "zh-CN": "逗号分隔的触发故障切换 HTTP 状态码（默认 402/408/429/500/502/503/504/529）；4xx 客户端错不重试。",
+    en: "Comma-separated HTTP status codes triggering failover (default 402/408/429/500/502/503/504/529); 4xx client errors are skipped.",
+  },
+  "gate.adv.sum.cooldown": { "zh-CN": "冷却 {val}", en: "Cooldown {val}" },
+  "gate.adv.sum.maxAtt": { "zh-CN": "重试 {count}次", en: "Max {count} tries" },
+  "gate.adv.sum.timeout": { "zh-CN": "超时 {val}", en: "Timeout {val}" },
+  "gate.adv.sum.codes": { "zh-CN": "状态码", en: "Status codes" },
+  "gate.adv.sum.desc": { "zh-CN": "有备注", en: "Has notes" },
+  "gate.adv.sum.tags": { "zh-CN": "{count} 标签", en: "{count} tags" },
+  "gate.group.defModel.labelShort": { "zh-CN": "默认对外模型", en: "Default Model" },
+  "gate.group.vmNameLabelShort": { "zh-CN": "展示备注名", en: "Display Name" },
+  "gate.group.timeout.labelShort": { "zh-CN": "单次尝试超时 (ms)", en: "Attempt Timeout (ms)" },
+  "gate.conn.desc.labelShort": { "zh-CN": "备注说明", en: "Description" },
+  "gate.group.cooldownLabelShort": { "zh-CN": "故障冷却时长 (ms)", en: "Cooldown (ms)" },
+  "gate.group.maxAttLabelShort": { "zh-CN": "最大尝试次数", en: "Max Attempts" },
+  "gate.group.retryLabelShort": { "zh-CN": "可重试 HTTP 状态码", en: "Retry HTTP Codes" },
+  "gate.group.maxAttPhAccurate": {
+    "zh-CN": "留空默认：虚拟模型按候选数，透传最多 3 次",
+    en: "Blank: runnable candidates (virtual) or up to 3 (legacy)",
+  },
+  "gate.group.emptyVmConcise": {
+    "zh-CN": "暂无虚拟模型，请新增或批量导入。",
+    en: "No virtual models yet. Add or batch-import below.",
+  },
+  "gate.tip.group.maxAttemptsV2": {
+    "zh-CN": "单次请求最多尝试路线数（含首次，1–10）；留空时虚拟模型按可运行候选数，透传默认最多 3 条。",
+    en: "Max route attempts per request (including initial, 1–10); blank uses runnable candidates (virtual) or 3 (legacy).",
+  },
+  "gate.tip.group.retryStatusesV2": {
+    "zh-CN": "逗号分隔的可重试 HTTP 状态码（默认 402/408/429/500/502/503/504/529）；400/401/403/404/413/422 不可重试。",
+    en: "Comma-separated retryable HTTP codes (default 402/408/429/500/502/503/504/529); 400/401/403/404/413/422 are never retried.",
+  },
+  "gate.tip.group.exportKeys": {
+    "zh-CN": "仅本机回环访问（127.0.0.1），密文加密存 Vault，可给外部 CLI 或第三方工具直连本模型组。",
+    en: "Loopback-only (127.0.0.1) with keys encrypted in Vault for external CLI or third-party tools.",
+  },
 } as const satisfies MessageBundle;
 
 i18n.register(GATE_MESSAGES);

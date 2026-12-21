@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, ConfigSectionCard, ConfirmDialog, Notice, PaperSegmented, StatusBadge, usePaperToast, useUiBridge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
+import { Button, ConfigSectionCard, ConfirmDialog, HelpTip, Notice, PaperSegmented, StatusBadge, usePaperToast, useUiBridge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayProtocol } from "@hikoo-core/ai-law-contracts";
 import type { GatewayExportKey, GatewayRuntimeStatus } from "../../../src/contract.js";
 import { buildExportSnippet, type SnippetKind } from "../export-snippet.js";
@@ -177,8 +177,12 @@ export function GroupExportKeysSection({
 
   return (
     <ConfigSectionCard
-      title={gt("gate.export.title")}
-      subtitle={gt("gate.export.sub")}
+      title={
+        <>
+          {gt("gate.export.title")}
+          <HelpTip fieldLabel={gt("gate.export.title")} content={gt("gate.tip.group.exportKeys")} />
+        </>
+      }
       count={keys.length}
     >
       <div className="gate-export-wrap" data-gate-export-section="">

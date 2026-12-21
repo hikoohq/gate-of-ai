@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ActionableErrorNotice,
+  AdvancedSection,
   Button,
   ConfigSectionCard,
   ConfirmDialog,
   EmptyState,
   Field,
+  HelpTip,
   LightDialog,
   PageSaveBar,
   PaperSegmented,
@@ -17,6 +19,7 @@ import {
   usePaperToast,
   useUiBridge,
   useUiLocale,
+  type AdvancedSummaryItem,
   type PageSaveBarDirtySection,
   type PageSaveValidationIssue,
   type SelectOptionItem,
@@ -1104,6 +1107,30 @@ export function ProxyTabView({
     return out;
   }, [locale, nodesDirty, portDirty, rulesDirty]);
 
+  const proxySystemSummary: AdvancedSummaryItem[] = [];
+  proxySystemSummary.push({
+    key: "port",
+    label: gt("gate.adv.sum.port", { port: actualPort || configuredPort }),
+    tone: proxyStatus.portFallback ? "warn" : "default",
+  });
+  const kernelReady = kernelStatus?.state === "running" || kernelStatus?.state === "stopped";
+  if (kernelReady) {
+    proxySystemSummary.push({ key: "kernel", label: gt("gate.adv.sum.kernelReady") });
+  } else if (hasEncryptedNodes || kernelStatus?.state === "error") {
+    proxySystemSummary.push({ key: "kernel", label: gt("gate.adv.sum.kernelMissing"), tone: "warn" });
+  }
+  if (draft.harnessLockdown) {
+    proxySystemSummary.push({ key: "lockdown", label: gt("gate.adv.sum.lockdownOn") });
+  }
+  const proxySystemHasAlert = Boolean(
+    portFieldError ||
+      portValidationError ||
+      proxyStatus.portFallback ||
+      kernelPrompted ||
+      kernelStatus?.state === "error" ||
+      (hasEncryptedNodes && !kernelReady),
+  );
+
   return (
     <div className="paper-scroll-body gate-page-scroll gate-page-scroll--with-footer">
       <div className="gate-page-inner">
@@ -1115,107 +1142,12 @@ export function ProxyTabView({
             onRetry={onRetryRouting}
           />
         )}
-        <ConfigSectionCard
-          title={gt("gate.port.title")}
-          subtitle={gt("gate.port.sub")}
-          dirty={portDirty}
-          badge={
-            <StatusBadge tone={proxyStatus.portFallback ? "waiting" : proxyStatus.running ? "ok" : "idle"}>
-              {`127.0.0.1:${actualPort || configuredPort}`}
-            </StatusBadge>
-          }
-        >
-          <div className="gate-port-card" id="gate-local-port-card">
-            {proxyStatus.portFallback && (
-              <p className="gate-port-conflict-inline" role="status" data-port-conflict="inline">
-                {gt("gate.port.conflictInline", { configured: configuredPort, actual: actualPort })}
-              </p>
-            )}
-            <div className="gate-port-row">
-              <Field
-                label={gt("gate.port.fieldLabel")}
-                htmlFor="gate-listen-port"
-                fieldId="gate-listen-port"
-                error={portFieldError || portValidationError || undefined}
-                reserveMessageSlot
-              >
-                <input
-                  id="gate-listen-port"
-                  type="number"
-                  min={1024}
-                  max={65535}
-                  className="sp-input sp-mono gate-port-input"
-                  value={portInput}
-                  disabled={mutationsLocked}
-                  aria-invalid={portFieldError || portValidationError ? "true" : undefined}
-                  onChange={(e) => {
-                    portInputRef.current = e.target.value;
-                    patchProxyDraft({ portInput: e.target.value });
-                    if (portFieldError) setPortFieldError(null);
-                  }}
-                />
-              </Field>
-            </div>
-          </div>
-        </ConfigSectionCard>
-        <div className="gate-page-kpis">
-          <div className="gate-page-kpi">
-            <span className="gate-page-kpi-label">{gt("gate.proxyTab.kpi.pool")}</span>
-            <strong className="gate-page-kpi-val">
-              {gt("gate.proxyTab.kpi.poolVal", { count: draft.nodes.length })}
-            </strong>
-          </div>
-          <div className="gate-page-kpi">
-            <span className="gate-page-kpi-label">{gt("gate.proxyTab.kpi.rules")}</span>
-            <strong className="gate-page-kpi-val">
-              {gt("gate.proxyTab.kpi.rulesVal", {
-                count: draft.rules.filter((r) => r.enabled !== false).length,
-              })}
-            </strong>
-          </div>
-          <div className="gate-page-kpi">
-            <span className="gate-page-kpi-label">{gt("gate.proxyTab.kpi.fallback")}</span>
-            <strong className="gate-page-kpi-val">
-              {proxyNodeLabel(draft.defaultNodeId || PROXY_NODE_SYSTEM, draft.nodes)}
-            </strong>
-          </div>
-        </div>
 
         <ConfigSectionCard
           title={gt("gate.proxyTab.card1.title")}
-          subtitle={gt("gate.proxyTab.card1.sub")}
-          count={draft.nodes.length + 2}
+          count={draft.nodes.length}
           dirty={nodesDirty}
         >
-          {hasEncryptedNodes || kernelPrompted || kernelStatus?.state === "error" ? (
-            <ProxyKernelCard
-              variant="bar"
-              status={kernelStatus}
-              hasEncryptedNodes={hasEncryptedNodes}
-              promptInstall={kernelPrompted}
-              busy={kernelBusy}
-              onInstallDownload={handleKernelInstallDownload}
-              onBindLocalPath={handleKernelBindLocal}
-              onUninstall={handleKernelUninstall}
-            />
-          ) : (
-            <details className="gate-advanced-fold" data-proxy-advanced="kernel">
-              <summary>{gt("gate.proxyTab.advancedKernelSummary")}</summary>
-              <div className="gate-advanced-fold-body">
-                <ProxyKernelCard
-                  variant="bar"
-                  status={kernelStatus}
-                  hasEncryptedNodes={hasEncryptedNodes}
-                  promptInstall={kernelPrompted}
-                  busy={kernelBusy}
-                  onInstallDownload={handleKernelInstallDownload}
-                  onBindLocalPath={handleKernelBindLocal}
-                  onUninstall={handleKernelUninstall}
-                />
-              </div>
-            </details>
-          )}
-
           <div className="gate-section-toolbar">
             <Button size="small" variant="primary" data-action="add-proxy-node" disabled={mutationsLocked} onClick={(e) => openAddNode(e.currentTarget)}>
               <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
@@ -1236,26 +1168,13 @@ export function ProxyTabView({
             </Button>
           </div>
 
-          <div className="gate-node-list">
-            <div className="gate-node-row gate-node-row--builtin">
-              <div className="gate-node-main">
-                <div className="gate-node-title">
-                  <strong>{gt("gate.net.direct")}</strong>
-                  <StatusBadge tone="idle">{gt("gate.proxyTab.builtinBadge")}</StatusBadge>
-                </div>
-                <span className="sp-meta">{gt("gate.proxyTab.directDesc")}</span>
-              </div>
-            </div>
+          <div className="gate-builtin-nodes-strip">
+            <span className="gate-builtin-nodes-label">{gt("gate.proxyTab.builtinBadge")}</span>
+            <StatusBadge tone="idle" plain>{gt("gate.net.direct")}</StatusBadge>
+            <StatusBadge tone="idle" plain>{gt("gate.net.system")}</StatusBadge>
+          </div>
 
-            <div className="gate-node-row gate-node-row--builtin">
-              <div className="gate-node-main">
-                <div className="gate-node-title">
-                  <strong>{gt("gate.net.system")}</strong>
-                  <StatusBadge tone="idle">{gt("gate.proxyTab.builtinBadge")}</StatusBadge>
-                </div>
-                <span className="sp-meta">{gt("gate.proxyTab.systemDesc")}</span>
-              </div>
-            </div>
+          <div className="gate-node-list">
 
             {allNodeTags.length > 0 && (
               <div className="gate-node-tag-filter" role="group" aria-label={gt("gate.proxyTab.tagFilterAria")}>
@@ -1337,7 +1256,6 @@ export function ProxyTabView({
 
         <ConfigSectionCard
           title={gt("gate.proxyTab.card2.title")}
-          subtitle={gt("gate.proxyTab.card2.sub")}
           count={draft.rules.length}
           dirty={rulesDirty}
         >
@@ -1555,7 +1473,65 @@ export function ProxyTabView({
               </div>
             </div>
 
-            <div className="gate-lockdown-box">
+          </div>
+        </ConfigSectionCard>
+
+        <AdvancedSection
+          id="gate-proxy-system-advanced"
+          title={gt("gate.adv.proxySystem")}
+          summaryItems={proxySystemSummary}
+          dirty={portDirty}
+          hasError={proxySystemHasAlert}
+        >
+          <div className="gate-port-card" id="gate-local-port-card">
+            {proxyStatus.portFallback && (
+              <p className="gate-port-conflict-inline" role="status" data-port-conflict="inline">
+                {gt("gate.port.conflictInline", { configured: configuredPort, actual: actualPort })}
+              </p>
+            )}
+            <div className="gate-port-row">
+              <Field
+                label={gt("gate.port.fieldLabel")}
+                helpTip={<HelpTip fieldLabel={gt("gate.port.fieldLabel")} content={gt("gate.port.sub")} />}
+                htmlFor="gate-listen-port"
+                fieldId="gate-listen-port"
+                error={portFieldError || portValidationError || undefined}
+                reserveMessageSlot
+              >
+                <input
+                  id="gate-listen-port"
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  className="sp-input sp-mono gate-port-input"
+                  value={portInput}
+                  disabled={mutationsLocked}
+                  aria-invalid={portFieldError || portValidationError ? "true" : undefined}
+                  onChange={(e) => {
+                    portInputRef.current = e.target.value;
+                    patchProxyDraft({ portInput: e.target.value });
+                    if (portFieldError) setPortFieldError(null);
+                  }}
+                />
+              </Field>
+            </div>
+          </div>
+
+          <div data-proxy-advanced="kernel">
+            <ProxyKernelCard
+              variant="bar"
+              status={kernelStatus}
+              hasEncryptedNodes={hasEncryptedNodes}
+              promptInstall={kernelPrompted}
+              busy={kernelBusy}
+              onInstallDownload={handleKernelInstallDownload}
+              onBindLocalPath={handleKernelBindLocal}
+              onUninstall={handleKernelUninstall}
+            />
+          </div>
+
+          <div className="gate-lockdown-box">
+            <div className="sp-field-label-row">
               <label className="sp-check">
                 <input
                   type="checkbox"
@@ -1567,52 +1543,51 @@ export function ProxyTabView({
                   <strong>{gt("gate.proxyTab.lockdownTitle")}</strong>
                 </span>
               </label>
-              <span className="sp-field-hint">{gt("gate.proxyTab.lockdownHint")}</span>
+              <HelpTip fieldLabel={gt("gate.proxyTab.lockdownTitle")} content={gt("gate.proxyTab.lockdownHint")} />
             </div>
           </div>
-        </ConfigSectionCard>
 
-        <ConfigSectionCard
-          title={gt("gate.proxyTab.card3.title")}
-          subtitle={gt("gate.proxyTab.card3.sub")}
-          count={providers.length}
-        >
-          {providers.length === 0 ? (
-            gatewaysLoading ? (
-              <EmptyState inline loading loadingText={gt("gate.proxyTab.loadingProviders")} />
+          <ConfigSectionCard
+            title={gt("gate.proxyTab.card3.title")}
+            count={providers.length}
+          >
+            {providers.length === 0 ? (
+              gatewaysLoading ? (
+                <EmptyState inline loading loadingText={gt("gate.proxyTab.loadingProviders")} />
+              ) : (
+                <EmptyState inline text={gt("gate.proxyTab.noProviders")} />
+              )
             ) : (
-              <EmptyState inline text={gt("gate.proxyTab.noProviders")} />
-            )
-          ) : (
-            <div className="sp-list">
-              {providers.map((gw) => {
-                const mode = gw.proxy?.mode ?? "default";
-                return (
-                  <div className="gate-proxy-provider-row" key={gw.id}>
-                    <div className="gate-proxy-provider-main">
-                      <div className="gate-proxy-provider-title">
-                        <strong>{gw.name}</strong>
-                        <span className="sp-mono sp-meta sp-selectable">{gw.id}</span>
+              <div className="sp-list">
+                {providers.map((gw) => {
+                  const mode = gw.proxy?.mode ?? "default";
+                  return (
+                    <div className="gate-proxy-provider-row" key={gw.id}>
+                      <div className="gate-proxy-provider-main">
+                        <div className="gate-proxy-provider-title">
+                          <strong>{gw.name}</strong>
+                          <span className="sp-mono sp-meta sp-selectable">{gw.id}</span>
+                        </div>
+                        <span className="sp-meta sp-mono">
+                          {mode === "node" && gw.proxy?.nodeId
+                            ? gt("gate.proxyTab.pinnedPrefix", { node: proxyNodeLabel(gw.proxy.nodeId, draft.nodes) })
+                            : mode === "direct"
+                              ? gt("gate.net.direct")
+                              : mode === "custom" && gw.proxy?.url
+                                ? gt("gate.proxyTab.legacyPrefix", { url: gw.proxy.url })
+                                : gt("gate.proxyTab.autoMatchRow")}
+                        </span>
                       </div>
-                      <span className="sp-meta sp-mono">
-                        {mode === "node" && gw.proxy?.nodeId
-                          ? gt("gate.proxyTab.pinnedPrefix", { node: proxyNodeLabel(gw.proxy.nodeId, draft.nodes) })
-                          : mode === "direct"
-                            ? gt("gate.net.direct")
-                            : mode === "custom" && gw.proxy?.url
-                              ? gt("gate.proxyTab.legacyPrefix", { url: gw.proxy.url })
-                              : gt("gate.proxyTab.autoMatchRow")}
-                      </span>
+                      <Button size="small" variant="quiet" onClick={() => onJumpProvider(gw)}>
+                        {gt("gate.proxyTab.goEdit")}
+                      </Button>
                     </div>
-                    <Button size="small" variant="quiet" onClick={() => onJumpProvider(gw)}>
-                      {gt("gate.proxyTab.goEdit")}
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </ConfigSectionCard>
+                  );
+                })}
+              </div>
+            )}
+          </ConfigSectionCard>
+        </AdvancedSection>
       </div>
 
       <PageSaveBar
@@ -1680,28 +1655,29 @@ export function ProxyTabView({
                   />
                 </Field>
 
-                <details className="gate-advanced-fold" data-proxy-advanced="editor-xray">
-                  <summary>{gt("gate.proxyTab.advancedParamsSummary")}</summary>
-                  <div className="gate-encrypted-meta-box gate-advanced-fold-body">
-                    <div className="gate-encrypted-meta-head">
-                      <span className="gate-encrypted-meta-title">{gt("gate.proxyTab.encryptedMetaTitle")}</span>
-                      {formatProxyProtocolBadge({ protocol: nodeEditor.protocol, xray: nodeEditor.xray }) && (
-                        <span className="gate-badge gate-badge--encrypted">
-                          {formatProxyProtocolBadge({ protocol: nodeEditor.protocol, xray: nodeEditor.xray })}
+                <div data-proxy-advanced="editor-xray">
+                  <AdvancedSection title={gt("gate.proxyTab.advancedParamsSummary")}>
+                    <div className="gate-encrypted-meta-box">
+                      <div className="gate-encrypted-meta-head">
+                        <span className="gate-encrypted-meta-title">{gt("gate.proxyTab.encryptedMetaTitle")}</span>
+                        {formatProxyProtocolBadge({ protocol: nodeEditor.protocol, xray: nodeEditor.xray }) && (
+                          <span className="gate-badge gate-badge--encrypted">
+                            {formatProxyProtocolBadge({ protocol: nodeEditor.protocol, xray: nodeEditor.xray })}
+                          </span>
+                        )}
+                      </div>
+                      <code className="sp-mono gate-node-addr">
+                        {formatProxyHostPort(nodeEditor.host, Number(nodeEditor.port) || 0)}
+                      </code>
+                      {formatProxyXraySummary({ protocol: nodeEditor.protocol, xray: nodeEditor.xray }) && (
+                        <span className="sp-meta sp-mono gate-node-xray-meta">
+                          {formatProxyXraySummary({ protocol: nodeEditor.protocol, xray: nodeEditor.xray })}
                         </span>
                       )}
+                      <span className="sp-field-hint">{gt("gate.proxyTab.encryptedMetaHint")}</span>
                     </div>
-                    <code className="sp-mono gate-node-addr">
-                      {formatProxyHostPort(nodeEditor.host, Number(nodeEditor.port) || 0)}
-                    </code>
-                    {formatProxyXraySummary({ protocol: nodeEditor.protocol, xray: nodeEditor.xray }) && (
-                      <span className="sp-meta sp-mono gate-node-xray-meta">
-                        {formatProxyXraySummary({ protocol: nodeEditor.protocol, xray: nodeEditor.xray })}
-                      </span>
-                    )}
-                    <span className="sp-field-hint">{gt("gate.proxyTab.encryptedMetaHint")}</span>
-                  </div>
-                </details>
+                  </AdvancedSection>
+                </div>
 
                 <ProxyCredentialsFields
                   scope="node"

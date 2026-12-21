@@ -345,7 +345,6 @@ export function DiagnosticsUsageSection({
     <ConfigSectionCard
       className={className}
       title={gt("gate.diag.sectionTitle")}
-      subtitle={gt("gate.diag.sectionSub")}
       count={visibleDiagnostics.length}
       actions={
         onOpenUsageTab ? (

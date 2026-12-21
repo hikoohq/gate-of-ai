@@ -141,7 +141,6 @@ export function ProviderPresetWall({
     <ConfigSectionCard
       className="gate-preset-wall-card"
       title={showSourceSwitch ? gt("gate.source.title") : gt("gate.presetWall.title")}
-      subtitle={showSourceSwitch ? gt("gate.source.sub") : gt("gate.presetWall.sub")}
       count={isSubscriptionMode ? subscriptionTargets.length : visibleAdapters.length}
       badge={
         isSubscriptionMode ? (
