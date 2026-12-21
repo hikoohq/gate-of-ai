@@ -22,7 +22,7 @@ import {
   type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { errorText, gateErrorOverrides, type GatewayListItem } from "../gateway-draft.js";
-import { validateCustomRouteDomains } from "../gate-validation.js";
+import { parseCustomRoutePatterns } from "../gate-validation.js";
 import { gt } from "../i18n.js";
 import {
   PROXY_NODE_DIRECT,
@@ -1018,20 +1018,14 @@ export function ProxyTabView({
   };
 
   const handleSaveCustomRule = () => {
-    const checked = validateCustomRouteDomains(customRuleDomains);
-    if (!checked.ok) {
-      const msg =
-        checked.reason === "empty"
-          ? gt("gate.proxyTab.err.needDomain")
-          : gt("gate.proxyTab.err.invalidDomains", {
-              items: (checked.invalidPatterns ?? []).slice(0, 4).join("、"),
-            });
+    const domains = parseCustomRoutePatterns(customRuleDomains);
+    if (domains.length === 0) {
+      const msg = gt("gate.proxyTab.err.needDomain");
       setCustomRuleDomainsError(msg);
       toast.push({ tone: "error", text: msg });
       focusFormField(`${idPrefix}-rule-domains`);
       return;
     }
-    const domains = checked.patterns;
     const label = customRuleLabel.trim() || domains[0];
     if (editingRuleId) {
       updateDraftRouting((prev) => ({

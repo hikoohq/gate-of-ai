@@ -15,7 +15,6 @@ export interface UseGatewayCooldownTimerParams {
   gateways: readonly GatewayListItem[];
   mountedRef: MutableRefObject<boolean>;
   creatingRef: MutableRefObject<boolean>;
-  deletedExternallyRef: MutableRefObject<boolean>;
   setListState: Dispatch<SetStateAction<GatewaysListResponse>>;
   setSelected: Dispatch<SetStateAction<GatewayListItem | undefined>>;
   applySnapshots: (
@@ -29,7 +28,6 @@ export function useGatewayCooldownTimer({
   gateways,
   mountedRef,
   creatingRef,
-  deletedExternallyRef,
   setListState,
   setSelected,
   applySnapshots,
@@ -59,7 +57,7 @@ export function useGatewayCooldownTimer({
         return res.changed ? { ...prev, gateways: res.gateways } : prev;
       });
       setSelected((prev) => {
-        if (!prev || deletedExternallyRef.current) return prev;
+        if (!prev) return prev;
         const res = expireElapsedCooldowns([prev], now);
         return res.changed ? res.gateways[0] : prev;
       });
@@ -88,7 +86,7 @@ export function useGatewayCooldownTimer({
               }),
             }));
             setSelected((prev) => {
-              if (creatingRef.current || deletedExternallyRef.current || !prev) return prev;
+              if (creatingRef.current || !prev) return prev;
               const nextHealth = healthById.get(prev.id);
               return nextHealth ? { ...prev, health: nextHealth } : prev;
             });
@@ -97,7 +95,7 @@ export function useGatewayCooldownTimer({
       }
     }, Math.max(50, nextUntil - Date.now() + 50));
     return () => clearTimeout(timer);
-  }, [applySnapshots, bridge, creatingRef, deletedExternallyRef, gateways, mountedRef, setListState, setSelected]);
+  }, [applySnapshots, bridge, creatingRef, gateways, mountedRef, setListState, setSelected]);
 
   const handleCooldownExpired = useCallback(
     (id: string) => {
@@ -123,7 +121,7 @@ export function useGatewayCooldownTimer({
         ...prev,
         gateways: prev.gateways.map((gw) => (gw.id === id ? reconcile(gw) : gw)),
       }));
-      setSelected((prev) => (!creatingRef.current && !deletedExternallyRef.current && prev?.id === id ? reconcile(prev) : prev));
+      setSelected((prev) => (!creatingRef.current && prev?.id === id ? reconcile(prev) : prev));
       if (bridge) {
         void bridge
           .invoke<GatewayListItem>("gateways.get", { id, autoRefresh: false })
@@ -138,7 +136,7 @@ export function useGatewayCooldownTimer({
                 gateways: prev.gateways.map((gw) => (gw.id === id ? { ...gw, health: item.health } : gw)),
               }));
               setSelected((prev) =>
-                !creatingRef.current && !deletedExternallyRef.current && prev?.id === id
+                !creatingRef.current && prev?.id === id
                   ? { ...prev, health: item.health }
                   : prev,
               );
@@ -147,7 +145,7 @@ export function useGatewayCooldownTimer({
           .catch(() => undefined);
       }
     },
-    [applySnapshots, bridge, creatingRef, deletedExternallyRef, mountedRef, setListState, setSelected],
+    [applySnapshots, bridge, creatingRef, mountedRef, setListState, setSelected],
   );
 
   return { handleCooldownExpired };

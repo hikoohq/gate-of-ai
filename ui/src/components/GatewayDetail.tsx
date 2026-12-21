@@ -42,7 +42,6 @@ import {
   readGatewayMarketCategories,
   resolveGroupModelNativeProtocols,
   summarizeGroupRoutes,
-  validateGatewayPolicyForSave,
   validateGroupRoutesForSave,
   validateProviderEndpointsForSave,
   type GatewayDraft,
@@ -56,11 +55,6 @@ import {
 function GatewaySaveBar(props: PageSaveBarProps) {
   return <PageSaveBar {...props} />;
 }
-import type { GatewayExternalConflictState } from "../gateway-concurrency.js";
-import {
-  validateDuplicateVirtualModels,
-  validateGatewayHeadersForSave,
-} from "../gateway-validation.js";
 import { gt } from "../i18n.js";
 import type { NetworkRoutingConfig } from "../network-types.js";
 import type { SubscriptionBusyAction } from "../useGatewaySubscription.js";
@@ -98,12 +92,6 @@ export interface GatewayDetailProps {
   allUserTags: string[];
   draft: GatewayDraft;
   dirty: boolean;
-  deletedExternally?: boolean;
-  externalConflict?: GatewayExternalConflictState | null;
-  onAdoptExternal?: () => void;
-  onKeepLocalOverExternal?: () => void;
-  onSaveDeletedAsNew?: () => void;
-  onDiscardDeleted?: () => void;
   backendGroupError?: GroupRouteValidationError | null;
   sectionDirty: Record<GatewaySection, boolean>;
   draftChangeToken: number;
@@ -165,7 +153,6 @@ export interface GatewayDetailProps {
 export function GatewayDetail(props: GatewayDetailProps) {
   const {
     active, secretResetTick, editorKey, creating, createExiting = false, justCreated = false, selected, allGateways, allUserTags, draft, dirty,
-    deletedExternally = false, externalConflict = null, onAdoptExternal, onKeepLocalOverExternal, onSaveDeletedAsNew, onDiscardDeleted,
     backendGroupError = null,
     sectionDirty, draftChangeToken, routing,
     adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
@@ -203,11 +190,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
     message: string;
     seq: number;
   } | null>(null);
-  const [headerErrorFocus, setHeaderErrorFocus] = useState<{
-    protocol: GatewayProtocol;
-    fieldId: string;
-    seq: number;
-  } | null>(null);
 
   const existingGatewayIds = useMemo(
     () => new Set(allGateways.map((g) => g.id)),
@@ -218,7 +200,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
     setSubTab("conn");
     setSubmitAttempted(false);
     setEndpointUrlError(null);
-    setHeaderErrorFocus(null);
   }, [selected?.id, creating, editorKey]);
 
   useEffect(() => {
@@ -258,51 +239,16 @@ export function GatewayDetail(props: GatewayDetailProps) {
       focusFormField(groupRouteErrors[0].fieldId);
       return;
     }
-    if (policyErrors.length > 0) {
-      const first = policyErrors[0];
-      if (!isGroup && first.tabId) setSubTab(first.tabId);
-      toast.push({ tone: "error", text: first.message });
-      window.requestAnimationFrame(() => focusFormField(first.fieldId));
-      return;
-    }
-    if (!isGroup && headerErrors.length > 0) {
-      const first = headerErrors[0];
-      if (first.scope === "endpoint" && first.protocol) {
-        setHeaderErrorFocus((prev) => ({ protocol: first.protocol!, fieldId: first.fieldId, seq: (prev?.seq ?? 0) + 1 }));
-      }
-      toast.push({ tone: "error", text: first.message });
-      window.requestAnimationFrame(() => focusFormField(first.fieldId));
-      return;
-    }
     if (!validateEndpointsOrFocus()) return;
     onSave();
   };
 
   const handleEditSave = () => {
-    if (groupExternalBlocked || deletedExternally || saving) return;
+    if (groupExternalBlocked || saving) return;
     if (isGroup && groupRouteErrors.length > 0) {
       setSubmitAttempted(true);
       toast.push({ tone: "error", text: groupRouteErrors[0].message });
       focusFormField(groupRouteErrors[0].fieldId);
-      return;
-    }
-    if (policyErrors.length > 0) {
-      setSubmitAttempted(true);
-      const first = policyErrors[0];
-      if (!isGroup && first.tabId) setSubTab(first.tabId);
-      toast.push({ tone: "error", text: first.message });
-      window.requestAnimationFrame(() => focusFormField(first.fieldId));
-      return;
-    }
-    if (!isGroup && headerErrors.length > 0) {
-      setSubmitAttempted(true);
-      const first = headerErrors[0];
-      setSubTab(first.tabId);
-      if (first.scope === "endpoint" && first.protocol) {
-        setHeaderErrorFocus((prev) => ({ protocol: first.protocol!, fieldId: first.fieldId, seq: (prev?.seq ?? 0) + 1 }));
-      }
-      toast.push({ tone: "error", text: first.message });
-      window.requestAnimationFrame(() => focusFormField(first.fieldId));
       return;
     }
     if (!validateEndpointsOrFocus()) return;
@@ -350,8 +296,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
         .join(" · ")
     : (subtitleHost ? `${protoShort} · ${subtitleHost}` : protoShort);
   const detailId = creating ? draft.id : (selected?.id ?? draft.id);
-  const avatarStatus: StatusTone | "" = creating || !selected ? "" : deletedExternally ? "error" : gatewayTone(selected, allGateways);
-  const groupSummary = isGroup && selected && !deletedExternally ? summarizeGroupRoutes(selected, allGateways) : undefined;
+  const avatarStatus: StatusTone | "" = creating || !selected ? "" : gatewayTone(selected, allGateways);
+  const groupSummary = isGroup && selected ? summarizeGroupRoutes(selected, allGateways) : undefined;
 
   const connDirty = !creating && (sectionDirty.connBasic || sectionDirty.connAuth || sectionDirty.models);
   const routingDirty = !creating && (sectionDirty.proxy || sectionDirty.headers);
@@ -377,31 +323,11 @@ export function GatewayDetail(props: GatewayDetailProps) {
   );
   const groupRouteErrors = useMemo(() => {
     if (!isGroup) return [];
-    const local = validateGroupRoutesForSave(draft);
-    const dupVm = validateDuplicateVirtualModels(draft);
-    const merged: GroupRouteValidationError[] = [...local];
-    for (const item of dupVm) {
-      if (!merged.some((existing) => existing.fieldId === item.fieldId)) merged.push(item);
-    }
+    const merged: GroupRouteValidationError[] = [...validateGroupRoutesForSave(draft)];
     if (!backendGroupError) return merged;
     if (merged.some((item) => item.fieldId === backendGroupError.fieldId)) return merged;
     return [backendGroupError, ...merged];
   }, [backendGroupError, draft, isGroup]);
-
-  const policyErrors = useMemo(() => {
-    void locale;
-    return validateGatewayPolicyForSave(draft);
-  }, [draft, locale]);
-
-  const headerErrors = useMemo(() => {
-    void locale;
-    return validateGatewayHeadersForSave(draft);
-  }, [draft, locale]);
-
-  const authHeaderError =
-    (creating || dirty || submitAttempted)
-      ? headerErrors.find((issue) => issue.scope === "authHeader")?.message
-      : undefined;
 
   useEffect(() => {
     if (!isGroup || !backendGroupError) return;
@@ -435,26 +361,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
         tabId: "conn",
       });
     }
-    if (creating || dirty || submitAttempted) {
-      for (const issue of policyErrors) {
-        list.push({
-          fieldId: issue.fieldId,
-          label: issue.label,
-          message: issue.message,
-          ...(issue.tabId ? { tabId: issue.tabId } : {}),
-        });
-      }
-      if (!isGroup) {
-        for (const issue of headerErrors) {
-          list.push({
-            fieldId: issue.fieldId,
-            label: issue.label,
-            message: issue.message,
-            tabId: issue.tabId,
-          });
-        }
-      }
-    }
     if (groupExternalBlocked) {
       list.push({
         fieldId: "gateway-editor",
@@ -472,7 +378,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
       }
     }
     return list;
-  }, [backendGroupError, creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, groupRouteErrors, headerErrors, idFieldId, isGroup, liveEndpointUrlError, liveIdCheck, locale, policyErrors, submitAttempted, subtabPrefix]);
+  }, [backendGroupError, creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, groupRouteErrors, idFieldId, isGroup, liveEndpointUrlError, liveIdCheck, locale, submitAttempted, subtabPrefix]);
 
   const connHasError =
     (submitAttempted || Boolean(endpointUrlError) || dirty) &&
@@ -509,18 +415,18 @@ export function GatewayDetail(props: GatewayDetailProps) {
 
   const providerQuotaView = useMemo(
     () =>
-      !isGroup && !creating && !deletedExternally && selected
+      !isGroup && !creating && selected
         ? resolveProviderQuotaView(selected, adapters, { locale })
         : null,
-    [adapters, creating, deletedExternally, isGroup, locale, selected],
+    [adapters, creating, isGroup, locale, selected],
   );
 
   const groupPoolInlineItems = useMemo(
     () =>
-      isGroup && !creating && !deletedExternally && selected
+      isGroup && !creating && selected
         ? buildGroupPoolInlineItems(selected, allGateways, adapters, { locale })
         : [],
-    [adapters, allGateways, creating, deletedExternally, isGroup, locale, selected],
+    [adapters, allGateways, creating, isGroup, locale, selected],
   );
 
   // R8: Deduplicated union of all enabled queryable providers across every virtual model / flat route.
@@ -548,7 +454,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const fullPropItems = buildGatewayPropItems({
     isGroup,
     creating,
-    deletedExternally,
     selected,
     draft,
     detailId,
@@ -596,7 +501,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
     </ConfigSectionCard>
   );
 
-  const diagnosticsCard = !creating && !deletedExternally && selected ? (
+  const diagnosticsCard = !creating && selected ? (
     <DiagnosticsUsageSection
       className={justCreated ? "spc-unlock-enter" : undefined}
       selectedId={selected.id}
@@ -638,7 +543,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
         subtitle={subtitleText}
         onBack={onBack}
         actions={
-          deletedExternally ? undefined : (
           <>
             {!isGroup && !creating && selected && selected.entryKind !== "external" && onViewDefaultGroup && (
               <Button
@@ -719,13 +623,12 @@ export function GatewayDetail(props: GatewayDetailProps) {
               />
             )}
           </>
-          )
         }
       />
 
       <PropList items={fullPropItems} />
 
-      {!isGroup && !creating && !deletedExternally && providerQuotaView && (
+      {!isGroup && !creating && providerQuotaView && (
         <div className="gate-detail-quota-slot" data-gate-quota-grid="provider">
           <QuotaMetricGrid
             snapshot={providerQuotaView.snapshot}
@@ -745,18 +648,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
       )}
 
       <GatewayDetailNotices
-        creating={creating}
-        deletedExternally={deletedExternally}
-        externalConflict={externalConflict}
-        selectedId={selected?.id}
-        draft={draft}
-        locale={locale}
         groupExternalBlocked={groupExternalBlocked}
         groupExternalBlockedMessage={groupExternalBlockedMessage}
-        onAdoptExternal={onAdoptExternal}
-        onKeepLocalOverExternal={onKeepLocalOverExternal}
-        onSaveDeletedAsNew={onSaveDeletedAsNew}
-        onDiscardDeleted={onDiscardDeleted}
       />
 
       {!isGroup && !creating && (
@@ -788,7 +681,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               basicDirty={creating ? dirty : sectionDirty.groupBasic}
               routesDirty={creating ? dirty : sectionDirty.groupRoutes}
               failoverDirty={creating ? dirty : sectionDirty.groupFailover}
-              selected={deletedExternally ? undefined : selected}
+              selected={selected}
               draft={draft}
               allGateways={allGateways}
               existingGatewayIds={existingGatewayIds}
@@ -806,7 +699,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               onHealthResetDone={onHealthResetDone}
               onHealthError={onHealthError}
             />
-            {!creating && !deletedExternally && selected && (() => {
+            {!creating && selected && (() => {
               const groupAvailableModels = collectGroupModelIds(selected, allGateways);
               const preferredDefault =
                 selected.defaultModel && groupAvailableModels.includes(selected.defaultModel)
@@ -863,7 +756,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
               idFieldId={idFieldId}
               showIdEmptyError={submitAttempted}
               idResetKey={`${editorKey}:${presetResetTick}`}
-              authHeaderError={authHeaderError}
               subscriptionTargets={subscriptionTargets}
               subscriptionStatus={subscriptionStatus}
               subscriptionLoading={subscriptionLoading}
@@ -902,9 +794,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
               proxyCredEditSeq={proxyCredEditSeq}
               urlError={effectiveUrlError}
               urlFieldIdPrefix={subtabPrefix}
-              headerErrors={headerErrors}
-              showHeaderErrors={creating || dirty || submitAttempted}
-              headerErrorFocus={headerErrorFocus}
               onClearUrlError={() => setEndpointUrlError(null)}
               onDraftChange={onDraftChange}
               onTestProtocol={(proto) => onTest(proto)}
@@ -929,25 +818,21 @@ export function GatewayDetail(props: GatewayDetailProps) {
             <GatewayHeadersModelsForm
               dirty={dirty}
               draft={draft}
-              headerErrors={headerErrors}
-              showErrors={creating || dirty || submitAttempted}
               onDraftChange={onDraftChange}
             />
             {tagsCard}
           </>
         ) : (
           <>
-            {!deletedExternally && (
-              <ProviderHealthBanner
-                gatewayId={selected?.id}
-                providerName={selected?.name}
-                health={selected?.health}
-                quota={selected?.quota}
-                onResetDone={onHealthResetDone}
-                onCooldownExpired={onCooldownExpired}
-                onError={onHealthError}
-              />
-            )}
+            <ProviderHealthBanner
+              gatewayId={selected?.id}
+              providerName={selected?.name}
+              health={selected?.health}
+              quota={selected?.quota}
+              onResetDone={onHealthResetDone}
+              onCooldownExpired={onCooldownExpired}
+              onError={onHealthError}
+            />
 
             <ConfigSubTabPanel
               id="conn"
@@ -966,7 +851,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 selected={selected}
                 draft={draft}
                 adapters={adapters}
-                authHeaderError={authHeaderError}
                 subscriptionTargets={subscriptionTargets}
                 subscriptionStatus={subscriptionStatus}
                 subscriptionLoading={subscriptionLoading}
@@ -1005,9 +889,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 proxyCredEditSeq={proxyCredEditSeq}
                 urlError={effectiveUrlError}
                 urlFieldIdPrefix={subtabPrefix}
-                headerErrors={headerErrors}
-                showHeaderErrors={dirty || submitAttempted}
-                headerErrorFocus={headerErrorFocus}
                 onClearUrlError={() => setEndpointUrlError(null)}
                 onDraftChange={onDraftChange}
                 onTestProtocol={(proto) => onTest(proto)}
@@ -1041,8 +922,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
               <GatewayHeadersModelsForm
                 dirty={sectionDirty.headers}
                 draft={draft}
-                headerErrors={headerErrors}
-                showErrors={dirty || submitAttempted}
                 onDraftChange={onDraftChange}
               />
             </ConfigSubTabPanel>
@@ -1069,35 +948,29 @@ export function GatewayDetail(props: GatewayDetailProps) {
         )}
       </div>
 
-      {!deletedExternally && (
-        <GatewaySaveBar
-          mode={creating ? "create" : "edit"}
-          dirty={dirty}
-          saving={saving}
-          canSave={!(creating && createExiting)}
-          dirtySections={dirtySections}
-          validationIssues={validationIssues}
-          onValidationBlocked={() => setSubmitAttempted(true)}
-          onSwitchTab={!isGroup && !creating ? (tabId) => setSubTab(tabId as ProviderSubTab) : undefined}
-          errorText={
-            groupExternalBlocked
-              ? groupExternalBlockedMessage
-              : isGroup && (submitAttempted || dirty || Boolean(backendGroupError)) && groupRouteErrors[0]
-                ? groupRouteErrors[0].message
-                : (submitAttempted || dirty) && policyErrors[0]
-                  ? policyErrors[0].message
-                  : !isGroup && (submitAttempted || dirty || creating) && headerErrors[0]
-                    ? headerErrors[0].message
-                    : effectiveUrlError?.message
-          }
-          changeToken={draftChangeToken}
-          saveLabel={creating ? (isGroup ? gt("gate.common.createGroup") : gt("gate.common.createProvider")) : undefined}
-          cancelLabel={creating ? gt("gate.common.cancel") : undefined}
-          onCancel={creating ? onCancelCreate : undefined}
-          onReset={!creating ? handleReset : undefined}
-          onSave={creating ? handleCreateSave : handleEditSave}
-        />
-      )}
+      <GatewaySaveBar
+        mode={creating ? "create" : "edit"}
+        dirty={dirty}
+        saving={saving}
+        canSave={!(creating && createExiting)}
+        dirtySections={dirtySections}
+        validationIssues={validationIssues}
+        onValidationBlocked={() => setSubmitAttempted(true)}
+        onSwitchTab={!isGroup && !creating ? (tabId) => setSubTab(tabId as ProviderSubTab) : undefined}
+        errorText={
+          groupExternalBlocked
+            ? groupExternalBlockedMessage
+            : isGroup && (submitAttempted || dirty || Boolean(backendGroupError)) && groupRouteErrors[0]
+              ? groupRouteErrors[0].message
+              : effectiveUrlError?.message
+        }
+        changeToken={draftChangeToken}
+        saveLabel={creating ? (isGroup ? gt("gate.common.createGroup") : gt("gate.common.createProvider")) : undefined}
+        cancelLabel={creating ? gt("gate.common.cancel") : undefined}
+        onCancel={creating ? onCancelCreate : undefined}
+        onReset={!creating ? handleReset : undefined}
+        onSave={creating ? handleCreateSave : handleEditSave}
+      />
 
       <TestResultDialog testResult={testResult} onClose={onDismissTestResult} />
     </div>

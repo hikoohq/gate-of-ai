@@ -4,6 +4,7 @@ import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import { sound, type NoticeTone } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayCachedModels } from "../../src/contract.js";
 import {
+  GATEWAY_PROTOCOL_ORDER,
   PROTOCOL_SHORT,
   autoAssignRemoteModelsToDraft,
   buildGatewayPayload,
@@ -16,10 +17,6 @@ import {
   type GatewaysListResponse,
   type ProviderAdapterInfo,
 } from "./gateway-draft.js";
-import {
-  applyFetchedModelsToGateway,
-  formatAutoAssignResultToast,
-} from "./gateway-concurrency.js";
 import { gt } from "./i18n.js";
 import {
   formatProbeFailureSummary,
@@ -38,7 +35,6 @@ export interface UseGatewayRemoteActionsParams {
   testing: boolean;
   creatingRef: MutableRefObject<boolean>;
   selectedRef: MutableRefObject<GatewayListItem | undefined>;
-  deletedExternallyRef: MutableRefObject<boolean>;
   draftRef: MutableRefObject<GatewayDraft>;
   testGenRef: MutableRefObject<number>;
   setTesting: Dispatch<SetStateAction<boolean>>;
@@ -63,7 +59,6 @@ export function useGatewayRemoteActions({
   testing,
   creatingRef,
   selectedRef,
-  deletedExternallyRef,
   draftRef,
   testGenRef,
   setTesting,
@@ -137,17 +132,24 @@ export function useGatewayRemoteActions({
     const targetProto: GatewayProtocol = protocol ?? currentSelected.protocol ?? "openai-chat";
     const primaryProto: GatewayProtocol = currentSelected.protocol ?? "openai-chat";
     const sameBase = canShareCatalogAcrossProtocols(currentSelected, targetProto, primaryProto);
+    const applyFetched = (gw: GatewayListItem, updateMetaOnDifferentBase: boolean): GatewayListItem => ({
+      ...gw,
+      cachedModelsByProtocol: { ...(gw.cachedModelsByProtocol ?? {}), [targetProto]: cached },
+      ...(sameBase
+        ? { cachedModels: cached, cachedModelsMeta: meta }
+        : updateMetaOnDifferentBase
+          ? { cachedModelsMeta: meta }
+          : {}),
+    });
     setSelected((prev) => {
-      if (creatingRef.current || deletedExternallyRef.current || !prev || prev.id !== currentSelected.id) return prev;
-      return applyFetchedModelsToGateway(prev, cached, targetProto, sameBase, meta, false);
+      if (creatingRef.current || !prev || prev.id !== currentSelected.id) return prev;
+      return applyFetched(prev, false);
     });
     setListState((prev) => ({
       ...prev,
-      gateways: prev.gateways.map((g) =>
-        g.id === currentSelected.id ? applyFetchedModelsToGateway(g, cached, targetProto, sameBase, meta, true) : g,
-      ),
+      gateways: prev.gateways.map((g) => (g.id === currentSelected.id ? applyFetched(g, true) : g)),
     }));
-  }, [creatingRef, deletedExternallyRef, selectedRef, setListState, setSelected]);
+  }, [creatingRef, selectedRef, setListState, setSelected]);
 
   const handlePickDefault = useCallback((model: GatewayRemoteModel, protocol?: GatewayProtocol) => {
     const currentDraft = draftRef.current;
@@ -207,7 +209,32 @@ export function useGatewayRemoteActions({
         { invalidateTest: result.addedCount > 0 || result.enabledProtocols.length > 0 },
       );
     }
-    const toastMsg = formatAutoAssignResultToast(result);
+    const protoParts = GATEWAY_PROTOCOL_ORDER
+      .filter((p) => result.byProtocol[p].total > 0)
+      .map((p) => `${PROTOCOL_SHORT[p] ?? p} ${result.byProtocol[p].total}`);
+    const sep = gt("gate.remote.listSep");
+    const skippedParts: string[] = [];
+    if (result.skippedUnsupportedCount > 0) {
+      skippedParts.push(gt("gate.remote.autoAssignSkippedGemini", { count: result.skippedUnsupportedCount }));
+    }
+    if (result.skippedUnassignedCount > 0) {
+      skippedParts.push(gt("gate.remote.autoAssignSkippedUndeclared", { count: result.skippedUnassignedCount }));
+    }
+    const skippedSuffix = skippedParts.length > 0
+      ? gt("gate.remote.autoAssignSkippedSuffix", { items: skippedParts.join(sep) })
+      : "";
+    const toastMsg = {
+      tone: (result.changed ? "ok" : "info") as "ok" | "info",
+      title: result.changed ? gt("gate.remote.autoAssignTitle") : gt("gate.remote.autoAssignNoopTitle"),
+      text: result.changed
+        ? gt("gate.remote.autoAssignDone", {
+            added: result.addedCount,
+            updated: result.updatedCount,
+            breakdown: protoParts.join(" / "),
+            skipped: skippedSuffix,
+          })
+        : gt("gate.remote.autoAssignNoop", { skipped: skippedSuffix }),
+    };
     setStatus(toastMsg.text, false);
     pushToast(toastMsg);
   }, [adapters, draftRef, handleDraftChange, pushToast, setStatus]);

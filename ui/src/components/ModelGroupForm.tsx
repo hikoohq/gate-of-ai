@@ -39,19 +39,12 @@ import {
   type VirtualModelDraft,
 } from "../gateway-draft.js";
 import {
-  FAILOVER_COOLDOWN_MAX_MS,
-  FAILOVER_COOLDOWN_MIN_MS,
-  FAILOVER_MAX_ATTEMPTS_MAX,
-  FAILOVER_MAX_ATTEMPTS_MIN,
-  GATEWAY_TIMEOUT_MAX_MS,
-  GATEWAY_TIMEOUT_MIN_MS,
+  remapPrefixedRecord,
+  reorderItemsByIndices,
   resolveVmDefaultOnEdit,
   shiftTrackedIndexOnMove,
   shiftTrackedIndexOnRemove,
-  validateOptionalIntRange,
-  validateRetryableStatusesInput,
 } from "../gate-validation.js";
-import { remapPrefixedRecord, reorderItemsByIndices } from "../gateway-validation.js";
 import { gt } from "../i18n.js";
 import {
   buildRouteMatrixRows,
@@ -1032,11 +1025,6 @@ export function ModelGroupForm({
               label={gt("gate.group.timeout.label")}
               htmlFor="gate-group-timeout"
               hint={gt("gate.group.timeout.hint")}
-              error={
-                validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid"
-                  ? gt("gate.val.timeoutRange")
-                  : undefined
-              }
               reserveMessageSlot
             >
               <input
@@ -1048,11 +1036,6 @@ export function ModelGroupForm({
                 step={1000}
                 name="timeoutMs"
                 value={draft.timeoutMs}
-                aria-invalid={
-                  validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid"
-                    ? "true"
-                    : undefined
-                }
                 placeholder={gt("gate.group.timeout.ph")}
                 onChange={(event) => onDraftChange((prev) => ({ ...prev, timeoutMs: event.target.value }))}
               />
@@ -1341,15 +1324,6 @@ export function ModelGroupForm({
               label={gt("gate.group.cooldownLabel")}
               htmlFor="gate-group-cooldown"
               hint={gt("gate.group.cooldownHint")}
-              error={
-                validateOptionalIntRange(
-                  draft.failoverCooldownMs,
-                  FAILOVER_COOLDOWN_MIN_MS,
-                  FAILOVER_COOLDOWN_MAX_MS,
-                ) === "invalid"
-                  ? gt("gate.val.cooldownRange")
-                  : undefined
-              }
               reserveMessageSlot
             >
               <input
@@ -1360,15 +1334,6 @@ export function ModelGroupForm({
                 max={600000}
                 step={1000}
                 value={draft.failoverCooldownMs}
-                aria-invalid={
-                  validateOptionalIntRange(
-                    draft.failoverCooldownMs,
-                    FAILOVER_COOLDOWN_MIN_MS,
-                    FAILOVER_COOLDOWN_MAX_MS,
-                  ) === "invalid"
-                    ? "true"
-                    : undefined
-                }
                 placeholder={gt("gate.group.cooldownPh")}
                 onChange={(event) => onDraftChange((prev) => ({ ...prev, failoverCooldownMs: event.target.value }))}
               />
@@ -1377,15 +1342,6 @@ export function ModelGroupForm({
               label={gt("gate.group.maxAttLabel")}
               htmlFor="gate-group-maxattempts"
               hint={gt("gate.group.maxAttHint")}
-              error={
-                validateOptionalIntRange(
-                  draft.failoverMaxAttempts,
-                  FAILOVER_MAX_ATTEMPTS_MIN,
-                  FAILOVER_MAX_ATTEMPTS_MAX,
-                ) === "invalid"
-                  ? gt("gate.val.maxAttemptsRange")
-                  : undefined
-              }
               reserveMessageSlot
             >
               <input
@@ -1396,15 +1352,6 @@ export function ModelGroupForm({
                 max={10}
                 step={1}
                 value={draft.failoverMaxAttempts}
-                aria-invalid={
-                  validateOptionalIntRange(
-                    draft.failoverMaxAttempts,
-                    FAILOVER_MAX_ATTEMPTS_MIN,
-                    FAILOVER_MAX_ATTEMPTS_MAX,
-                  ) === "invalid"
-                    ? "true"
-                    : undefined
-                }
                 placeholder={gt("gate.group.maxAttPh")}
                 onChange={(event) => onDraftChange((prev) => ({ ...prev, failoverMaxAttempts: event.target.value }))}
               />
@@ -1412,16 +1359,10 @@ export function ModelGroupForm({
           </div>
 
           {(() => {
-            const retryCheck = validateRetryableStatusesInput(
-              draft.failoverRetryableStatuses,
-              new Set(disallowedCodes),
-            );
             const retryError =
-              retryCheck.invalidTokens.length > 0
-                ? gt("gate.val.retryStatusesInvalid", { items: retryCheck.invalidTokens.slice(0, 5).join(", ") })
-                : disallowedCodes.length > 0
-                  ? gt("gate.group.disallowedWarn", { codes: Array.from(new Set(disallowedCodes)).join(", ") })
-                  : undefined;
+              disallowedCodes.length > 0
+                ? gt("gate.group.disallowedWarn", { codes: Array.from(new Set(disallowedCodes)).join(", ") })
+                : undefined;
             return (
               <Field
                 label={gt("gate.group.retryLabel")}

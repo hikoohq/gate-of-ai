@@ -1,7 +1,6 @@
 import type { ComponentProps } from "react";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
-  Button,
   Notice,
   PropList,
   QuotaInlineBadge,
@@ -17,99 +16,24 @@ import {
   type summarizeGroupRoutes,
 } from "../gateway-draft.js";
 import type { buildGroupPoolInlineItems } from "../quota-adapter.js";
-import {
-  formatGatewaySectionLabels,
-  type GatewayExternalConflictState,
-} from "../gateway-concurrency.js";
 import { gt } from "../i18n.js";
 
 type PropItem = ComponentProps<typeof PropList>["items"][number];
 
 export interface GatewayDetailNoticesProps {
-  creating: boolean;
-  deletedExternally: boolean;
-  externalConflict: GatewayExternalConflictState | null;
-  selectedId?: string;
-  draft: Pick<GatewayDraft, "authMode">;
-  locale: string;
   groupExternalBlocked: boolean;
   groupExternalBlockedMessage: string;
-  onAdoptExternal?: () => void;
-  onKeepLocalOverExternal?: () => void;
-  onSaveDeletedAsNew?: () => void;
-  onDiscardDeleted?: () => void;
 }
 
 export function GatewayDetailNotices({
-  creating,
-  deletedExternally,
-  externalConflict,
-  selectedId,
-  draft,
-  locale,
   groupExternalBlocked,
   groupExternalBlockedMessage,
-  onAdoptExternal,
-  onKeepLocalOverExternal,
-  onSaveDeletedAsNew,
-  onDiscardDeleted,
 }: GatewayDetailNoticesProps) {
+  if (!groupExternalBlocked) return null;
   return (
-    <>
-      {deletedExternally && !creating && (
-        <div className="gate-inspector-notices" data-gate-deleted-externally="true">
-          <Notice
-            tone="error"
-            text={gt("gate.concurrency.deletedNotice")}
-            actions={
-              <>
-                {onSaveDeletedAsNew && (
-                  <Button size="small" variant="primary" data-action="save-deleted-as-new" onClick={onSaveDeletedAsNew}>
-                    {gt("gate.concurrency.saveAsNew")}
-                  </Button>
-                )}
-                {onDiscardDeleted && (
-                  <Button size="small" variant="quiet" data-action="discard-deleted" onClick={onDiscardDeleted}>
-                    {gt("gate.concurrency.discardClose")}
-                  </Button>
-                )}
-              </>
-            }
-          />
-        </div>
-      )}
-
-      {!deletedExternally && !creating && externalConflict && externalConflict.gatewayId === selectedId && (
-        <div className="gate-inspector-notices" data-gate-external-conflict="true">
-          <Notice
-            tone="warn"
-            text={gt("gate.concurrency.conflictNotice", {
-              sections: formatGatewaySectionLabels(externalConflict.conflictedSections, draft, locale),
-            })}
-            actions={
-              <>
-                {onAdoptExternal && (
-                  <Button size="small" variant="primary" data-action="adopt-external" onClick={onAdoptExternal}>
-                    {gt("gate.concurrency.adoptExternal")}
-                  </Button>
-                )}
-                {onKeepLocalOverExternal && (
-                  <Button size="small" variant="quiet" data-action="keep-local-overwrite" onClick={onKeepLocalOverExternal}>
-                    {gt("gate.concurrency.keepLocal")}
-                  </Button>
-                )}
-              </>
-            }
-          />
-        </div>
-      )}
-
-      {groupExternalBlocked && (
-        <div className="gate-inspector-notices">
-          <Notice tone="error" text={groupExternalBlockedMessage} />
-        </div>
-      )}
-    </>
+    <div className="gate-inspector-notices">
+      <Notice tone="error" text={groupExternalBlockedMessage} />
+    </div>
   );
 }
 
@@ -162,7 +86,6 @@ export function buildGatewayDirtySections(params: {
 export function buildGatewayPropItems(params: {
   isGroup: boolean;
   creating: boolean;
-  deletedExternally: boolean;
   selected?: GatewayListItem;
   draft: Pick<GatewayDraft, "protocol">;
   detailId: string;
@@ -174,7 +97,6 @@ export function buildGatewayPropItems(params: {
   const {
     isGroup,
     creating,
-    deletedExternally,
     selected,
     draft,
     detailId,
@@ -190,8 +112,6 @@ export function buildGatewayPropItems(params: {
       value:
         creating || !selected ? (
           <StatusBadge tone="idle">{gt("gate.quota.saveFirst")}</StatusBadge>
-        ) : deletedExternally ? (
-          <StatusBadge tone="error">{gt("gate.concurrency.deletedBadge")}</StatusBadge>
         ) : (
           <QuotaInlineBadge
             mode="pool"
@@ -221,9 +141,7 @@ export function buildGatewayPropItems(params: {
         : []),
       {
         label: gt("gate.detail.prop.routeStatus"),
-        value: deletedExternally ? (
-          <StatusBadge tone="error">{gt("gate.concurrency.deletedBadge")}</StatusBadge>
-        ) : creating || !groupSummary ? (
+        value: creating || !groupSummary ? (
           <StatusBadge tone="idle">{gt("gate.detail.prop.pendingSave")}</StatusBadge>
         ) : groupSummary.enabledCount === 0 ? (
           <StatusBadge tone="error">{gt("gate.card.group.noRoutes")}</StatusBadge>
@@ -279,9 +197,7 @@ export function buildGatewayPropItems(params: {
     },
     {
       label: gt("gate.detail.prop.credIso"),
-      value: deletedExternally ? (
-        <StatusBadge tone="error">{gt("gate.concurrency.deletedBadge")}</StatusBadge>
-      ) : creating || !selected ? (
+      value: creating || !selected ? (
         <StatusBadge tone="idle">{gt("gate.detail.prop.pendingSave")}</StatusBadge>
       ) : selected.authMode === "none" ? (
         <StatusBadge tone="ok">{gt("gate.detail.prop.noKeyLocal")}</StatusBadge>

@@ -31,7 +31,7 @@ import {
   shortGatewayId,
   type GatewayListItem,
 } from "../gateway-draft.js";
-import { MAX_MODEL_UNIT_PRICE, parseBoundedUnitPrice } from "../gate-validation.js";
+import { parseBoundedUnitPrice } from "../gate-validation.js";
 import { gt } from "../i18n.js";
 
 export interface PricingModelSuggestionsIndex {
@@ -131,9 +131,6 @@ function toDraft(rule: GatewayCustomPriceRule, idx: number): DraftRule {
 function parseUnitPriceField(raw: string, label: string): { ok: true; value: number } | { ok: false; message: string } {
   const parsed = parseBoundedUnitPrice(raw);
   if (parsed.ok) return parsed;
-  if (parsed.reason === "exceeds_max") {
-    return { ok: false, message: gt("gate.pricing.errMax", { label, max: MAX_MODEL_UNIT_PRICE.toLocaleString("en-US") }) };
-  }
   return { ok: false, message: gt("gate.pricing.errNonNeg", { label }) };
 }
 
@@ -482,7 +479,6 @@ export function UsagePricingDrawer({
                       className="sp-input sp-input--mono"
                       type="number"
                       min={0}
-                      max={MAX_MODEL_UNIT_PRICE}
                       step="any"
                       value={rule.inputPerM}
                       onChange={(e) => updateRule(rule.localKey, { inputPerM: e.target.value })}
@@ -494,7 +490,6 @@ export function UsagePricingDrawer({
                       className="sp-input sp-input--mono"
                       type="number"
                       min={0}
-                      max={MAX_MODEL_UNIT_PRICE}
                       step="any"
                       value={rule.outputPerM}
                       onChange={(e) => updateRule(rule.localKey, { outputPerM: e.target.value })}
@@ -506,7 +501,6 @@ export function UsagePricingDrawer({
                       className="sp-input sp-input--mono"
                       type="number"
                       min={0}
-                      max={MAX_MODEL_UNIT_PRICE}
                       step="any"
                       value={rule.cacheReadPerM}
                       onChange={(e) => updateRule(rule.localKey, { cacheReadPerM: e.target.value })}
@@ -518,7 +512,6 @@ export function UsagePricingDrawer({
                       className="sp-input sp-input--mono"
                       type="number"
                       min={0}
-                      max={MAX_MODEL_UNIT_PRICE}
                       step="any"
                       value={rule.cacheWritePerM}
                       onChange={(e) => updateRule(rule.localKey, { cacheWritePerM: e.target.value })}

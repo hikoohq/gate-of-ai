@@ -34,15 +34,6 @@ import {
   type LocalAdapterRecord,
   type ProviderAdapterInfo,
 } from "../gateway-draft.js";
-import {
-  isValidAdapterEgressDomain,
-  isValidAdapterHttpUrl,
-  isValidAdapterQuotaEndpoint,
-  isValidAdapterQuotaPath,
-  isValidAdapterRelativePath,
-  parseCustomRoutePatterns,
-  routePatternPreview,
-} from "../gate-validation.js";
 import { gt } from "../i18n.js";
 
 function localAdapterFieldLabel(path: string): string | undefined {
@@ -126,67 +117,6 @@ const METHOD_OPTIONS: readonly PaperSegmentedOption<"GET" | "POST">[] = [
   { value: "GET", label: "GET" },
   { value: "POST", label: "POST" },
 ];
-
-const HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const FORBIDDEN_DEFAULT_HEADERS = new Set([
-  "authorization", "x-api-key", "cookie",
-  "host", "content-length", "transfer-encoding", "connection", "keep-alive",
-  "te", "trailer", "upgrade", "proxy-authorization", "proxy-connection",
-  "proxy-authenticate", "forwarded", "via", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
-  "__proto__", "prototype", "constructor",
-  "managementkey", "management_key", "management-key",
-  "apikey", "api_key", "api-key", "secret", "secretkey", "secret_key",
-  "token", "password", "accesstoken", "access_token", "bearertoken", "bearer_token",
-  "authtoken", "auth_token", "privatekey", "private_key", "credentials",
-  "proxypassword", "proxy_password", "proxy-password", "proxyauth", "proxy_auth", "proxy-auth",
-  "refreshtoken", "refresh_token", "refresh-token", "oauthtoken", "oauth_token", "oauth-token",
-]);
-
-function validateDefaultHeaders(draft: LocalAdapterFormDraft): { message: string; rowIdx: number } | null {
-  const authHeader = draft.defaultAuthMode === "api-key" ? draft.defaultAuthHeader.trim().toLowerCase() : "";
-  const seen = new Set<string>();
-  const forbidden: string[] = [];
-  let forbiddenIdx = -1;
-  const invalid: string[] = [];
-  let invalidIdx = -1;
-  const duplicates: string[] = [];
-  let dupIdx = -1;
-  for (let idx = 0; idx < draft.defaultHeaders.length; idx += 1) {
-    const row = draft.defaultHeaders[idx];
-    const key = row.key.trim();
-    if (!key) {
-      if (row.value.trim()) return { message: gt("gate.localAdapter.err.emptyHeaderKey"), rowIdx: idx };
-      continue;
-    }
-    const lower = key.toLowerCase();
-    if (FORBIDDEN_DEFAULT_HEADERS.has(lower) || (authHeader && lower === authHeader)) {
-      if (forbiddenIdx < 0) forbiddenIdx = idx;
-      forbidden.push(key);
-      continue;
-    }
-    if (!HEADER_TOKEN_RE.test(key)) {
-      if (invalidIdx < 0) invalidIdx = idx;
-      invalid.push(key);
-      continue;
-    }
-    if (seen.has(lower)) {
-      if (dupIdx < 0) dupIdx = idx;
-      duplicates.push(key);
-    } else {
-      seen.add(lower);
-    }
-  }
-  if (forbidden.length > 0) {
-    return { message: gt("gate.localAdapter.err.forbiddenHeader", { keys: forbidden.join(", ") }), rowIdx: forbiddenIdx };
-  }
-  if (invalid.length > 0) {
-    return { message: gt("gate.localAdapter.err.invalidHeader", { keys: invalid.join(", ") }), rowIdx: invalidIdx };
-  }
-  if (duplicates.length > 0) {
-    return { message: gt("gate.localAdapter.err.dupHeader", { keys: duplicates.join(", ") }), rowIdx: dupIdx };
-  }
-  return null;
-}
 
 function getRegionRowIdError(
   regions: readonly RegionRow[],
@@ -608,72 +538,6 @@ export function LocalAdapterLibraryDialog({
     );
   };
 
-  const defaultUrlError = useMemo(() => {
-    void locale;
-    if (!draft.defaultUpstreamUrl.trim()) return undefined;
-    return isValidAdapterHttpUrl(draft.defaultUpstreamUrl)
-      ? undefined
-      : gt("gate.localAdapter.err.invalidUpstreamUrl");
-  }, [draft.defaultUpstreamUrl, locale]);
-
-  const modelsPathError = useMemo(() => {
-    void locale;
-    if (!draft.modelsEnabled || !draft.modelsPath.trim()) return undefined;
-    return isValidAdapterRelativePath(draft.modelsPath)
-      ? undefined
-      : gt("gate.localAdapter.err.invalidModelsPath");
-  }, [draft.modelsEnabled, draft.modelsPath, locale]);
-
-  const consoleUrlError = useMemo(() => {
-    void locale;
-    if (!draft.consoleUrl.trim()) return undefined;
-    return isValidAdapterHttpUrl(draft.consoleUrl, { httpsOnly: true, allowQuery: true })
-      ? undefined
-      : gt("gate.localAdapter.err.invalidConsoleUrl");
-  }, [draft.consoleUrl, locale]);
-
-  const quotaEndpointError = useMemo(() => {
-    void locale;
-    if (draft.quotaMode !== "balance-api") return undefined;
-    if (!draft.quotaEndpoint.trim()) {
-      return submitAttempted ? gt("gate.localAdapter.err.quotaQueryRequired") : undefined;
-    }
-    return isValidAdapterQuotaEndpoint(draft.quotaEndpoint)
-      ? undefined
-      : gt("gate.localAdapter.err.invalidQuotaEndpoint");
-  }, [draft.quotaEndpoint, draft.quotaMode, locale, submitAttempted]);
-
-  const quotaRemainingError = useMemo(() => {
-    void locale;
-    if (draft.quotaMode !== "balance-api") return undefined;
-    if (!draft.quotaRemainingPath.trim()) {
-      return submitAttempted ? gt("gate.localAdapter.err.quotaQueryRequired") : undefined;
-    }
-    return isValidAdapterQuotaPath(draft.quotaRemainingPath)
-      ? undefined
-      : gt("gate.localAdapter.err.invalidQuotaPath");
-  }, [draft.quotaMode, draft.quotaRemainingPath, locale, submitAttempted]);
-
-  const quotaLimitError = useMemo(() => {
-    void locale;
-    if (draft.quotaMode !== "balance-api" || !draft.quotaLimitPath.trim()) return undefined;
-    return isValidAdapterQuotaPath(draft.quotaLimitPath)
-      ? undefined
-      : gt("gate.localAdapter.err.invalidQuotaPath");
-  }, [draft.quotaLimitPath, draft.quotaMode, locale]);
-
-  const egressDomainsError = useMemo(() => {
-    void locale;
-    const raw = draft.egressDomainsText.trim();
-    if (!raw) return undefined;
-    const items = parseCustomRoutePatterns(raw);
-    const invalid = items
-      .filter((item) => !isValidAdapterEgressDomain(item))
-      .map((item) => routePatternPreview(item));
-    if (invalid.length === 0) return undefined;
-    return gt("gate.localAdapter.err.invalidEgressDomains", { items: invalid.slice(0, 4).join("、") });
-  }, [draft.egressDomainsText, locale]);
-
   const handleSaveForm = async () => {
     if (!bridge || saving) return;
     setSubmitAttempted(true);
@@ -684,30 +548,15 @@ export function LocalAdapterLibraryDialog({
       const idCheck = validateHikooIdInput(draft.id, { required: true, existingIds: takenIds });
       if (!idCheck.valid) return showFormError(idCheck.message, `${idPrefix}-id`);
     }
-    if (defaultUrlError) {
-      return showFormError(defaultUrlError, `${idPrefix}-url`);
-    }
-    for (const proto of draft.supportedProtocols) {
-      const pUrl = (draft.protocolUpstreamUrls[proto] ?? "").trim();
-      if (pUrl && !isValidAdapterHttpUrl(pUrl)) {
-        setAdvancedOpen(true);
-        const msg = gt("gate.localAdapter.err.invalidUpstreamUrl");
-        toast.push({ tone: "error", text: msg });
-        window.requestAnimationFrame(() => focusFormField(`${idPrefix}-purl-${proto}`));
-        return;
-      }
-    }
     for (let idx = 0; idx < draft.regionalEndpoints.length; idx += 1) {
       const regionErr = getRegionRowIdError(draft.regionalEndpoints, idx, true);
       if (regionErr) {
         setAdvancedOpen(true);
         toast.push({ tone: "error", text: regionErr });
-        const targetId = `${idPrefix}-region-id-${idx}`;
-        window.requestAnimationFrame(() => focusFormField(targetId));
+        window.requestAnimationFrame(() => focusFormField(`${idPrefix}-region-id-${idx}`));
         return;
       }
-      const rUrl = draft.regionalEndpoints[idx].upstreamUrl.trim();
-      if (!rUrl || !isValidAdapterHttpUrl(rUrl)) {
+      if (!draft.regionalEndpoints[idx].upstreamUrl.trim()) {
         setAdvancedOpen(true);
         const msg = gt("gate.localAdapter.err.regionUrlRequired", { n: idx + 1 });
         toast.push({ tone: "error", text: msg });
@@ -715,29 +564,13 @@ export function LocalAdapterLibraryDialog({
         return;
       }
     }
-    const headerErr = validateDefaultHeaders(draft);
-    if (headerErr) return showFormError(headerErr.message, `${idPrefix}-hdr-key-${headerErr.rowIdx}`);
-    if (modelsPathError) return showFormError(modelsPathError, `${idPrefix}-mpath`);
-    if (consoleUrlError) return showFormError(consoleUrlError, `${idPrefix}-curl`);
     if (draft.quotaMode === "balance-api") {
       if (!draft.quotaEndpoint.trim()) {
         return showFormError(gt("gate.localAdapter.err.quotaQueryRequired"), `${idPrefix}-qep`);
       }
-      if (!isValidAdapterQuotaEndpoint(draft.quotaEndpoint)) {
-        return showFormError(gt("gate.localAdapter.err.invalidQuotaEndpoint"), `${idPrefix}-qep`);
-      }
       if (!draft.quotaRemainingPath.trim()) {
         return showFormError(gt("gate.localAdapter.err.quotaQueryRequired"), `${idPrefix}-qrem`);
       }
-      if (!isValidAdapterQuotaPath(draft.quotaRemainingPath)) {
-        return showFormError(gt("gate.localAdapter.err.invalidQuotaPath"), `${idPrefix}-qrem`);
-      }
-      if (quotaLimitError) {
-        return showFormError(quotaLimitError, `${idPrefix}-qlim`);
-      }
-    }
-    if (egressDomainsError) {
-      return showFormError(egressDomainsError, `${idPrefix}-egress`);
     }
 
     const doc = buildDocumentFromDraft(draft);
@@ -1100,7 +933,6 @@ export function LocalAdapterLibraryDialog({
                   label={gt("gate.localAdapter.defaultUrl.label")}
                   htmlFor={`${idPrefix}-url`}
                   hint={gt("gate.localAdapter.defaultUrl.hint")}
-                  error={defaultUrlError}
                   reserveMessageSlot
                 >
                   <input
@@ -1108,7 +940,6 @@ export function LocalAdapterLibraryDialog({
                     name="defaultUpstreamUrl"
                     className="sp-input sp-input--mono"
                     value={draft.defaultUpstreamUrl}
-                    aria-invalid={defaultUrlError ? "true" : undefined}
                     placeholder={gt("gate.localAdapter.defaultUrl.ph")}
                     onChange={(e) => patchDraft("defaultUpstreamUrl", e.target.value)}
                   />
@@ -1125,23 +956,17 @@ export function LocalAdapterLibraryDialog({
                   <div className="gate-lad-details-body">
                     {draft.supportedProtocols.map((proto) => {
                       const pUrl = draft.protocolUpstreamUrls[proto] ?? "";
-                      const pUrlErr =
-                        pUrl.trim() && !isValidAdapterHttpUrl(pUrl)
-                          ? gt("gate.localAdapter.err.invalidUpstreamUrl")
-                          : undefined;
                       return (
                         <Field
                           key={proto}
                           label={gt("gate.localAdapter.protoUrl.label", { proto: PROTOCOL_SHORT[proto] ?? proto })}
                           htmlFor={`${idPrefix}-purl-${proto}`}
-                          error={pUrlErr}
                           reserveMessageSlot
                         >
                           <input
                             id={`${idPrefix}-purl-${proto}`}
                             className="sp-input sp-input--mono"
                             value={pUrl}
-                            aria-invalid={pUrlErr ? "true" : undefined}
                             placeholder={draft.defaultUpstreamUrl || gt("gate.localAdapter.defaultUrl.ph")}
                             onChange={(e) =>
                               mutateDraft((prev) => ({
@@ -1200,11 +1025,6 @@ export function LocalAdapterLibraryDialog({
                                 id={`${idPrefix}-region-url-${idx}`}
                                 className="sp-input sp-input--mono"
                                 value={region.upstreamUrl}
-                                aria-invalid={
-                                  region.upstreamUrl.trim() && !isValidAdapterHttpUrl(region.upstreamUrl)
-                                    ? "true"
-                                    : undefined
-                                }
                                 placeholder={gt("gate.localAdapter.regions.urlPh")}
                                 aria-label={gt("gate.localAdapter.regions.urlPh")}
                                 onChange={(e) => updateRegion(idx, { upstreamUrl: e.target.value })}
@@ -1377,14 +1197,12 @@ export function LocalAdapterLibraryDialog({
                     <Field
                       label={gt("gate.localAdapter.models.path")}
                       htmlFor={`${idPrefix}-mpath`}
-                      error={modelsPathError}
                       reserveMessageSlot
                     >
                       <input
                         id={`${idPrefix}-mpath`}
                         className="sp-input sp-input--mono"
                         value={draft.modelsPath}
-                        aria-invalid={modelsPathError ? "true" : undefined}
                         placeholder="/models"
                         onChange={(e) => patchDraft("modelsPath", e.target.value)}
                       />
@@ -1414,14 +1232,12 @@ export function LocalAdapterLibraryDialog({
                   <Field
                     label={gt("gate.localAdapter.consoleUrl.label")}
                     htmlFor={`${idPrefix}-curl`}
-                    error={consoleUrlError}
                     reserveMessageSlot
                   >
                     <input
                       id={`${idPrefix}-curl`}
                       className="sp-input sp-input--mono"
                       value={draft.consoleUrl}
-                      aria-invalid={consoleUrlError ? "true" : undefined}
                       placeholder={gt("gate.localAdapter.consoleUrl.ph")}
                       onChange={(e) => patchDraft("consoleUrl", e.target.value)}
                     />
@@ -1434,7 +1250,7 @@ export function LocalAdapterLibraryDialog({
                       label={gt("gate.localAdapter.quotaQuery.endpoint")}
                       htmlFor={`${idPrefix}-qep`}
                       required
-                      error={quotaEndpointError}
+                      error={submitAttempted && !draft.quotaEndpoint.trim() ? gt("gate.localAdapter.err.quotaQueryRequired") : undefined}
                       reserveMessageSlot
                       hint={gt("gate.localAdapter.quotaQuery.endpointHint")}
                     >
@@ -1442,7 +1258,7 @@ export function LocalAdapterLibraryDialog({
                         id={`${idPrefix}-qep`}
                         className="sp-input sp-input--mono"
                         value={draft.quotaEndpoint}
-                        aria-invalid={quotaEndpointError ? "true" : undefined}
+                        aria-invalid={submitAttempted && !draft.quotaEndpoint.trim() ? "true" : undefined}
                         placeholder={gt("gate.localAdapter.quotaQuery.endpointPh")}
                         onChange={(e) => patchDraft("quotaEndpoint", e.target.value)}
                       />
@@ -1472,14 +1288,14 @@ export function LocalAdapterLibraryDialog({
                         label={gt("gate.localAdapter.quotaQuery.remainingPath")}
                         htmlFor={`${idPrefix}-qrem`}
                         required
-                        error={quotaRemainingError}
+                        error={submitAttempted && !draft.quotaRemainingPath.trim() ? gt("gate.localAdapter.err.quotaQueryRequired") : undefined}
                         reserveMessageSlot
                       >
                         <input
                           id={`${idPrefix}-qrem`}
                           className="sp-input sp-input--mono"
                           value={draft.quotaRemainingPath}
-                          aria-invalid={quotaRemainingError ? "true" : undefined}
+                          aria-invalid={submitAttempted && !draft.quotaRemainingPath.trim() ? "true" : undefined}
                           placeholder={gt("gate.localAdapter.quotaQuery.remainingPh")}
                           onChange={(e) => patchDraft("quotaRemainingPath", e.target.value)}
                         />
@@ -1487,14 +1303,12 @@ export function LocalAdapterLibraryDialog({
                       <Field
                         label={gt("gate.localAdapter.quotaQuery.limitPath")}
                         htmlFor={`${idPrefix}-qlim`}
-                        error={quotaLimitError}
                         reserveMessageSlot
                       >
                         <input
                           id={`${idPrefix}-qlim`}
                           className="sp-input sp-input--mono"
                           value={draft.quotaLimitPath}
-                          aria-invalid={quotaLimitError ? "true" : undefined}
                           placeholder={gt("gate.localAdapter.quotaQuery.limitPh")}
                           onChange={(e) => patchDraft("quotaLimitPath", e.target.value)}
                         />
@@ -1513,7 +1327,6 @@ export function LocalAdapterLibraryDialog({
                   label={gt("gate.localAdapter.egress.label")}
                   htmlFor={`${idPrefix}-egress`}
                   hint={gt("gate.localAdapter.egress.hint")}
-                  error={egressDomainsError}
                   reserveMessageSlot
                 >
                   <textarea
@@ -1521,7 +1334,6 @@ export function LocalAdapterLibraryDialog({
                     className="sp-input sp-input--mono gate-lad-textarea"
                     rows={3}
                     value={draft.egressDomainsText}
-                    aria-invalid={egressDomainsError ? "true" : undefined}
                     placeholder={gt("gate.localAdapter.egress.ph")}
                     onChange={(e) => patchDraft("egressDomainsText", e.target.value)}
                   />

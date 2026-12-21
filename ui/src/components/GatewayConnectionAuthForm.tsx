@@ -32,11 +32,6 @@ import {
   type ProviderAdapterInfo,
   type SubscriptionTargetInfo,
 } from "../gateway-draft.js";
-import {
-  GATEWAY_TIMEOUT_MAX_MS,
-  GATEWAY_TIMEOUT_MIN_MS,
-  validateOptionalIntRange,
-} from "../gate-validation.js";
 import { gt } from "../i18n.js";
 import { isSafeHttpsUrl } from "../quota-presentation.js";
 import type { SubscriptionBusyAction } from "../useGatewaySubscription.js";
@@ -68,7 +63,6 @@ export interface GatewayConnectionAuthFormProps {
   idFieldId?: string;
   showIdEmptyError?: boolean;
   idResetKey?: string | number;
-  authHeaderError?: string;
   subscriptionTargets: readonly SubscriptionTargetInfo[];
   subscriptionStatus: GatewayAuthStatus | null;
   subscriptionLoading: boolean;
@@ -99,7 +93,6 @@ export function GatewayConnectionAuthForm({
   idFieldId,
   showIdEmptyError = false,
   idResetKey,
-  authHeaderError,
   subscriptionTargets,
   subscriptionStatus,
   subscriptionLoading,
@@ -323,13 +316,12 @@ export function GatewayConnectionAuthForm({
 
   const customAuthHeadersFields = (
     <div className="sp-form-row">
-      <Field label={gt("gate.conn.authHeader.label")} htmlFor="gate-auth-header" fieldId="gate-auth-header" error={authHeaderError}>
+      <Field label={gt("gate.conn.authHeader.label")} htmlFor="gate-auth-header" fieldId="gate-auth-header">
         <input
           id="gate-auth-header"
           className="sp-input sp-input--mono"
           name="authHeader"
           value={draft.authHeader}
-          aria-invalid={authHeaderError ? "true" : undefined}
           placeholder={gt("gate.conn.authHeader.ph", { header: defaultHeader })}
           onChange={(event) => onDraftChange((prev) => ({ ...prev, authHeader: event.target.value }), { invalidateTest: true, touchAuth: true })}
         />
@@ -723,11 +715,6 @@ export function GatewayConnectionAuthForm({
                   label={gt("gate.conn.timeout.label")}
                   htmlFor="gate-provider-timeout"
                   hint={gt("gate.group.timeout.hint")}
-                  error={
-                    validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid"
-                      ? gt("gate.val.timeoutRange")
-                      : undefined
-                  }
                   reserveMessageSlot
                 >
                   <input
@@ -739,11 +726,6 @@ export function GatewayConnectionAuthForm({
                     step={1000}
                     name="timeoutMs"
                     value={draft.timeoutMs}
-                    aria-invalid={
-                      validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid"
-                        ? "true"
-                        : undefined
-                    }
                     onChange={(event) => onDraftChange((prev) => ({ ...prev, timeoutMs: event.target.value }))}
                   />
                 </Field>
@@ -863,11 +845,6 @@ export function GatewayConnectionAuthForm({
                 label={gt("gate.conn.timeout.label")}
                 htmlFor="gate-provider-timeout"
                 hint={gt("gate.group.timeout.hint")}
-                error={
-                  validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid"
-                    ? gt("gate.val.timeoutRange")
-                    : undefined
-                }
                 reserveMessageSlot
               >
                 <input
@@ -879,11 +856,6 @@ export function GatewayConnectionAuthForm({
                   step={1000}
                   name="timeoutMs"
                   value={draft.timeoutMs}
-                  aria-invalid={
-                    validateOptionalIntRange(draft.timeoutMs, GATEWAY_TIMEOUT_MIN_MS, GATEWAY_TIMEOUT_MAX_MS) === "invalid"
-                      ? "true"
-                      : undefined
-                  }
                   onChange={(event) => onDraftChange((prev) => ({ ...prev, timeoutMs: event.target.value }))}
                 />
               </Field>

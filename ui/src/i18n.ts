@@ -228,42 +228,6 @@ export const GATE_MESSAGES = {
     "zh-CN": "请先输入当前目标对应的 API Key 后再执行操作。",
     en: "Enter an API key for the current destination before continuing.",
   },
-  "gate.err.gatewayConflict": {
-    "zh-CN": "此网关已在其他窗口修改或删除，请先核对最新状态后再保存。",
-    en: "This gateway was modified or deleted in another window. Review the latest state before saving.",
-  },
-  "gate.concurrency.autoMerged": {
-    "zh-CN": "已同步其他窗口的外部更新，本地未保存改动已保留。",
-    en: "Synced external updates from another window while keeping your local edits.",
-  },
-  "gate.concurrency.conflictNotice": {
-    "zh-CN": "其他窗口同时修改了「{sections}」，请选择采用外部最新或保留本地覆盖。",
-    en: "Another window also modified \"{sections}\". Choose whether to adopt external changes or overwrite with yours.",
-  },
-  "gate.concurrency.adoptExternal": {
-    "zh-CN": "采用外部最新",
-    en: "Adopt External",
-  },
-  "gate.concurrency.keepLocal": {
-    "zh-CN": "保留本地覆盖",
-    en: "Keep Local",
-  },
-  "gate.concurrency.deletedBadge": {
-    "zh-CN": "已在其他窗口删除",
-    en: "Deleted Elsewhere",
-  },
-  "gate.concurrency.deletedNotice": {
-    "zh-CN": "此网关已在其他窗口删除，当前草稿仅保留在本地。",
-    en: "This gateway was deleted in another window. Your unsaved draft is kept locally.",
-  },
-  "gate.concurrency.saveAsNew": {
-    "zh-CN": "另存为新项",
-    en: "Save as New",
-  },
-  "gate.concurrency.discardClose": {
-    "zh-CN": "放弃并关闭",
-    en: "Discard & Close",
-  },
 
   // Controller runtime status & feedback
   "gate.ctrl.created": { "zh-CN": "已新建{label}「{name}」。", en: "Created {label} \"{name}\"." },

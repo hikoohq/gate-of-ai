@@ -41,7 +41,6 @@ import {
   type ModelRow,
   type ProviderAdapterInfo,
 } from "../gateway-draft.js";
-import { endpointHeaderFieldId, type GatewayHeaderValidationIssue } from "../gateway-validation.js";
 import { gt } from "../i18n.js";
 import type { DraftUpdater } from "./GatewayConnectionAuthForm.js";
 import { RemoteModelsPanel, type DraftGatewayPayload } from "./RemoteModelsPanel.js";
@@ -155,9 +154,6 @@ export interface ProtocolEndpointsCardProps {
   proxyCredEditSeq: number;
   urlError?: { protocol: GatewayProtocol; message: string; seq: number } | null;
   urlFieldIdPrefix?: string;
-  headerErrors?: readonly GatewayHeaderValidationIssue[];
-  showHeaderErrors?: boolean;
-  headerErrorFocus?: { protocol: GatewayProtocol; fieldId: string; seq: number } | null;
   onClearUrlError?: () => void;
   onDraftChange: DraftUpdater;
   onTestProtocol: (protocol: GatewayProtocol) => void;
@@ -181,9 +177,6 @@ export function ProtocolEndpointsCard({
   proxyCredEditSeq,
   urlError,
   urlFieldIdPrefix,
-  headerErrors = [],
-  showHeaderErrors = false,
-  headerErrorFocus = null,
   onClearUrlError,
   onDraftChange,
   onTestProtocol,
@@ -210,14 +203,6 @@ export function ProtocolEndpointsCard({
       focusFormField(`${idPrefix}-url-${urlError.protocol}`);
     });
   }, [idPrefix, urlError?.protocol, urlError?.seq]);
-
-  useEffect(() => {
-    if (!headerErrorFocus) return;
-    setActiveProto(headerErrorFocus.protocol);
-    queueMicrotask(() => {
-      focusFormField(headerErrorFocus.fieldId);
-    });
-  }, [headerErrorFocus?.fieldId, headerErrorFocus?.protocol, headerErrorFocus?.seq]);
 
   const isSubscription = draft.authMode === "subscription";
   const effectiveProto: GatewayProtocol = isSubscription ? draft.protocol : activeProto;
@@ -695,10 +680,7 @@ export function ProtocolEndpointsCard({
 
                   <details
                     className="gate-proto-headers-details"
-                    open={
-                      endpoint.headers.length > 0 ||
-                      (showHeaderErrors && headerErrors.some((issue) => issue.protocol === effectiveProto))
-                    }
+                    open={endpoint.headers.length > 0}
                   >
                     <summary className="gate-proto-headers-summary">
                       <span>{gt("gate.proto.headersToggle")}</span>
@@ -710,76 +692,60 @@ export function ProtocolEndpointsCard({
                       {endpoint.headers.length === 0 ? (
                         <p className="sp-field-hint">{gt("gate.proto.headersEmpty")}</p>
                       ) : (
-                        endpoint.headers.map((row, idx) => {
-                          const rowError = showHeaderErrors
-                            ? headerErrors.find(
-                                (issue) =>
-                                  issue.scope === "endpoint" &&
-                                  issue.protocol === effectiveProto &&
-                                  issue.rowIndex === idx,
-                              )
-                            : undefined;
-                          return (
-                            <div className="gate-kv-row" key={idx}>
-                              <input
-                                id={endpointHeaderFieldId(effectiveProto, idx)}
-                                className="sp-input sp-input--mono"
-                                value={row.key}
-                                aria-invalid={rowError ? "true" : undefined}
-                                placeholder={gt("gate.headers.keyPh")}
-                                onChange={(event) => {
-                                  const key = event.target.value;
-                                  onDraftChange(
-                                    (prev) =>
-                                      updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
-                                        ...ep,
-                                        headers: ep.headers.map((r, i) => (i === idx ? { ...r, key } : r)),
-                                      })),
-                                    { invalidateTest: true },
-                                  );
-                                }}
-                              />
-                              <input
-                                className="sp-input sp-input--mono"
-                                value={row.value}
-                                placeholder={gt("gate.headers.valPh")}
-                                onChange={(event) => {
-                                  const value = event.target.value;
-                                  onDraftChange(
-                                    (prev) =>
-                                      updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
-                                        ...ep,
-                                        headers: ep.headers.map((r, i) => (i === idx ? { ...r, value } : r)),
-                                      })),
-                                    { invalidateTest: true },
-                                  );
-                                }}
-                              />
-                              <Button
-                                size="small"
-                                title={gt("gate.common.remove")}
-                                aria-label={gt("gate.headers.removeAria")}
-                                onClick={() =>
-                                  onDraftChange(
-                                    (prev) =>
-                                      updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
-                                        ...ep,
-                                        headers: ep.headers.filter((_, i) => i !== idx),
-                                      })),
-                                    { invalidateTest: true },
-                                  )
-                                }
-                              >
-                                <svg className="icon" aria-hidden="true"><use href="#i-trash" /></svg>
-                              </Button>
-                              {rowError && (
-                                <div className="gate-kv-row-error" role="alert">
-                                  {rowError.message}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })
+                        endpoint.headers.map((row, idx) => (
+                          <div className="gate-kv-row" key={idx}>
+                            <input
+                              id={`gate-ep-header-key-${effectiveProto}-${idx}`}
+                              className="sp-input sp-input--mono"
+                              value={row.key}
+                              placeholder={gt("gate.headers.keyPh")}
+                              onChange={(event) => {
+                                const key = event.target.value;
+                                onDraftChange(
+                                  (prev) =>
+                                    updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                                      ...ep,
+                                      headers: ep.headers.map((r, i) => (i === idx ? { ...r, key } : r)),
+                                    })),
+                                  { invalidateTest: true },
+                                );
+                              }}
+                            />
+                            <input
+                              className="sp-input sp-input--mono"
+                              value={row.value}
+                              placeholder={gt("gate.headers.valPh")}
+                              onChange={(event) => {
+                                const value = event.target.value;
+                                onDraftChange(
+                                  (prev) =>
+                                    updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                                      ...ep,
+                                      headers: ep.headers.map((r, i) => (i === idx ? { ...r, value } : r)),
+                                    })),
+                                  { invalidateTest: true },
+                                );
+                              }}
+                            />
+                            <Button
+                              size="small"
+                              title={gt("gate.common.remove")}
+                              aria-label={gt("gate.headers.removeAria")}
+                              onClick={() =>
+                                onDraftChange(
+                                  (prev) =>
+                                    updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                                      ...ep,
+                                      headers: ep.headers.filter((_, i) => i !== idx),
+                                    })),
+                                  { invalidateTest: true },
+                                )
+                              }
+                            >
+                              <svg className="icon" aria-hidden="true"><use href="#i-trash" /></svg>
+                            </Button>
+                          </div>
+                        ))
                       )}
                     </div>
                     <div className="gate-kv-actions">

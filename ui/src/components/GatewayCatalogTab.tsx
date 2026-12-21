@@ -304,7 +304,7 @@ export function GatewayCatalogTab({
   }, [ctrl, filter.query, filter.values, isCreatingHere, toast]);
 
   const isSelectedVisible =
-    !selectedId || ctrl.dirty || ctrl.deletedExternally || kindItems.length === 0 || visibleItems.some((item) => item.id === selectedId);
+    !selectedId || ctrl.dirty || kindItems.length === 0 || visibleItems.some((item) => item.id === selectedId);
   const effectiveSelected = isSelectedVisible ? selectedHere : undefined;
   const prevSelectedIdRef = useRef<string | null>(selectedId);
 
@@ -317,7 +317,7 @@ export function GatewayCatalogTab({
       setFilter((prev) => ({ ...EMPTY_FILTER_STATE, sort: prev.sort ?? "name" }));
       return;
     }
-    if (!ctrl.dirty && !ctrl.deletedExternally) {
+    if (!ctrl.dirty) {
       ctrl.clearSelection();
     }
   }, [active, ctrl, kindItems, selectedId, visibleItems]);
@@ -729,12 +729,6 @@ export function GatewayCatalogTab({
                 allUserTags={ctrl.allUserTags}
                 draft={ctrl.draft}
                 dirty={ctrl.dirty}
-                deletedExternally={ctrl.deletedExternally}
-                externalConflict={ctrl.externalConflict}
-                onAdoptExternal={ctrl.handleAdoptExternalGateway}
-                onKeepLocalOverExternal={ctrl.handleKeepLocalOverExternal}
-                onSaveDeletedAsNew={ctrl.handleSaveDeletedAsNew}
-                onDiscardDeleted={ctrl.handleDiscardDeleted}
                 backendGroupError={ctrl.backendGroupError}
                 sectionDirty={ctrl.sectionDirty}
                 draftChangeToken={ctrl.draftChangeToken}
