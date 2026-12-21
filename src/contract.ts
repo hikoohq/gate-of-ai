@@ -345,6 +345,7 @@ export interface GatewayListItem {
   failover?: GatewayFailoverPolicy;
   timeoutMs?: number;
   document: Record<string, unknown>;
+  docDigest: string;
   diskDigest: string;
   confirmedDigest: string | null;
   configConfirmed: boolean;

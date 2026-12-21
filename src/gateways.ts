@@ -7,7 +7,7 @@ import {
   type NetworkRoutingConfig, type PluginHostBridge, type UserTagsStoreFile,
 } from "@hikoo-core/ai-law-contracts";
 import {
-  assertWritableSpecVersion, checkId, directories, effectiveGatewayAuth, gatewayDestinationDigest, getProviderNativeProtocols, isExternalGateway, isGatewayGroup,
+  assertWritableSpecVersion, checkId, configDigest, directories, effectiveGatewayAuth, gatewayDestinationDigest, getProviderNativeProtocols, isExternalGateway, isGatewayGroup,
   isProviderGateway, normalizeUserTags,
   projectProviderEndpoint, readCatalog, readMarketAdoptedIds, readResource, resolveProviderProtocolEndpoints, resolveResourceUserTags, validateGateway,
   type Gateway, type GatewayProtocol, type ModelGroupGateway, type ProviderGateway,
@@ -42,6 +42,7 @@ export type AuthorizedRouteTarget =
 
 export interface SaveGatewayInput extends ProviderProxyAuthInput {
   id: string; document: unknown; create?: boolean; apiKey?: string; clearApiKey?: boolean;
+  expectedDiskDigest?: string;
   confirmReuseApiKey?: boolean;
   managementKey?: string; clearManagementKey?: boolean;
   userTags?: string[];
@@ -75,12 +76,14 @@ function draftGateway(id: string, document: unknown): { gateway: ManagedGateway;
       return { gateway: validateGateway(id, { ...row, proxy: { ...proxy, url } }) as ManagedGateway, pastedAuth: auth };
     }
     return { gateway: validateGateway(id, document) as ManagedGateway };
-  } catch {
+  } catch (error) {
+    if (isVortexError(error) && (error.details?.code === "GATEWAY_FORBIDDEN_HEADER" ||
+      error.details?.code === "GATEWAY_DUPLICATE_VIRTUAL_MODEL")) throw error;
     throw invalidArgument("网关配置无效。请检查地址、协议、请求头、模型、代理和路线后重试。");
   }
 }
 
-function savedManagedGateway(id: string, path: string, bytes: Buffer, allowLegacyRepair = false): ManagedGateway | undefined {
+function savedGateway(id: string, path: string, bytes: Buffer, allowLegacyRepair = false): Gateway | undefined {
   let document: unknown;
   let gateway: Gateway;
   try {
@@ -93,7 +96,6 @@ function savedManagedGateway(id: string, path: string, bytes: Buffer, allowLegac
     if (allowLegacyRepair && (kind === undefined || kind === "provider" || kind === "group")) return undefined;
     throw failedPrecondition("The saved gateway document is invalid. Correct it before editing or deleting it.", { gatewayId: id });
   }
-  assertManagedGateway(gateway);
   return gateway;
 }
 
@@ -330,7 +332,7 @@ export class Gateways {
       ...(gateway.protocol !== undefined ? { protocol: gateway.protocol } : {}),
       ...(gateway.defaultModel !== undefined ? { defaultModel: gateway.defaultModel } : {}),
       ...(gateway.timeoutMs !== undefined ? { timeoutMs: gateway.timeoutMs } : {}),
-      document: openDocument(gateway), diskDigest, confirmedDigest,
+      document: openDocument(gateway), docDigest: configDigest(gateway.document), diskDigest, confirmedDigest,
       configConfirmed: !usesApiKey(gateway) || !status?.apiKeyConfigured || confirmedDigest === diskDigest,
       apiKeyConfigured: status?.apiKeyConfigured ?? false,
       proxyAuthConfigured: isProviderGateway(gateway) && gateway.proxy?.mode === "custom" ? proxyAuthConfigured : false,
@@ -596,7 +598,7 @@ export class Gateways {
   }
 
   async save(params: SaveGatewayInput): Promise<GatewayListItem> {
-    const { id } = params;
+    const { id, expectedDiskDigest } = params;
     const { gateway, pastedAuth } = draftGateway(id, params.document);
     const requestedTags = params.userTags === undefined ? undefined : normalizeUserTags(params.userTags);
     const subscription = !isGatewayGroup(gateway) && gateway.authMode === "subscription";
@@ -610,9 +612,18 @@ export class Gateways {
     return this.serial(id, async () => {
       if (params.create === true) await this.assertEditableId(id);
       const path = await this.file(id, params.create === true);
-      if (params.create === false && !path.exists) throw notFound("该网关配置已被删除。");
-      const previous = path.exists ? await readFile(path.name) : undefined;
-      const previousGateway = previous && savedManagedGateway(id, path.name, previous, params.create === undefined);
+      const previous = path.exists ? await readFile(path.name).catch(error => {
+        if (expectedDiskDigest === undefined || !absent(error)) throw error;
+      }) : undefined;
+      const previousGateway = previous && savedGateway(id, path.name, previous, params.create === undefined);
+      if (params.create !== true && expectedDiskDigest !== undefined) {
+        const currentDocDigest = previousGateway ? configDigest(previousGateway.document) : null;
+        if (expectedDiskDigest !== currentDocDigest) {
+          throw conflict("网关配置已在其他窗口修改或删除。", { code: "GATEWAY_CONFLICT", currentDocDigest });
+        }
+      }
+      if (params.create === false && !previous) throw notFound("该网关配置已被删除。");
+      if (previousGateway) assertManagedGateway(previousGateway);
       if (isProviderGateway(gateway) && gateway.adapter === OPENCODE_GO_ADAPTER) {
         const headers = new Headers(gateway.headers);
         if (!headers.get(OPENCODE_SESSION_HEADER)) {
@@ -722,7 +733,8 @@ export class Gateways {
   async delete(id: string, revoke: () => Promise<void>): Promise<{ removed: true }> {
     return this.serial(id, async () => {
       const path = await this.file(id);
-      if (path.exists) savedManagedGateway(id, path.name, await readFile(path.name));
+      const previous = path.exists && savedGateway(id, path.name, await readFile(path.name));
+      if (previous) assertManagedGateway(previous);
       const catalog = await this.readAllGateways();
       const refs = findReferencingGroups(id, catalog);
       if (refs.length > 0) {

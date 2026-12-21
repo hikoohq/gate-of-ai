@@ -6,6 +6,7 @@ export const PLUGIN_ERROR_REGISTRY: readonly ErrorRegistryEntry[] = [
   { code: "ADAPTER_PLAN_ORIGIN_MISMATCH", ref: "GT-1027", categories: ["FORBIDDEN"], retryable: false },
   { code: "EXTERNAL_CONFIG_CHANGED", ref: "GT-1032", categories: ["FAILED_PRECONDITION"], retryable: false },
   { code: "EXTERNAL_MODEL_CONFLICT", ref: "GT-1044", categories: ["FAILED_PRECONDITION"], retryable: false },
+  { code: "GATEWAY_CONFLICT", ref: "GT-1287", categories: ["CONFLICT"], retryable: false },
   { code: "GATEWAY_EXPORT_KEYS_IN_USE", ref: "GT-1058", categories: ["FAILED_PRECONDITION"], retryable: false },
   { code: "GATEWAY_GROUP_INVALID", ref: "GT-1068", categories: ["INVALID_ARGUMENT"], retryable: false },
   { code: "GATEWAY_GROUP_NO_READY_ROUTE", ref: "GT-1079", categories: ["FAILED_PRECONDITION"], retryable: false },
