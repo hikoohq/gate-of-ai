@@ -515,10 +515,10 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
         access: "ownUi", serialize: true,
         input: z.record(z.string(), z.unknown()),
         handler: async ({ listenPort, ...params }) => {
-          validateNetworkRoutingSave(params);
           const save = () => callGatewayCore<Record<string, unknown>>(context.host, "network.routing.save", params);
           if (listenPort === undefined) return save();
           const port = parseWithSchema(listenPortSchema, listenPort, "listenPort");
+          validateNetworkRoutingSave(params);
           return { ...await proxy.saveWithPort(port, save), listenPort: port };
         },
       }),
