@@ -26,7 +26,6 @@ function loadGateUiBundle() {
           'export * from "./gateway-draft.ts";',
           'export { gt } from "./i18n.ts";',
           'export { i18n } from "@hikoo-core/ai-weaver-ui";',
-          'export { parseProviderProtoTabId } from "./components/GatewayDetail.tsx";',
           'export { ProviderPresetWall } from "./components/ProviderPresetWall.tsx";',
           'export { GatewayConnectionAuthForm } from "./components/GatewayConnectionAuthForm.tsx";',
         ].join("\n"),
@@ -91,13 +90,6 @@ const SAMPLE_SUB_TARGETS = [
     protocols: ["openai-responses"],
   },
 ];
-
-test("provider validation targets resolve to their protocol tabs", async () => {
-  const { parseProviderProtoTabId } = await loadGateUiBundle();
-  const tabs = ["openai-chat", "openai-responses", "anthropic-messages"];
-  assert.deepEqual([...tabs.map(tab => parseProviderProtoTabId(`conn:proto:${tab}`)), parseProviderProtoTabId("meta")],
-    [...tabs, null]);
-});
 
 test("English provider presets preserve custom labels and other brands", async t => {
   const { formatProviderAdapterDisplayName, i18n } = await loadGateUiBundle();

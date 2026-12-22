@@ -80,15 +80,6 @@ type GroupSubTab = "routes" | "export" | "diagnostics";
 
 const PROTO_TAB_PREFIX = "conn:proto:";
 
-export function parseProviderProtoTabId(tabId: string): GatewayProtocol | null {
-  if (!tabId.startsWith(PROTO_TAB_PREFIX)) return null;
-  const proto = tabId.slice(PROTO_TAB_PREFIX.length);
-  if (proto === "openai-chat" || proto === "openai-responses" || proto === "anthropic-messages") {
-    return proto;
-  }
-  return null;
-}
-
 export interface GatewayDetailProps {
   active: boolean;
   secretResetTick: number;
@@ -200,10 +191,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
     message: string;
     seq: number;
   } | null>(null);
-  const [protoFocusReq, setProtoFocusReq] = useState<{
-    protocol: GatewayProtocol;
-    seq: number;
-  } | null>(null);
 
   const existingGatewayIds = useMemo(
     () => new Set(allGateways.map((g) => g.id)),
@@ -215,7 +202,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
     setGroupSubTab("routes");
     setSubmitAttempted(false);
     setEndpointUrlError(null);
-    setProtoFocusReq(null);
   }, [selected?.id, creating, editorKey]);
 
   useEffect(() => {
@@ -924,7 +910,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
               apiKeyEditSeq={apiKeyEditSeq}
               proxyCredEditSeq={proxyCredEditSeq}
               urlError={effectiveUrlError}
-              focusProtocolReq={protoFocusReq}
               urlFieldIdPrefix={subtabPrefix}
               onClearUrlError={() => setEndpointUrlError(null)}
               onDraftChange={onDraftChange}
@@ -1027,7 +1012,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 apiKeyEditSeq={apiKeyEditSeq}
                 proxyCredEditSeq={proxyCredEditSeq}
                 urlError={effectiveUrlError}
-                focusProtocolReq={protoFocusReq}
                 urlFieldIdPrefix={subtabPrefix}
                 onClearUrlError={() => setEndpointUrlError(null)}
                 onDraftChange={onDraftChange}
@@ -1094,10 +1078,13 @@ export function GatewayDetail(props: GatewayDetailProps) {
               ? () => setGroupSubTab("routes")
               : undefined
             : (tabId) => {
-                const proto = parseProviderProtoTabId(tabId);
-                if (proto) {
+                if (tabId.startsWith(PROTO_TAB_PREFIX) && liveEndpointUrlError) {
                   if (!creating) setSubTab("conn");
-                  setProtoFocusReq((prev) => ({ protocol: proto, seq: (prev?.seq ?? 0) + 1 }));
+                  setEndpointUrlError((prev) => ({
+                    protocol: liveEndpointUrlError.protocol,
+                    message: liveEndpointUrlError.message,
+                    seq: (prev?.seq ?? 0) + 1,
+                  }));
                   return;
                 }
                 if (!creating) setSubTab(tabId as ProviderSubTab);
