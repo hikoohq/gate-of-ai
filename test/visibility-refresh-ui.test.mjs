@@ -274,6 +274,42 @@ describe("Gate of AI opendata.changed filtering and hidden-view dirty coalescing
     render(true);
     await new Promise((r) => setTimeout(r, 0));
     assert.deepEqual(calls, ["gateway.network.routing.get"]);
+    calls.length = 0;
+
+    // 6. T3-4: While busy (deleteTarget open), hidden gateway change preserves full dirty and flushes once busy ends.
+    const ctrlIdle = render(true);
+    ctrlIdle.clearSelection();
+    const ctrlCleared = render(true);
+    ctrlCleared.setDeleteTarget({ id: "gw-1", name: "GW 1", entryKind: "provider" });
+    render(true);
+    render(false);
+    mod.__emitEvent("opendata.changed", { kind: "gateway" });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(calls, []);
+
+    // Returning visible while delete confirm is still open keeps full dirty without firing gateways.list.
+    const ctrlStillDeleting = render(true);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(calls, []);
+
+    // Cancelling delete confirmation releases busy state and immediately consumes the preserved full dirty once.
+    ctrlStillDeleting.setDeleteTarget(null);
+    render(true);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(calls.filter((m) => m === "gateways.list").length, 1);
+    calls.length = 0;
+
+    // 7. T3-5: Under occluded window (document.hidden=true), shell.visibility=true still flushes dirty once.
+    const ctrlOccluded = render(true);
+    ctrlOccluded.handleDocumentHidden(true);
+    ctrlOccluded.handleShellVisibility(false);
+    mod.__emitEvent("opendata.changed", { kind: "gateway" });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(calls, []);
+
+    ctrlOccluded.handleShellVisibility(true);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(calls.filter((m) => m === "gateways.list").length, 1);
     } finally {
       mod.__reset();
       globalThis.document = prevDocument;

@@ -113,8 +113,16 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const toast = usePaperToast();
   const { preferences } = useUiPreferences();
   const pageVisible = options.visible !== false;
+  const shellVisibleRef = useRef(pageVisible);
+  const documentHiddenRef = useRef(false);
   const visibleRef = useRef(pageVisible);
-  visibleRef.current = pageVisible;
+  const prevVisiblePropRef = useRef(pageVisible);
+  if (prevVisiblePropRef.current !== pageVisible) {
+    prevVisiblePropRef.current = pageVisible;
+    visibleRef.current = pageVisible;
+    shellVisibleRef.current = pageVisible;
+    documentHiddenRef.current = false;
+  }
   const hiddenDirtyRef = useRef<{ full: boolean; networkRouting: boolean; resetSecrets: boolean }>({
     full: false,
     networkRouting: false,
@@ -581,45 +589,76 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
 
   useEffect(() => { void refresh(false); }, [refresh]);
 
+  const flushHiddenDirty = useCallback(
+    (forceOnShellShow = false) => {
+      if (!forceOnShellShow && !visibleRef.current) return;
+      const dirty = hiddenDirtyRef.current;
+      if (!dirty.full && !dirty.networkRouting && !dirty.resetSecrets) return;
+      const busy = dirtyRef.current || Boolean(deleteTargetRef.current);
+      if (dirty.resetSecrets) {
+        dirty.resetSecrets = false;
+        setSecretResetTick((n) => n + 1);
+      }
+      if (dirty.full && !busy) {
+        dirty.full = false;
+        dirty.networkRouting = false;
+        void refresh(true);
+      } else if (dirty.networkRouting) {
+        dirty.networkRouting = false;
+        void refreshNetworkRouting();
+      }
+    },
+    [refresh, refreshNetworkRouting],
+  );
+
+  const handleShellVisibility = useCallback(
+    (nextShellVisible: boolean) => {
+      shellVisibleRef.current = nextShellVisible;
+      visibleRef.current = nextShellVisible && !documentHiddenRef.current;
+      if (nextShellVisible) flushHiddenDirty(true);
+    },
+    [flushHiddenDirty],
+  );
+
+  const handleDocumentHidden = useCallback(
+    (hidden: boolean) => {
+      documentHiddenRef.current = hidden;
+      visibleRef.current = shellVisibleRef.current && !hidden;
+      if (!hidden && shellVisibleRef.current) flushHiddenDirty(false);
+    },
+    [flushHiddenDirty],
+  );
+
   useEffect(() => {
     if (!pageVisible) return;
-    const dirty = hiddenDirtyRef.current;
-    if (!dirty.full && !dirty.networkRouting && !dirty.resetSecrets) return;
-    const { full, networkRouting: routingDirty, resetSecrets } = dirty;
-    dirty.full = false;
-    dirty.networkRouting = false;
-    dirty.resetSecrets = false;
-    if (resetSecrets) {
-      setSecretResetTick((n) => n + 1);
-    }
-    if (full && !dirtyRef.current && !deleteTargetRef.current) {
-      void refresh(true);
-    } else if (routingDirty) {
-      void refreshNetworkRouting();
-    }
-  }, [pageVisible, refresh, refreshNetworkRouting]);
+    flushHiddenDirty(false);
+  }, [pageVisible, dirty, deleteTarget, flushHiddenDirty]);
 
   useUiEvent<GatewayOpenDataChangedPayload>("opendata.changed", (payload) => {
     const impact = classifyGatewayOpenDataChange(payload);
     if (!impact.relevant) return;
+    const busy = dirtyRef.current || Boolean(deleteTargetRef.current);
     if (!visibleRef.current) {
       if (impact.resetSecrets) hiddenDirtyRef.current.resetSecrets = true;
-      if (impact.networkRoutingOnlyWhenBusy && (dirtyRef.current || deleteTargetRef.current)) {
+      if (impact.networkRoutingOnlyWhenBusy) {
         hiddenDirtyRef.current.networkRouting = true;
-        return;
+        if (!busy) hiddenDirtyRef.current.full = true;
+      } else {
+        hiddenDirtyRef.current.full = true;
       }
-      if (deleteTargetRef.current || dirtyRef.current) return;
-      hiddenDirtyRef.current.full = true;
       return;
     }
     if (impact.resetSecrets) {
       setSecretResetTick((n) => n + 1);
     }
-    if (impact.networkRoutingOnlyWhenBusy && (dirtyRef.current || deleteTargetRef.current)) {
+    if (impact.networkRoutingOnlyWhenBusy && busy) {
       void refreshNetworkRouting();
       return;
     }
-    if (deleteTargetRef.current || dirtyRef.current) return;
+    if (busy) {
+      hiddenDirtyRef.current.full = true;
+      return;
+    }
     void refresh(true);
   });
 
@@ -1203,6 +1242,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     apiKeyEditSeq, proxyCredEditSeq, presetResetTick,
     editorGen, providerCount, groupCount, attentionCount, allUserTags,
     openEditor, startDerivedGroup, handleResetDraft, clearSelection, cancelCreate, withDiscardGuard, refresh,
+    handleShellVisibility, handleDocumentHidden,
     handleSelectGateway, handleDraftChange, handleAdapterChange, handleSelectPreset, handleSelectSubscriptionPreset, handleSwitchSourceMode, handleSave,
     handleLocalAdapterSaved, handleLocalAdapterDeleted,
     handleTest,

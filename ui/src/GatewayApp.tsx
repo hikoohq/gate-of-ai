@@ -80,18 +80,23 @@ function GatewayAppInner() {
   const [documentHidden, setDocumentHidden] = useState(
     () => typeof document !== "undefined" && document.hidden === true,
   );
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const sync = () => setDocumentHidden(document.hidden === true);
-    document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
-  }, []);
   const pageVisible = viewVisible && !documentHidden;
   const ctrl = useGatewayController({
     visible: pageVisible,
     autoQuotaActive: marketOpen === "closed" && (tab === "providers" || tab === "groups" || tab === "usage"),
     onOpenIdentity: handleOpenPendingIdentity,
   });
+  const { handleShellVisibility, handleDocumentHidden } = ctrl;
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () => {
+      const hidden = document.hidden === true;
+      setDocumentHidden(hidden);
+      handleDocumentHidden(hidden);
+    };
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, [handleDocumentHidden]);
   const [proxyDirty, setProxyDirty] = useState(false);
   const [pendingProxyDiscard, setPendingProxyDiscard] = useState<(() => void) | null>(null);
   const [proxyResetSeq, setProxyResetSeq] = useState(0);
@@ -112,6 +117,7 @@ function GatewayAppInner() {
   useUiEvent<{ visible?: unknown }>("shell.visibility", (payload) => {
     if (payload && typeof payload === "object" && typeof payload.visible === "boolean") {
       setViewVisible(payload.visible);
+      handleShellVisibility(payload.visible);
     }
   });
 
