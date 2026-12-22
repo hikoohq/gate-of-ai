@@ -34,6 +34,27 @@ const SAMPLE_KERNEL: ProxyKernelStatus = {
   lastError: null,
 };
 
+test("routing save validates and forwards the host egress policy without a listener change", async t => {
+  const calls: Record<string, unknown>[] = [];
+  const app = await setup(t, undefined, {
+    subscriptionAuthorized: () => false,
+    handle: (_capability, method, params) => {
+      assert.equal(method, "network.routing.save");
+      calls.push(params);
+      return validateNetworkRoutingSave(params).config;
+    },
+  });
+  const config = { specVersion: "1", nodes: [], rules: [], defaultNodeId: "system",
+    defaultEgressMode: "offline", allowedDomains: ["example.org"], blockedDomains: ["blocked.example.org"] };
+  await assert.rejects(app.call("gateway.network.routing.save", { ...config, defaultEgressMode: "unknown" }, ui),
+    { code: "INVALID_ARGUMENT" });
+  assert.equal(calls.length, 0);
+  const saved = await app.call<NetworkRoutingConfig>("gateway.network.routing.save", { config }, ui);
+  assert.deepEqual(calls, [{ config }]);
+  assert.deepEqual([saved.defaultEgressMode, saved.allowedDomains, saved.blockedDomains],
+    [config.defaultEgressMode, config.allowedDomains, config.blockedDomains]);
+});
+
 test("routing save switches the listener only after the Core save succeeds", async t => {
   const reservation = createServer();
   await once(reservation.listen(0, "127.0.0.1"), "listening");
