@@ -4,11 +4,13 @@ import {
   PROXY_NODE_DIRECT,
   PROXY_NODE_PROTOCOLS,
   PROXY_NODE_SYSTEM,
+  SANDBOX_EGRESS_MODES,
   STANDARD_PROXY_PROTOCOLS,
   isEncryptedProxyProtocol,
   type EgressPreset,
   type EncryptedProxyProtocol,
   type NetworkRoutingConfig,
+  type SandboxEgressMode,
   type ProxyImportCommitParams,
   type ProxyImportCommitResult,
   type ProxyImportPreviewItem,
@@ -39,12 +41,14 @@ export {
   PROXY_NODE_DIRECT,
   PROXY_NODE_PROTOCOLS,
   PROXY_NODE_SYSTEM,
+  SANDBOX_EGRESS_MODES,
   STANDARD_PROXY_PROTOCOLS,
   isEncryptedProxyProtocol,
   type EgressPreset,
   type EncryptedProxyProtocol,
   type GatewayVirtualModel,
   type NetworkRoutingConfig,
+  type SandboxEgressMode,
   type ProxyImportCommitItem,
   type ProxyImportCommitResult,
   type ProxyImportPreviewItem,
@@ -92,7 +96,32 @@ export const EMPTY_NETWORK_ROUTING: NetworkRoutingConfig = {
   rules: [],
   defaultNodeId: PROXY_NODE_SYSTEM,
   harnessLockdown: false,
+  defaultEgressMode: "proxy-routed",
 };
+
+export function resolveEffectiveDefaultEgressMode(
+  routing: Pick<NetworkRoutingConfig, "defaultEgressMode" | "harnessLockdown">,
+): SandboxEgressMode {
+  if (routing.defaultEgressMode && (SANDBOX_EGRESS_MODES as readonly string[]).includes(routing.defaultEgressMode)) {
+    return routing.defaultEgressMode;
+  }
+  return routing.harnessLockdown ? "proxy-only" : "proxy-routed";
+}
+
+export function normalizeDomainPatterns(patterns?: readonly string[]): string[] {
+  if (!patterns || patterns.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of patterns) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
 
 export function formatProxyHostPort(host: string, port: number): string {
   const displayHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
@@ -298,28 +327,40 @@ export function buildNetworkRoutingSaveConfig(
     typeof serverRouting.marketMirrorUrl === "string" && serverRouting.marketMirrorUrl.trim()
       ? serverRouting.marketMirrorUrl.trim()
       : undefined;
+  const effectiveEgressMode = resolveEffectiveDefaultEgressMode(draft);
+  const allowedDomains = normalizeDomainPatterns(draft.allowedDomains);
+  const blockedDomains = normalizeDomainPatterns(draft.blockedDomains);
   return {
     specVersion: "1",
     nodes: draft.nodes,
     rules: draft.rules.map((r) => (validNodeIds.has(r.nodeId) ? r : { ...r, nodeId: PROXY_NODE_SYSTEM })),
     defaultNodeId: validNodeIds.has(draft.defaultNodeId) ? draft.defaultNodeId : PROXY_NODE_SYSTEM,
-    harnessLockdown: Boolean(draft.harnessLockdown),
+    harnessLockdown: effectiveEgressMode === "proxy-only",
+    defaultEgressMode: effectiveEgressMode,
+    ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
+    ...(blockedDomains.length > 0 ? { blockedDomains } : {}),
     ...(mirrorUrl !== undefined ? { marketMirrorUrl: mirrorUrl } : {}),
   };
 }
 
-/** Normalizes a `gateway.network.routing.save` response while preserving `marketMirrorUrl` if present. */
+/** Normalizes a `gateway.network.routing.save` response while preserving `marketMirrorUrl` and egress policy fields. */
 export function normalizeSavedNetworkRouting(savedRaw: NetworkRoutingConfig): NetworkRoutingConfig {
   const mirrorUrl =
     typeof savedRaw.marketMirrorUrl === "string" && savedRaw.marketMirrorUrl.trim()
       ? savedRaw.marketMirrorUrl.trim()
       : undefined;
+  const effectiveEgressMode = resolveEffectiveDefaultEgressMode(savedRaw);
+  const allowedDomains = normalizeDomainPatterns(savedRaw.allowedDomains);
+  const blockedDomains = normalizeDomainPatterns(savedRaw.blockedDomains);
   return {
     specVersion: savedRaw.specVersion ?? "1",
     nodes: savedRaw.nodes,
     rules: savedRaw.rules,
     defaultNodeId: savedRaw.defaultNodeId,
-    harnessLockdown: Boolean(savedRaw.harnessLockdown),
+    harnessLockdown: effectiveEgressMode === "proxy-only",
+    defaultEgressMode: effectiveEgressMode,
+    ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
+    ...(blockedDomains.length > 0 ? { blockedDomains } : {}),
     ...(mirrorUrl !== undefined ? { marketMirrorUrl: mirrorUrl } : {}),
   };
 }

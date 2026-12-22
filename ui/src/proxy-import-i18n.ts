@@ -5,6 +5,8 @@ import {
   PROXY_NODE_SYSTEM,
   formatProxyHostPort,
   fourPartProtocolValue,
+  normalizeDomainPatterns,
+  resolveEffectiveDefaultEgressMode,
   splitProxyUrlCredentials,
   type FourPartProtocolOption,
   type NetworkRoutingConfig,
@@ -128,10 +130,18 @@ export function sameTagList(a?: readonly string[], b?: readonly string[]): boole
   return na.length === nb.length && na.every((tag, idx) => tag === nb[idx]);
 }
 
+export function sameDomainPatternList(a?: readonly string[], b?: readonly string[]): boolean {
+  const na = normalizeDomainPatterns(a).map((v) => v.toLowerCase());
+  const nb = normalizeDomainPatterns(b).map((v) => v.toLowerCase());
+  return na.length === nb.length && na.every((v, idx) => v === nb[idx]);
+}
+
 export function sameRoutingEditable(a: NetworkRoutingConfig, b: NetworkRoutingConfig): boolean {
   return (
     a.defaultNodeId === b.defaultNodeId &&
-    Boolean(a.harnessLockdown) === Boolean(b.harnessLockdown) &&
+    resolveEffectiveDefaultEgressMode(a) === resolveEffectiveDefaultEgressMode(b) &&
+    sameDomainPatternList(a.allowedDomains, b.allowedDomains) &&
+    sameDomainPatternList(a.blockedDomains, b.blockedDomains) &&
     JSON.stringify(a.rules) === JSON.stringify(b.rules)
   );
 }

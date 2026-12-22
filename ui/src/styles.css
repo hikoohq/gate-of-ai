@@ -1548,12 +1548,31 @@ body {
 .gate-lockdown-box {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
+  gap: 10px;
   min-width: 0;
-  padding: 10px 12px;
+  padding: 12px;
   border: 1px solid var(--sp-line);
   border-radius: var(--sp-radius-m);
   background: var(--sp-paper);
+}
+
+.gate-egress-domains-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.gate-egress-domains-input {
+  min-height: 64px;
+  resize: vertical;
+  font-size: var(--sp-text-data-small);
+}
+
+@media (max-width: 640px) {
+  .gate-egress-domains-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .gate-import-preview {

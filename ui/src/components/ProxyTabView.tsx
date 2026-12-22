@@ -44,6 +44,7 @@ import {
   localizeEgressPresetLabel,
   normalizeSavedNetworkRouting,
   proxyNodeLabel,
+  resolveEffectiveDefaultEgressMode,
   resolveNextPendingNodeAuth,
   splitProxyUrlCredentials,
   type FourPartProtocolOption,
@@ -55,6 +56,7 @@ import {
   type ProxyNode,
   type ProxyNodeProbeResult,
   type RevealNodeSecretResult,
+  type SandboxEgressMode,
   type VendorRouteRule,
 } from "../network-types.js";
 import {
@@ -62,6 +64,7 @@ import {
   allocateUniqueNodeId,
   applyNodeUrlInputChange,
   normalizeTagList,
+  sameDomainPatternList,
   sameNodes,
   sameRoutingEditable,
   sameTagList,
@@ -110,6 +113,8 @@ interface ProxyPageDraft {
   pendingNodeAuth: Record<string, PendingNodeAuthEntry>;
   nodeTags: Record<string, string[]>;
   portInput: string;
+  allowedDomainsInput: string;
+  blockedDomainsInput: string;
 }
 
 function sameProxyPageDraft(a: ProxyPageDraft, b: ProxyPageDraft): boolean {
@@ -155,6 +160,8 @@ export function ProxyTabView({
       pendingNodeAuth: {},
       nodeTags,
       portInput: String(configuredPort),
+      allowedDomainsInput: (routing.allowedDomains ?? []).join("\n"),
+      blockedDomainsInput: (routing.blockedDomains ?? []).join("\n"),
     }),
     [configuredPort, nodeTags, routing],
   );
@@ -169,6 +176,8 @@ export function ProxyTabView({
   const pendingNodeAuth = pageDraft.draft.pendingNodeAuth;
   const draftNodeTags = pageDraft.draft.nodeTags;
   const portInput = pageDraft.draft.portInput;
+  const allowedDomainsInput = pageDraft.draft.allowedDomainsInput;
+  const blockedDomainsInput = pageDraft.draft.blockedDomainsInput;
   const changeToken = pageDraft.changeToken;
 
   const draftRef = useRef<NetworkRoutingConfig>(draft);
@@ -209,6 +218,10 @@ export function ProxyTabView({
 
   const portDirty = portInput.trim() !== String(configuredPort);
   const rulesDirty = !sameRoutingEditable(draft, routing);
+  const egressPolicyDirty =
+    resolveEffectiveDefaultEgressMode(draft) !== resolveEffectiveDefaultEgressMode(routing) ||
+    !sameDomainPatternList(draft.allowedDomains, routing.allowedDomains) ||
+    !sameDomainPatternList(draft.blockedDomains, routing.blockedDomains);
   const nodeTagsDirty = useMemo(
     () => draft.nodes.some((n) => !sameTagList(draftNodeTags[n.id], nodeTags[n.id])),
     [draft.nodes, draftNodeTags, nodeTags],
@@ -265,11 +278,23 @@ export function ProxyTabView({
                     rules: prev.routing.rules,
                     defaultNodeId: prev.routing.defaultNodeId,
                     harnessLockdown: prev.routing.harnessLockdown,
+                    defaultEgressMode: prev.routing.defaultEgressMode,
+                    allowedDomains: prev.routing.allowedDomains,
+                    blockedDomains: prev.routing.blockedDomains,
                   }
                 : {}),
             };
       draftRef.current = nextRouting;
-      return { ...prev, routing: nextRouting };
+      return {
+        ...prev,
+        routing: nextRouting,
+        ...(keepRules
+          ? {}
+          : {
+              allowedDomainsInput: (routing.allowedDomains ?? []).join("\n"),
+              blockedDomainsInput: (routing.blockedDomains ?? []).join("\n"),
+            }),
+      };
     });
   }, [routing, setProxyDraft]);
 
@@ -497,6 +522,8 @@ export function ProxyTabView({
         pendingNodeAuth: {},
         nodeTags: nextTagsMap,
         portInput: portInputRef.current,
+        allowedDomainsInput: (config.allowedDomains ?? []).join("\n"),
+        blockedDomainsInput: (config.blockedDomains ?? []).join("\n"),
       });
       setPortFieldError(null);
       onRoutingSaved(config, nextTagsMap);
@@ -558,6 +585,8 @@ export function ProxyTabView({
         pendingNodeAuth: {},
         nodeTags: nextTagsMap,
         portInput: nextPortText,
+        allowedDomainsInput: (savedConfig.allowedDomains ?? []).join("\n"),
+        blockedDomainsInput: (savedConfig.blockedDomains ?? []).join("\n"),
       });
 
       onRoutingSaved(savedConfig, nextTagsMap);
@@ -1122,8 +1151,28 @@ export function ProxyTabView({
   } else if (hasEncryptedNodes || kernelStatus?.state === "error") {
     proxySystemSummary.push({ key: "kernel", label: gt("gate.adv.sum.kernelMissing"), tone: "warn" });
   }
-  if (draft.harnessLockdown) {
-    proxySystemSummary.push({ key: "lockdown", label: gt("gate.adv.sum.lockdownOn") });
+  const effectiveDefaultEgressMode = resolveEffectiveDefaultEgressMode(draft);
+  const egressModeOptions = useMemo<SelectOptionItem[]>(() => {
+    void locale;
+    return [
+      { value: "proxy-routed", label: gt("gate.proxyTab.egressMode.proxyRouted") },
+      { value: "proxy-only", label: gt("gate.proxyTab.egressMode.proxyOnly") },
+      { value: "offline", label: gt("gate.proxyTab.egressMode.offline") },
+    ];
+  }, [locale]);
+
+  if (effectiveDefaultEgressMode === "proxy-only") {
+    proxySystemSummary.push({ key: "egress", label: gt("gate.adv.sum.egressProxyOnly") });
+  } else if (effectiveDefaultEgressMode === "offline") {
+    proxySystemSummary.push({ key: "egress", label: gt("gate.adv.sum.egressOffline"), tone: "warn" });
+  }
+  const allowedDomainCount = (draft.allowedDomains ?? []).length;
+  const blockedDomainCount = (draft.blockedDomains ?? []).length;
+  if (allowedDomainCount > 0) {
+    proxySystemSummary.push({ key: "allowed-domains", label: gt("gate.adv.sum.allowedDomains", { count: allowedDomainCount }) });
+  }
+  if (blockedDomainCount > 0) {
+    proxySystemSummary.push({ key: "blocked-domains", label: gt("gate.adv.sum.blockedDomains", { count: blockedDomainCount }) });
   }
   const proxySystemHasAlert = Boolean(
     portFieldError ||
@@ -1488,7 +1537,7 @@ export function ProxyTabView({
           id="gate-proxy-system-advanced"
           title={gt("gate.adv.proxySystem")}
           summaryItems={proxySystemSummary}
-          dirty={portDirty}
+          dirty={portDirty || egressPolicyDirty}
           hasError={proxySystemHasAlert}
         >
           <div className="gate-port-card" id="gate-local-port-card">
@@ -1538,20 +1587,98 @@ export function ProxyTabView({
             />
           </div>
 
-          <div className="gate-lockdown-box">
-            <div className="sp-field-label-row">
-              <label className="sp-check">
-                <input
-                  type="checkbox"
-                  checked={Boolean(draft.harnessLockdown)}
-                  disabled={mutationsLocked}
-                  onChange={(e) => updateDraftRouting((prev) => ({ ...prev, harnessLockdown: e.target.checked }))}
+          <div className="gate-lockdown-box" data-proxy-advanced="egress-policy">
+            <Field
+              label={gt("gate.proxyTab.egressModeLabel")}
+              htmlFor={`${idPrefix}-egress-mode`}
+              helpTip={
+                <HelpTip
+                  fieldLabel={gt("gate.proxyTab.egressModeLabel")}
+                  content={gt("gate.proxyTab.egressModeHint")}
                 />
-                <span>
-                  <strong>{gt("gate.proxyTab.lockdownTitle")}</strong>
-                </span>
-              </label>
-              <HelpTip fieldLabel={gt("gate.proxyTab.lockdownTitle")} content={gt("gate.proxyTab.lockdownHint")} />
+              }
+            >
+              <Select
+                id={`${idPrefix}-egress-mode`}
+                ariaLabel={gt("gate.proxyTab.egressModeLabel")}
+                options={egressModeOptions}
+                value={effectiveDefaultEgressMode}
+                disabled={mutationsLocked}
+                onChange={(nextVal) => {
+                  const nextMode = nextVal as SandboxEgressMode;
+                  updateDraftRouting((prev) => ({
+                    ...prev,
+                    defaultEgressMode: nextMode,
+                    harnessLockdown: nextMode === "proxy-only",
+                  }));
+                }}
+              />
+            </Field>
+
+            <div className="gate-egress-domains-grid">
+              <Field
+                label={gt("gate.proxyTab.allowedDomainsLabel")}
+                htmlFor={`${idPrefix}-allowed-domains`}
+                helpTip={
+                  <HelpTip
+                    fieldLabel={gt("gate.proxyTab.allowedDomainsLabel")}
+                    content={gt("gate.proxyTab.allowedDomainsHint")}
+                  />
+                }
+              >
+                <textarea
+                  id={`${idPrefix}-allowed-domains`}
+                  className="sp-textarea sp-mono gate-egress-domains-input"
+                  rows={2}
+                  disabled={mutationsLocked}
+                  value={allowedDomainsInput}
+                  placeholder={gt("gate.proxyTab.allowedDomainsPh")}
+                  onChange={(e) => {
+                    const nextText = e.target.value;
+                    const parsed = parseCustomRoutePatterns(nextText);
+                    setProxyDraft((prev) => {
+                      const nextRouting = {
+                        ...prev.routing,
+                        ...(parsed.length > 0 ? { allowedDomains: parsed } : { allowedDomains: undefined }),
+                      };
+                      draftRef.current = nextRouting;
+                      return { ...prev, allowedDomainsInput: nextText, routing: nextRouting };
+                    });
+                  }}
+                />
+              </Field>
+
+              <Field
+                label={gt("gate.proxyTab.blockedDomainsLabel")}
+                htmlFor={`${idPrefix}-blocked-domains`}
+                helpTip={
+                  <HelpTip
+                    fieldLabel={gt("gate.proxyTab.blockedDomainsLabel")}
+                    content={gt("gate.proxyTab.blockedDomainsHint")}
+                  />
+                }
+              >
+                <textarea
+                  id={`${idPrefix}-blocked-domains`}
+                  className="sp-textarea sp-mono gate-egress-domains-input"
+                  rows={2}
+                  disabled={mutationsLocked}
+                  value={blockedDomainsInput}
+                  placeholder={gt("gate.proxyTab.blockedDomainsPh")}
+                  onChange={(e) => {
+                    const nextText = e.target.value;
+                    const parsed = parseCustomRoutePatterns(nextText);
+                    setProxyDraft((prev) => {
+                      const nextRouting = {
+                        ...prev.routing,
+                        ...(parsed.length > 0 ? { blockedDomains: parsed } : { blockedDomains: undefined }),
+                      };
+                      draftRef.current = nextRouting;
+                      return { ...prev, blockedDomainsInput: nextText, routing: nextRouting };
+                    });
+                  }}
+                />
+              </Field>
             </div>
           </div>
 
