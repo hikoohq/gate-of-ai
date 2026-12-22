@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GatewayEntryKind } from "@hikoo-core/ai-scroll-spec";
 import {
   MarketPanel,
@@ -74,11 +74,24 @@ function GatewayAppInner() {
     },
     [bridge, setMarketOpen, setTab, surface],
   );
+  const [viewVisible, setViewVisible] = useState(
+    () => typeof document === "undefined" || document.documentElement.dataset.spViewHidden !== "true",
+  );
+  const [documentHidden, setDocumentHidden] = useState(
+    () => typeof document !== "undefined" && document.hidden === true,
+  );
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () => setDocumentHidden(document.hidden === true);
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
+  const pageVisible = viewVisible && !documentHidden;
   const ctrl = useGatewayController({
+    visible: pageVisible,
     autoQuotaActive: marketOpen === "closed" && (tab === "providers" || tab === "groups" || tab === "usage"),
     onOpenIdentity: handleOpenPendingIdentity,
   });
-  const [viewVisible, setViewVisible] = useState(true);
   const [proxyDirty, setProxyDirty] = useState(false);
   const [pendingProxyDiscard, setPendingProxyDiscard] = useState<(() => void) | null>(null);
   const [proxyResetSeq, setProxyResetSeq] = useState(0);

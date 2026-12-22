@@ -71,7 +71,39 @@ export interface PendingKeyReuseConfirm {
   prevSelected: GatewayListItem;
 }
 
+export interface GatewayOpenDataChangedPayload {
+  kind?: unknown;
+  resourceKind?: unknown;
+}
+
+export interface GatewayOpenDataClassification {
+  relevant: boolean;
+  resetSecrets: boolean;
+  networkRoutingOnlyWhenBusy: boolean;
+}
+
+export function classifyGatewayOpenDataChange(
+  payload: GatewayOpenDataChangedPayload | null | undefined,
+): GatewayOpenDataClassification {
+  const kind = payload && typeof payload === "object" ? payload.kind : undefined;
+  const resourceKind = payload && typeof payload === "object" ? payload.resourceKind : undefined;
+  if (kind === undefined || kind === "gateway") {
+    return { relevant: true, resetSecrets: true, networkRoutingOnlyWhenBusy: false };
+  }
+  if (kind === "network-routing") {
+    return { relevant: true, resetSecrets: true, networkRoutingOnlyWhenBusy: true };
+  }
+  if (kind === "identity" || kind === "harness") {
+    return { relevant: true, resetSecrets: false, networkRoutingOnlyWhenBusy: false };
+  }
+  if (kind === "user-tags" && (resourceKind === undefined || resourceKind === "gateway")) {
+    return { relevant: true, resetSecrets: false, networkRoutingOnlyWhenBusy: false };
+  }
+  return { relevant: false, resetSecrets: false, networkRoutingOnlyWhenBusy: false };
+}
+
 export interface UseGatewayControllerOptions {
+  visible?: boolean;
   autoQuotaActive?: boolean;
   onOpenIdentity?: (identityId: string) => void;
 }
@@ -80,6 +112,14 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const bridge = useUiBridge();
   const toast = usePaperToast();
   const { preferences } = useUiPreferences();
+  const pageVisible = options.visible !== false;
+  const visibleRef = useRef(pageVisible);
+  visibleRef.current = pageVisible;
+  const hiddenDirtyRef = useRef<{ full: boolean; networkRouting: boolean; resetSecrets: boolean }>({
+    full: false,
+    networkRouting: false,
+    resetSecrets: false,
+  });
 
   const [listState, setListState] = useState<GatewaysListResponse>(EMPTY_LIST);
   const [adapters, setAdapters] = useState<ProviderAdapterInfo[]>([]);
@@ -541,12 +581,41 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
 
   useEffect(() => { void refresh(false); }, [refresh]);
 
-  useUiEvent<{ kind?: unknown }>("opendata.changed", (payload) => {
-    const kind = payload && typeof payload === "object" ? payload.kind : undefined;
-    if (kind === undefined || kind === "gateway" || kind === "network-routing") {
+  useEffect(() => {
+    if (!pageVisible) return;
+    const dirty = hiddenDirtyRef.current;
+    if (!dirty.full && !dirty.networkRouting && !dirty.resetSecrets) return;
+    const { full, networkRouting: routingDirty, resetSecrets } = dirty;
+    dirty.full = false;
+    dirty.networkRouting = false;
+    dirty.resetSecrets = false;
+    if (resetSecrets) {
       setSecretResetTick((n) => n + 1);
     }
-    if (kind === "network-routing" && (dirtyRef.current || deleteTargetRef.current)) {
+    if (full && !dirtyRef.current && !deleteTargetRef.current) {
+      void refresh(true);
+    } else if (routingDirty) {
+      void refreshNetworkRouting();
+    }
+  }, [pageVisible, refresh, refreshNetworkRouting]);
+
+  useUiEvent<GatewayOpenDataChangedPayload>("opendata.changed", (payload) => {
+    const impact = classifyGatewayOpenDataChange(payload);
+    if (!impact.relevant) return;
+    if (!visibleRef.current) {
+      if (impact.resetSecrets) hiddenDirtyRef.current.resetSecrets = true;
+      if (impact.networkRoutingOnlyWhenBusy && (dirtyRef.current || deleteTargetRef.current)) {
+        hiddenDirtyRef.current.networkRouting = true;
+        return;
+      }
+      if (deleteTargetRef.current || dirtyRef.current) return;
+      hiddenDirtyRef.current.full = true;
+      return;
+    }
+    if (impact.resetSecrets) {
+      setSecretResetTick((n) => n + 1);
+    }
+    if (impact.networkRoutingOnlyWhenBusy && (dirtyRef.current || deleteTargetRef.current)) {
       void refreshNetworkRouting();
       return;
     }
