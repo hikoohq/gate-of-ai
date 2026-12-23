@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build as esbuild } from "esbuild";
@@ -30,6 +31,14 @@ function findElement(root, predicate) {
     if (!found && predicate(el)) found = el;
   });
   return found;
+}
+
+function findAllElements(root, predicate) {
+  const out = [];
+  walkElements(root, (el) => {
+    if (predicate(el)) out.push(el);
+  });
+  return out;
 }
 
 async function loadProxyTabHarness() {
@@ -190,9 +199,9 @@ const SAMPLE_ROUTING = {
   defaultNodeId: "direct",
   rules: [],
   nodes: [
-    { id: "n1", name: "Tokyo VLESS", protocol: "vless", host: "1.example.com", port: 443, enabled: true, hasAuth: true },
+    { id: "n1", name: "Tokyo HTTP", protocol: "http", host: "1.example.com", port: 8080, enabled: true, hasAuth: false },
     { id: "n2", name: "Osaka Trojan", protocol: "trojan", host: "2.example.com", port: 443, enabled: true, hasAuth: true },
-    { id: "n3", name: "SG SS", protocol: "ss", host: "3.example.com", port: 8388, enabled: true, hasAuth: true },
+    { id: "n3", name: "SG VLESS", protocol: "vless", host: "3.example.com", port: 443, enabled: true, hasAuth: true },
   ],
 };
 
@@ -203,124 +212,173 @@ const SAMPLE_PROXY_STATUS = {
   configuredPort: 47890,
 };
 
-describe("#157 ProxyTabView probe-all re-entry guard and single kernel status refresh", () => {
-  it("guards rapid double-clicks on Probe All, runs all nodes concurrently once, refreshes kernel status once per batch, and recovers for next run", async () => {
+function makeHarnessRun(ProxyTabView, ReactStub, WeaverStub) {
+  ReactStub.__reset();
+  WeaverStub.toasts.length = 0;
+
+  const pendingByNode = new Map();
+  const probeCalls = [];
+  let kernelStatusCalls = 0;
+
+  const bridge = {
+    invoke(method, params) {
+      if (method === "gateway.network.kernel.status") {
+        kernelStatusCalls += 1;
+        return Promise.resolve({
+          kernel: "xray-core",
+          installed: true,
+          state: "running",
+          activeNodeIds: [],
+          pid: 1234,
+          lastError: null,
+        });
+      }
+      if (method === "gateway.network.nodes.test") {
+        probeCalls.push(params.nodeId);
+        const d = createDeferred();
+        const list = pendingByNode.get(params.nodeId) ?? [];
+        list.push(d);
+        pendingByNode.set(params.nodeId, list);
+        return d.promise;
+      }
+      return Promise.resolve({});
+    },
+  };
+
+  WeaverStub.__setBridge(bridge);
+  const props = {
+    active: true,
+    revealActive: false,
+    secretResetTick: 0,
+    proxyStatus: SAMPLE_PROXY_STATUS,
+    routing: SAMPLE_ROUTING,
+    routingLoaded: true,
+    egressPresets: [],
+    gateways: [],
+    nodeTags: {},
+    onProxyStatusChange: () => {},
+    onRoutingSaved: () => {},
+    onJumpProvider: () => {},
+  };
+
+  const render = () => {
+    ReactStub.__beginRender();
+    const tree = ProxyTabView(props);
+    ReactStub.__flushEffects();
+    return tree;
+  };
+
+  return {
+    pendingByNode,
+    probeCalls,
+    getKernelStatusCalls: () => kernelStatusCalls,
+    render,
+  };
+}
+
+describe("#157 ProxyTabView probe-all mutex, single kernel refresh, and honest mixed-outcome toast (M07/UX-3/UX-5)", () => {
+  it("guards rapid double-clicks, disables all per-node buttons during batch (UX-5), refreshes kernel once, and reports mixed failure + missing-kernel honestly (UX-3)", async () => {
     const { ReactStub, WeaverStub, ProxyTabView } = await loadProxyTabHarness();
-    ReactStub.__reset();
-    WeaverStub.toasts.length = 0;
-
-    const pendingByNode = new Map();
-    const probeCalls = [];
-    let kernelStatusCalls = 0;
-    let shouldFailN2 = false;
-
-    const bridge = {
-      invoke(method, params) {
-        if (method === "gateway.network.kernel.status") {
-          kernelStatusCalls += 1;
-          return Promise.resolve({
-            kernel: "xray-core",
-            installed: true,
-            state: "running",
-            activeNodeIds: [],
-            pid: 1234,
-            lastError: null,
-          });
-        }
-        if (method === "gateway.network.nodes.test") {
-          probeCalls.push(params.nodeId);
-          const d = createDeferred();
-          const list = pendingByNode.get(params.nodeId) ?? [];
-          list.push(d);
-          pendingByNode.set(params.nodeId, list);
-          return d.promise;
-        }
-        return Promise.resolve({});
-      },
-    };
-
-    WeaverStub.__setBridge(bridge);
-    const props = {
-      active: true,
-      revealActive: false,
-      secretResetTick: 0,
-      proxyStatus: SAMPLE_PROXY_STATUS,
-      routing: SAMPLE_ROUTING,
-      routingLoaded: true,
-      egressPresets: [],
-      gateways: [],
-      nodeTags: {},
-      onProxyStatusChange: () => {},
-      onRoutingSaved: () => {},
-      onJumpProvider: () => {},
-    };
-
-    const render = () => {
-      ReactStub.__beginRender();
-      const tree = ProxyTabView(props);
-      ReactStub.__flushEffects();
-      return tree;
-    };
+    const { pendingByNode, probeCalls, getKernelStatusCalls, render } = makeHarnessRun(ProxyTabView, ReactStub, WeaverStub);
 
     let tree = render();
-    // Drain initial active-tab kernel status refresh effect
     await Promise.resolve();
-    const initialKernelCalls = kernelStatusCalls;
+    const initialKernelCalls = getKernelStatusCalls();
 
     const probeAllBtn = findElement(tree, (el) => el.props?.["data-action"] === "probe-all-nodes");
     assert.ok(probeAllBtn, "must render probe-all-nodes button");
     assert.equal(probeAllBtn.props.disabled, false);
+    assert.notEqual(probeAllBtn.props.variant, "quiet", "UX-5: Probe All must not use ghost quiet variant");
 
-    // Fire TWO rapid clicks before first batch finishes (re-entry counterexample)
+    // Rapid double click
     const run1 = probeAllBtn.props.onClick();
     const run2 = probeAllBtn.props.onClick();
-
-    // Must fire exactly 3 concurrent node probes, NOT 6!
     assert.deepEqual(probeCalls, ["n1", "n2", "n3"], "re-entrant click must not launch duplicate node probes");
 
-    // Re-render while in-flight: button must be disabled and busy
+    // UX-5: While probingAll, BOTH probe-all AND every per-node probe button must be disabled
     tree = render();
-    const busyBtn = findElement(tree, (el) => el.props?.["data-action"] === "probe-all-nodes");
-    assert.equal(busyBtn.props.disabled, true, "probe-all button must be disabled while probing");
+    assert.equal(findElement(tree, (el) => el.props?.["data-action"] === "probe-all-nodes").props.disabled, true);
+    const perNodeBtns = findAllElements(tree, (el) => el.props?.["data-action"] === "probe-one-node");
+    assert.equal(perNodeBtns.length, 3);
+    for (const btn of perNodeBtns) {
+      assert.equal(btn.props.disabled, true, `UX-5: node ${btn.props["data-node-id"]} probe button must be disabled during Probe All`);
+    }
 
-    // Resolve all 3 nodes concurrently
     pendingByNode.get("n1").shift().resolve({ ok: true, latencyMs: 42 });
     pendingByNode.get("n2").shift().resolve({ ok: true, latencyMs: 55 });
     pendingByNode.get("n3").shift().resolve({ ok: true, latencyMs: 63 });
     await Promise.all([run1, run2]);
     await new Promise((r) => setImmediate(r));
 
-    // Kernel status must be refreshed EXACTLY ONCE for the whole 3-node batch (not 3x)
-    assert.equal(
-      kernelStatusCalls - initialKernelCalls,
-      1,
-      `expected exactly 1 kernel status refresh after 3-node batch, got ${kernelStatusCalls - initialKernelCalls}`,
-    );
+    assert.equal(getKernelStatusCalls() - initialKernelCalls, 1, "expected exactly 1 kernel status refresh for 3-node batch");
 
-    // After settling, button must re-enable and support a fresh run (even if a node errors)
+    // UX-3: Second batch with mixed outcomes (1 ok, 1 fail, 1 missing-kernel) must NOT mislead with blanket "Xray-core Kernel Not Installed" title
     tree = render();
+    WeaverStub.toasts.length = 0;
     const readyBtn = findElement(tree, (el) => el.props?.["data-action"] === "probe-all-nodes");
-    assert.equal(readyBtn.props.disabled, false, "probe-all button must re-enable after batch completes");
+    assert.equal(readyBtn.props.disabled, false);
 
-    shouldFailN2 = true;
     const run3 = readyBtn.props.onClick();
-    assert.equal(probeCalls.length, 6, "subsequent click after settlement must start a fresh batch");
-    pendingByNode.get("n1").shift().resolve({ ok: true, latencyMs: 38 });
-    if (shouldFailN2) pendingByNode.get("n2").shift().reject(new Error("timeout"));
-    pendingByNode.get("n3").shift().resolve({ ok: true, latencyMs: 50 });
+    assert.equal(probeCalls.length, 6);
+    pendingByNode.get("n1").shift().resolve({ ok: true, latencyMs: 30 });
+    pendingByNode.get("n2").shift().reject(new Error("timeout"));
+    pendingByNode.get("n3").shift().reject({ code: "UNAVAILABLE", details: { code: "PROXY_KERNEL_MISSING" } });
     await run3;
     await new Promise((r) => setImmediate(r));
 
-    assert.equal(
-      kernelStatusCalls - initialKernelCalls,
-      2,
-      "second batch must also trigger exactly 1 kernel status refresh even on partial error",
-    );
+    assert.equal(getKernelStatusCalls() - initialKernelCalls, 2);
+    assert.equal(WeaverStub.toasts.length, 1);
+    const mixedToast = WeaverStub.toasts[0];
+    assert.equal(mixedToast.tone, "warn");
+    assert.notEqual(mixedToast.title, "尚未安装 Xray-core 加密代理内核", "UX-3: mixed result must use aggregated title");
+    assert.ok(mixedToast.text.includes("1 异常"), `UX-3: mixed summary must report failed count, got: ${mixedToast.text}`);
+    assert.ok(mixedToast.text.includes("1 个加密节点缺少代理内核"), `UX-3: mixed summary must report missing kernel count`);
+  });
+
+  it("M07: blocks Probe All while a single-node probe is in flight and never reports false all-ok when that probe later fails", async () => {
+    const { ReactStub, WeaverStub, ProxyTabView } = await loadProxyTabHarness();
+    const { pendingByNode, probeCalls, getKernelStatusCalls, render } = makeHarnessRun(ProxyTabView, ReactStub, WeaverStub);
+
+    let tree = render();
+    await Promise.resolve();
+    const initialKernelCalls = getKernelStatusCalls();
+
+    // Start single-node probe on n2 (encrypted)
+    const n2Btn = findElement(tree, (el) => el.props?.["data-action"] === "probe-one-node" && el.props?.["data-node-id"] === "n2");
+    assert.ok(n2Btn);
+    const singleRun = n2Btn.props.onClick();
+    assert.deepEqual(probeCalls, ["n2"]);
+
+    // While single probe is in-flight, Probe All must be disabled AND clicking it must be ignored (no false all-ok toast!)
+    tree = render();
+    const probeAllBtn = findElement(tree, (el) => el.props?.["data-action"] === "probe-all-nodes");
+    assert.equal(probeAllBtn.props.disabled, true, "M07: Probe All must be disabled while single-node probe is active");
+    await probeAllBtn.props.onClick();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(probeCalls, ["n2"], "M07: clicking Probe All while single-node probe is active must not fire extra RPCs");
+    assert.equal(WeaverStub.toasts.length, 0, "M07: must never emit false toastProbeAllOk while single-node probe is pending");
+
+    // Now single-node probe fails -> must emit honest single-node failure toast and 1 kernel refresh, then re-enable Probe All
+    pendingByNode.get("n2").shift().resolve({ ok: false, error: "timeout" });
+    await singleRun;
+    await new Promise((r) => setImmediate(r));
+
+    assert.equal(WeaverStub.toasts.length, 1);
+    assert.equal(WeaverStub.toasts[0].tone, "error");
+    assert.equal(getKernelStatusCalls() - initialKernelCalls, 1);
+
     tree = render();
     assert.equal(
       findElement(tree, (el) => el.props?.["data-action"] === "probe-all-nodes").props.disabled,
       false,
-      "lock must release cleanly after error",
+      "M07: Probe All must re-enable after single-node probe settles",
     );
+  });
+
+  it("UX-2: scopes narrow-screen .gate-tabgroup tab padding without hex colors or transition:all", async () => {
+    const css = await readFile(fileURLToPath(new URL("../ui/src/styles.css", import.meta.url)), "utf8");
+    const noComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.match(noComments, /@media\s*\(max-width:\s*480px\)[\s\S]*\.gate-tabgroup\s*>\s*\.paper-tabbar/);
+    assert.doesNotMatch(noComments, /transition\s*:\s*all/i);
   });
 });

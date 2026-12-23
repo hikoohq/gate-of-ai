@@ -197,6 +197,7 @@ export function ProxyTabView({
   const [probingAll, setProbingAll] = useState(false);
   const probingAllRef = useRef(false);
   const probingNodesRef = useRef<Set<string>>(new Set());
+  const anySingleProbing = Object.values(probes).some((p) => p.busy);
   const [kernelStatus, setKernelStatus] = useState<ProxyKernelStatus | null>(null);
   const [kernelBusy, setKernelBusy] = useState(false);
   const [kernelPrompted, setKernelPrompted] = useState(false);
@@ -672,7 +673,7 @@ export function ProxyTabView({
   }, [bridge, refreshKernelStatus, toast]);
 
   const probeAllNodes = async () => {
-    if (probingAllRef.current) return;
+    if (probingAllRef.current || probingNodesRef.current.size > 0) return;
     const targets = draftRef.current.nodes.filter((n) => savedNodeIds.has(n.id));
     if (!bridge || targets.length === 0) return;
     probingAllRef.current = true;
@@ -686,20 +687,27 @@ export function ProxyTabView({
       const ok = outcomes.filter((o) => o === "ok").length;
       const missing = outcomes.filter((o) => o === "missing-kernel").length;
       const fail = outcomes.filter((o) => o === "error").length;
+      const skipped = outcomes.filter((o) => o === "skipped").length;
       const total = targets.length;
       sawMissingKernel = missing > 0;
       if (missing > 0) {
         toast.push({
           tone: "warn",
-          title: gt("gate.kernel.missingNoticeTitle"),
-          text: gt("gate.proxyTab.toastProbeAllMissingKernel", { ok, total, missing }),
+          title:
+            missing === total
+              ? gt("gate.kernel.missingNoticeTitle")
+              : gt("gate.proxyTab.toastProbeAllMissingKernelTitle"),
+          text:
+            fail > 0
+              ? gt("gate.proxyTab.toastProbeAllMissingKernelWithFail", { ok, total, fail, missing })
+              : gt("gate.proxyTab.toastProbeAllMissingKernel", { ok, total, missing }),
         });
-      } else if (fail === 0) {
+      } else if (ok === total && fail === 0 && skipped === 0) {
         toast.push({ tone: "ok", text: gt("gate.proxyTab.toastProbeAllOk", { total }) });
       } else {
         toast.push({
           tone: ok > 0 ? "warn" : "error",
-          text: gt("gate.proxyTab.toastProbeAllPartial", { ok, total, fail }),
+          text: gt("gate.proxyTab.toastProbeAllPartial", { ok, total, fail: fail + skipped }),
         });
       }
     } finally {
@@ -1230,9 +1238,8 @@ export function ProxyTabView({
             </Button>
             <Button
               size="small"
-              variant="quiet"
               data-action="probe-all-nodes"
-              disabled={!hasSavedNodes || hasUnsavedNodes || probingAll}
+              disabled={!hasSavedNodes || hasUnsavedNodes || probingAll || anySingleProbing}
               aria-busy={probingAll || undefined}
               title={probeAllTitle}
               onClick={() => void probeAllNodes()}
@@ -1313,7 +1320,9 @@ export function ProxyTabView({
                     <Button
                       size="small"
                       variant="quiet"
-                      disabled={!isSavedNode || Boolean(probes[node.id]?.busy)}
+                      data-action="probe-one-node"
+                      data-node-id={node.id}
+                      disabled={!isSavedNode || probingAll || Boolean(probes[node.id]?.busy)}
                       aria-busy={Boolean(probes[node.id]?.busy) || undefined}
                       title={!isSavedNode ? gt("gate.proxyTab.probeNeedSave") : undefined}
                       onClick={() => void probeOneNode(node.id)}

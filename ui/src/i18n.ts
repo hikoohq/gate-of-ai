@@ -2648,6 +2648,14 @@ export const GATE_MESSAGES = {
     "zh-CN": "代理测速完成：{ok}/{total} 个节点连通，{missing} 个加密节点缺少代理内核。",
     en: "Proxy probe finished: {ok}/{total} reachable, {missing} encrypted node(s) require proxy kernel.",
   },
+  "gate.proxyTab.toastProbeAllMissingKernelTitle": {
+    "zh-CN": "代理测速完成（部分节点需加密内核）",
+    en: "Proxy Probe Finished (Kernel Needed)",
+  },
+  "gate.proxyTab.toastProbeAllMissingKernelWithFail": {
+    "zh-CN": "代理测速完成：{ok}/{total} 连通，{fail} 异常，{missing} 个加密节点缺少代理内核。",
+    en: "Proxy probe finished: {ok}/{total} reachable, {fail} failed, {missing} encrypted node(s) require proxy kernel.",
+  },
   "gate.pendingMatch.toastTitle": {
     "zh-CN": "发现匹配的待配置身份",
     en: "Matching Pending Identity Found",

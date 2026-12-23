@@ -68,6 +68,20 @@ body {
   min-height: 0;
 }
 
+@media (max-width: 480px) {
+  .gate-tabgroup > .paper-tabbar {
+    gap: 6px;
+  }
+  .gate-tabgroup > .paper-tabbar > .paper-tablist {
+    gap: 2px;
+    padding-inline-end: 8px;
+  }
+  .gate-tabgroup > .paper-tabbar > .paper-tablist > .paper-tab {
+    padding-inline: 8px;
+    font-size: var(--sp-text-data-small);
+  }
+}
+
 .gate-tabgroup > .paper-tabpanel:not([hidden]),
 .gate-market-source:not([hidden]) {
   display: flex;
