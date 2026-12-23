@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { once } from "node:events";
 import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -328,6 +328,33 @@ test("without a path prefix, exported keys reach Responses and both Messages end
     }
   }
   assert.equal(hits.length, 3);
+});
+
+test("Windows reserved ports fall back at startup and leave an active listener intact on save", async t => {
+  const app = await setup(t);
+  const port = Number(new URL(await http(t, (_, res) => json(res, {}))).port);
+  const file = join(app.home, "proxy-settings.json");
+  await writeFile(file, JSON.stringify({ listenPort: port }));
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", descriptor));
+  const listen = Server.prototype.listen;
+  const attempts: number[] = [];
+  t.mock.method(Server.prototype, "listen", function (this: Server, ...args: unknown[]) {
+    if (typeof args[0] === "number") attempts.push(args[0]);
+    if (args[0] !== port) return Reflect.apply(listen, this, args);
+    queueMicrotask(() => this.emit("error", Object.assign(new Error("reserved port"), { code: "EACCES" })));
+    return this;
+  });
+  await app.restart();
+  const active = await status(app);
+  assert.deepEqual(attempts, [port, 0]);
+  assert.equal(active.portFallback, true);
+  assert.notEqual(active.actualPort, port);
+  await assert.rejects(app.call("gateway.port.set", { port }, ui),
+    { code: "FAILED_PRECONDITION", message: /保留/, details: { code: "PORT_IN_USE" } });
+  assert.equal((await status(app)).actualPort, active.actualPort);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { listenPort: port });
 });
 
 test("port conflicts fall back on startup and hot switching drains only previously issued leases", async t => {

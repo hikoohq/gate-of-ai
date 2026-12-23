@@ -221,6 +221,24 @@ test("saving or deleting an adapter lets a previously exhausted provider route a
   }
 });
 
+test("quota checks accept a hostname through Clash Fake-IP and reject Fake-IP literals and private DNS answers", async t => {
+  let addresses: LookupAddress[] = [{ address: "198.18.0.45", family: 4 }];
+  t.mock.method(dns, "lookup", async () => addresses);
+  const store = new LocalAdapterStore(await tempHome(t));
+  const url = "https://billing.provider.example/check";
+  const adapter = await store.save("local", { ...doc, quotaMode: "balance-api", quotaQuery: { ...query, endpoint: url } });
+  await assert.rejects(adapter.resolveQuotaLookup!("https://198.18.0.45/check"), { code: "INVALID_ARGUMENT" });
+  const lookup = await adapter.resolveQuotaLookup!(url);
+  lookup("billing.provider.example", { all: true }, (error, found) => {
+    assert.ifError(error);
+    assert.deepEqual(found, addresses);
+  });
+  for (const address of ["10.0.0.1", "127.0.0.1", "192.168.0.1", "169.254.0.1", "100.64.0.1"]) {
+    addresses = [{ address: "198.18.0.45", family: 4 }, { address, family: 4 }];
+    await assert.rejects(adapter.resolveQuotaLookup!(url), { code: "INVALID_ARGUMENT" });
+  }
+});
+
 test("local adapter RPCs manage references, model tests, quotas and fallback after deletion", { timeout: 5000 }, async t => {
   const paths: string[] = [];
   const origin = await http(t, (req, res) => {

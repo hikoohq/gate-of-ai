@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { promises as dns } from "node:dns";
 import { constants, type Dirent } from "node:fs";
-import { access, chmod, lstat, mkdir, open, readdir, realpath, rename, rm } from "node:fs/promises";
+import { access, chmod, lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import { join } from "node:path";
 import { domainToASCII } from "node:url";
 import { alreadyExists, classifyQuotaState, failedPrecondition, invalidArgument, isVortexError, notFound } from "@hikoo-core/ai-law-contracts";
 import { GATEWAY_PROTOCOL_ORDER, isPublicDownloadHost, rejectSecretFields, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
-import { isPathWithin, parseWithSchema, SerialQueue, hikooIdSchema, z } from "@hikoo-core/ai-tide-core";
+import { isPathWithin, parseWithSchema, renameWithRetry, SerialQueue, hikooIdSchema, z } from "@hikoo-core/ai-tide-core";
 import { FORBIDDEN_PLAN_HEADERS, FORBIDDEN_TRANSPORT_HEADERS, HEADER_TOKEN, sanitizeAdapterPlan } from "./adapter-http.js";
 import { anthropicBase, BaseProviderAdapter, stripSlash, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "./provider-adapters/base.js";
 import { parseAnthropicModels, parseOpenAiStyleModels } from "./provider-adapters/catalog-parse.js";
@@ -50,15 +50,19 @@ function relativePath(path: string): boolean {
     && !path.split("?", 1)[0].split("/").some(segment => segment.replace(/%2e/gi, ".") === "..");
 }
 
+const clashFakeIps = new BlockList();
+clashFakeIps.addSubnet("198.18.0.0", 15, "ipv4");
+const isFakeIp = (host: string) => isIP(host) === 4 && clashFakeIps.check(host, "ipv4");
+
 function absoluteQuotaUrl(endpoint: string): URL | undefined {
   const url = httpUrl(endpoint);
-  if (url?.protocol === "https:" && !endpoint.includes("#") && isPublicDownloadHost(url.hostname)) return url;
+  if (url?.protocol === "https:" && !endpoint.includes("#") && isPublicDownloadHost(url.hostname) && !isFakeIp(url.hostname)) return url;
 }
 
 // Extend the shared public-host guard for special-use IP ranges and IPv6 transition prefixes.
 const specialQuotaAddresses = new BlockList();
 for (const [address, prefix] of [["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24],
-  ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24], ["240.0.0.0", 4]] as const) {
+  ["198.51.100.0", 24], ["203.0.113.0", 24], ["240.0.0.0", 4]] as const) {
   specialQuotaAddresses.addSubnet(address, prefix, "ipv4");
 }
 for (const [address, prefix] of [["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20]] as const) {
@@ -66,7 +70,9 @@ for (const [address, prefix] of [["2001::", 23], ["2001:db8::", 32], ["2002::", 
 }
 
 async function resolvePublicQuotaLookup(url: string): Promise<LookupFunction> {
-  const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  const endpoint = absoluteQuotaUrl(url);
+  if (!endpoint) throw invalidArgument("The quota endpoint must resolve only to public addresses.");
+  const host = endpoint.hostname.replace(/^\[|\]$/g, "");
   const family = isIP(host);
   let addresses;
   try { addresses = family ? [{ address: host, family }] : await dns.lookup(host, { all: true }); }
@@ -371,7 +377,7 @@ export class LocalAdapterStore {
         } finally {
           await file.close();
         }
-        await rename(temp, target);
+        await renameWithRetry(temp, target);
       } finally {
         await rm(temp, { force: true });
       }

@@ -1,11 +1,36 @@
 import { strict as assert } from "node:assert";
-import { lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ExternalModelConfig } from "./external-config.js";
 import { parseJsonc } from "@hikoo-core/ai-tide-core";
 import type { GatewayExportKey, GatewayRuntimeStatus } from "./contract.js";
 import { group, http, json, provider, setup, ui } from "./gateway.test.js";
+
+test("Windows external config permits synthesized mode bits and still checks its parent", async t => {
+  const app = await setup(t);
+  const parent = join(app.home, "codebuddy");
+  await mkdir(parent);
+  await chmod(parent, 0o777);
+  await writeFile(join(parent, "models.json"), JSON.stringify({ models: [{ id: "personal" }] }));
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const previous = process.env.CODEBUDDY_CONFIG_DIR;
+  process.env.CODEBUDDY_CONFIG_DIR = parent;
+  t.after(() => {
+    Object.defineProperty(process, "platform", descriptor);
+    if (previous === undefined) delete process.env.CODEBUDDY_CONFIG_DIR;
+    else process.env.CODEBUDDY_CONFIG_DIR = previous;
+  });
+  const input = { client: "codebuddy" };
+  const list = () => app.call("gateways.externalConfig.list", input, ui);
+  if (process.platform !== "win32") await assert.rejects(list(), { code: "FAILED_PRECONDITION" });
+  Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
+  await list();
+  const unsafe = join(app.home, "unsafe-parent");
+  await writeFile(unsafe, "not a directory");
+  process.env.CODEBUDDY_CONFIG_DIR = unsafe;
+  await assert.rejects(list(), { code: "FAILED_PRECONDITION" });
+});
 
 test("external configuration resolves persisted keys internally and preserves user models", async t => {
   const app = await setup(t);

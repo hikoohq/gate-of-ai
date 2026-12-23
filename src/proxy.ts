@@ -29,6 +29,8 @@ import type { UsageAttribution, UsageRecordInput, UsageStore } from "./usage.js"
 
 const HOST = "127.0.0.1";
 const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
+const portUnavailable = ({ code }: NodeJS.ErrnoException) =>
+  code === "EADDRINUSE" || (process.platform === "win32" && code === "EACCES");
 
 class RequestBodyTooLargeError extends Error {
   constructor() {
@@ -139,7 +141,7 @@ export class GatewayProxy {
     const settings = await readJsonFile<{ listenPort?: number }>(this.portFile);
     this.configuredPort = listenPortSchema.parse(settings?.listenPort ?? DEFAULT_LISTEN_PORT);
     this.server = await this.listen(this.configuredPort).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "EADDRINUSE") throw error;
+      if (!portUnavailable(error)) throw error;
       return this.listen(0);
     });
     this.port = (this.server.address() as AddressInfo).port;
@@ -165,8 +167,9 @@ export class GatewayProxy {
       const previous = this.server;
       const previousSettings = await readJsonFile<unknown>(this.portFile);
       const next = this.port === port ? previous : await this.listen(port).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "EADDRINUSE") throw error;
-        throw failedPrecondition("端口已被占用。", { code: "PORT_IN_USE" });
+        if (!portUnavailable(error)) throw error;
+        throw failedPrecondition(error.code === "EACCES" ? "端口被系统保留，请选择其他端口。" : "端口已被占用。",
+          { code: "PORT_IN_USE" });
       });
       try {
         await writeJsonAtomic(this.portFile, { listenPort: port });

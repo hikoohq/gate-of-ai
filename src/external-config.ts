@@ -74,7 +74,8 @@ function findAction(document: ModelsDocument, id: string) {
 
 async function safeParent(path: string) {
   const parent = await lstat(dirname(path)).catch(absent);
-  if (parent && (!parent.isDirectory() || !isOwnedByCurrentUser(parent) || (parent.mode & 0o022))) throw configError();
+  if (parent && (!parent.isDirectory() || !isOwnedByCurrentUser(parent)
+    || (process.platform !== "win32" && (parent.mode & 0o022)))) throw configError();
 }
 
 async function readConfig(path: string) {

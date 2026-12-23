@@ -194,6 +194,9 @@ export function ProxyTabView({
   const [probes, setProbes] = useState<
     Record<string, { busy: boolean; result?: ProxyNodeProbeResult; missingKernel?: boolean }>
   >({});
+  const [probingAll, setProbingAll] = useState(false);
+  const probingAllRef = useRef(false);
+  const probingNodesRef = useRef<Set<string>>(new Set());
   const [kernelStatus, setKernelStatus] = useState<ProxyKernelStatus | null>(null);
   const [kernelBusy, setKernelBusy] = useState(false);
   const [kernelPrompted, setKernelPrompted] = useState(false);
@@ -600,9 +603,10 @@ export function ProxyTabView({
 
   const probeOneNode = useCallback(async (
     nodeId: string,
-    opts?: { silent?: boolean },
+    opts?: { silent?: boolean; skipKernelRefresh?: boolean },
   ): Promise<"ok" | "error" | "missing-kernel" | "skipped"> => {
-    if (!bridge) return "skipped";
+    if (!bridge || probingNodesRef.current.has(nodeId)) return "skipped";
+    probingNodesRef.current.add(nodeId);
     const targetNode = draftRef.current.nodes.find((n) => n.id === nodeId);
     const nodeName = targetNode?.name || nodeId;
     const isEncrypted = targetNode ? isEncryptedProxyProtocol(targetNode.protocol) : false;
@@ -610,7 +614,7 @@ export function ProxyTabView({
     try {
       const result = await bridge.invoke<ProxyNodeProbeResult>("gateway.network.nodes.test", { nodeId });
       setProbes((prev) => ({ ...prev, [nodeId]: { busy: false, result } }));
-      if (isEncrypted) void refreshKernelStatus();
+      if (isEncrypted && !opts?.skipKernelRefresh) void refreshKernelStatus();
       if (!opts?.silent) {
         if (result.ok) {
           toast.push({
@@ -639,7 +643,7 @@ export function ProxyTabView({
           },
         }));
         setKernelPrompted(true);
-        void refreshKernelStatus();
+        if (!opts?.skipKernelRefresh) void refreshKernelStatus();
         if (!opts?.silent) {
           toast.push({
             tone: "warn",
@@ -654,7 +658,7 @@ export function ProxyTabView({
         ...prev,
         [nodeId]: { busy: false, result: { ok: false, error: msg } },
       }));
-      if (isEncrypted) void refreshKernelStatus();
+      if (isEncrypted && !opts?.skipKernelRefresh) void refreshKernelStatus();
       if (!opts?.silent) {
         toast.push({
           tone: "error",
@@ -662,30 +666,46 @@ export function ProxyTabView({
         });
       }
       return "error";
+    } finally {
+      probingNodesRef.current.delete(nodeId);
     }
   }, [bridge, refreshKernelStatus, toast]);
 
   const probeAllNodes = async () => {
-    const targets = draft.nodes.filter((n) => savedNodeIds.has(n.id));
+    if (probingAllRef.current) return;
+    const targets = draftRef.current.nodes.filter((n) => savedNodeIds.has(n.id));
     if (!bridge || targets.length === 0) return;
-    const outcomes = await Promise.all(targets.map((n) => probeOneNode(n.id, { silent: true })));
-    const ok = outcomes.filter((o) => o === "ok").length;
-    const missing = outcomes.filter((o) => o === "missing-kernel").length;
-    const fail = outcomes.filter((o) => o === "error").length;
-    const total = targets.length;
-    if (missing > 0) {
-      toast.push({
-        tone: "warn",
-        title: gt("gate.kernel.missingNoticeTitle"),
-        text: gt("gate.proxyTab.toastProbeAllMissingKernel", { ok, total, missing }),
-      });
-    } else if (fail === 0) {
-      toast.push({ tone: "ok", text: gt("gate.proxyTab.toastProbeAllOk", { total }) });
-    } else {
-      toast.push({
-        tone: ok > 0 ? "warn" : "error",
-        text: gt("gate.proxyTab.toastProbeAllPartial", { ok, total, fail }),
-      });
+    probingAllRef.current = true;
+    setProbingAll(true);
+    const hasEncryptedTarget = targets.some((n) => isEncryptedProxyProtocol(n.protocol));
+    let sawMissingKernel = false;
+    try {
+      const outcomes = await Promise.all(
+        targets.map((n) => probeOneNode(n.id, { silent: true, skipKernelRefresh: true })),
+      );
+      const ok = outcomes.filter((o) => o === "ok").length;
+      const missing = outcomes.filter((o) => o === "missing-kernel").length;
+      const fail = outcomes.filter((o) => o === "error").length;
+      const total = targets.length;
+      sawMissingKernel = missing > 0;
+      if (missing > 0) {
+        toast.push({
+          tone: "warn",
+          title: gt("gate.kernel.missingNoticeTitle"),
+          text: gt("gate.proxyTab.toastProbeAllMissingKernel", { ok, total, missing }),
+        });
+      } else if (fail === 0) {
+        toast.push({ tone: "ok", text: gt("gate.proxyTab.toastProbeAllOk", { total }) });
+      } else {
+        toast.push({
+          tone: ok > 0 ? "warn" : "error",
+          text: gt("gate.proxyTab.toastProbeAllPartial", { ok, total, fail }),
+        });
+      }
+    } finally {
+      probingAllRef.current = false;
+      setProbingAll(false);
+      if (hasEncryptedTarget || sawMissingKernel) void refreshKernelStatus();
     }
   };
 
@@ -1212,11 +1232,12 @@ export function ProxyTabView({
               size="small"
               variant="quiet"
               data-action="probe-all-nodes"
-              disabled={!hasSavedNodes || hasUnsavedNodes}
+              disabled={!hasSavedNodes || hasUnsavedNodes || probingAll}
+              aria-busy={probingAll || undefined}
               title={probeAllTitle}
               onClick={() => void probeAllNodes()}
             >
-              {gt("gate.proxyTab.probeAll")}
+              {probingAll ? gt("gate.proxyTab.probing") : gt("gate.proxyTab.probeAll")}
             </Button>
           </div>
 
@@ -1292,11 +1313,12 @@ export function ProxyTabView({
                     <Button
                       size="small"
                       variant="quiet"
-                      disabled={!isSavedNode}
+                      disabled={!isSavedNode || Boolean(probes[node.id]?.busy)}
+                      aria-busy={Boolean(probes[node.id]?.busy) || undefined}
                       title={!isSavedNode ? gt("gate.proxyTab.probeNeedSave") : undefined}
                       onClick={() => void probeOneNode(node.id)}
                     >
-                      {gt("gate.proxyTab.probeBtn")}
+                      {probes[node.id]?.busy ? gt("gate.proxyTab.probing") : gt("gate.proxyTab.probeBtn")}
                     </Button>
                     <Button size="small" variant="quiet" disabled={mutationsLocked} onClick={(e) => openEditNode(node, e.currentTarget)}>
                       {gt("gate.common.edit")}
