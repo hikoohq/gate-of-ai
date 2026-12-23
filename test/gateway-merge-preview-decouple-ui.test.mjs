@@ -1,0 +1,264 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { build as esbuild } from "esbuild";
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function loadGatewayHarness() {
+  const resolveDir = fileURLToPath(new URL("../ui/src", import.meta.url));
+  const reactStubPlugin = {
+    name: "virtual-react-and-weaver-stub",
+    setup(b) {
+      b.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, (args) => ({
+        path: args.path,
+        namespace: "react-stub",
+      }));
+      b.onLoad({ filter: /.*/, namespace: "react-stub" }, () => ({
+        contents: [
+          "let slots = [];",
+          "let idx = 0;",
+          "let pendingEffects = [];",
+          "let cleanups = new Map();",
+          "export function __reset() {",
+          "  for (const fn of cleanups.values()) fn?.();",
+          "  slots = []; idx = 0; pendingEffects = []; cleanups.clear();",
+          "}",
+          "export function __beginRender() { idx = 0; pendingEffects = []; }",
+          "export function __flushEffects() {",
+          "  for (const eff of pendingEffects) {",
+          "    const prev = cleanups.get(eff.slot);",
+          "    if (prev) prev();",
+          "    const next = eff.fn();",
+          "    cleanups.set(eff.slot, typeof next === 'function' ? next : null);",
+          "  }",
+          "  pendingEffects = [];",
+          "}",
+          "const depsChanged = (a, b) => !a || !b || a.length !== b.length || a.some((v, i) => !Object.is(v, b[i]));",
+          "export const createElement = () => null;",
+          "export const createPortal = (c) => c;",
+          "export const Fragment = Symbol.for('react.fragment');",
+          "export function useState(init) {",
+          "  const i = idx++;",
+          "  if (!(i in slots)) {",
+          "    const entry = { value: typeof init === 'function' ? init() : init, set: null };",
+          "    entry.set = (v) => { entry.value = typeof v === 'function' ? v(entry.value) : v; };",
+          "    slots[i] = entry;",
+          "  }",
+          "  return [slots[i].value, slots[i].set];",
+          "}",
+          "export function useRef(init) {",
+          "  const i = idx++;",
+          "  if (!(i in slots)) slots[i] = { current: init };",
+          "  return slots[i];",
+          "}",
+          "export function useEffect(fn, deps) {",
+          "  const i = idx++;",
+          "  const prev = slots[i];",
+          "  if (!prev || depsChanged(prev.deps, deps)) {",
+          "    slots[i] = { deps };",
+          "    pendingEffects.push({ slot: i, fn });",
+          "  }",
+          "}",
+          "export const useLayoutEffect = useEffect;",
+          "export function useMemo(fn, deps) {",
+          "  const i = idx++;",
+          "  const prev = slots[i];",
+          "  if (!prev || depsChanged(prev.deps, deps)) slots[i] = { deps, value: fn() };",
+          "  return slots[i].value;",
+          "}",
+          "export function useCallback(fn, deps) {",
+          "  const i = idx++;",
+          "  const prev = slots[i];",
+          "  if (!prev || depsChanged(prev.deps, deps)) slots[i] = { deps, value: fn };",
+          "  return slots[i].value;",
+          "}",
+          "export const useId = () => 'id';",
+          "export const useContext = () => null;",
+          "export const createContext = () => ({ Provider: () => null });",
+          "export const useSyncExternalStore = (_s, snap) => snap();",
+          "export const forwardRef = (fn) => fn;",
+          "export const memo = (fn) => fn;",
+          "export const jsx = () => null;",
+          "export const jsxs = () => null;",
+          "export default { createElement, Fragment, useState, useEffect, useMemo, useCallback, useRef };",
+        ].join("\n"),
+        loader: "js",
+      }));
+      b.onResolve({ filter: /^@hikoo-core\/ai-weaver-ui\/react$/ }, () => ({
+        path: "weaver-react-stub",
+        namespace: "weaver-stub",
+      }));
+      b.onLoad({ filter: /.*/, namespace: "weaver-stub" }, () => ({
+        contents: [
+          "import { useCallback, useRef, useState } from 'react';",
+          "let activeBridge = null;",
+          "const listeners = new Map();",
+          "export function __setBridge(b) { activeBridge = b; }",
+          "export function __clearEvents() { listeners.clear(); }",
+          "export function __emitEvent(topic, payload) {",
+          "  const set = listeners.get(topic);",
+          "  if (!set) return;",
+          "  for (const fn of [...set]) fn(payload);",
+          "}",
+          "const stableToast = { push() {} };",
+          "const stablePrefs = { preferences: { locale: 'zh-CN', theme: 'day' } };",
+          "export function useUiBridge() { return activeBridge; }",
+          "export function usePaperToast() { return stableToast; }",
+          "export function useUiPreferences() { return stablePrefs; }",
+          "export function usePageDraftState(serverDraft, opts) {",
+          "  const [draft, setDraftState] = useState(serverDraft);",
+          "  const [changeToken, setToken] = useState(0);",
+          "  const serverRef = useRef(serverDraft);",
+          "  serverRef.current = serverDraft;",
+          "  const setDraft = useCallback((next) => {",
+          "    setDraftState((prev) => (typeof next === 'function' ? next(prev) : next));",
+          "    setToken((t) => t + 1);",
+          "  }, [setDraftState, setToken]);",
+          "  const reset = useCallback((next) => setDraftState(next ?? serverRef.current), [setDraftState]);",
+          "  const dirty = opts?.isEqual ? !opts.isEqual(draft, serverDraft) : draft !== serverDraft;",
+          "  return { draft, dirty, changeToken, setDraft, reset, replace: reset };",
+          "}",
+          "export function useAutoQuotaRefresh() {}",
+          "export const GATEWAY_PROTOCOL_ORDER = ['openai-chat', 'openai-responses', 'anthropic-messages', 'gemini'];",
+          "export const collectProviderCatalogModelsUi = () => [];",
+          "export const extractMarketCategories = () => [];",
+          "export const formatMarketSourceLabel = () => '';",
+          "export const formatVortexError = (err) => String(err ?? '');",
+          "export const getGatewayNativeProtocolsUi = () => [];",
+          "export const formatGatewayProtocolsShort = () => '';",
+          "export const isSnapshotAutoRefreshSkippable = () => false;",
+          "export const resolveAutoRefreshResetsAt = () => null;",
+          "export const sound = { play() {} };",
+          "export function useUiEvent(topic, handler) {",
+          "  let set = listeners.get(topic);",
+          "  if (!set) listeners.set(topic, (set = new Set()));",
+          "  set.clear();",
+          "  set.add(handler);",
+          "}",
+        ].join("\n"),
+        loader: "js",
+      }));
+      b.onResolve({ filter: /^\.\/components\/DiagnosticsUsageSection\.js$/ }, (args) => ({
+        path: args.path,
+        namespace: "gate-component-stub",
+      }));
+      b.onLoad({ filter: /.*/, namespace: "gate-component-stub" }, () => ({
+        contents: "export const formatProbeFailureSummary = () => ''; export const formatTestResultSummary = () => '';",
+        loader: "js",
+      }));
+    },
+  };
+  const built = await esbuild({
+    stdin: {
+      contents:
+        'export { __reset, __beginRender, __flushEffects } from "react";\n' +
+        'export { __setBridge, __clearEvents, __emitEvent } from "@hikoo-core/ai-weaver-ui/react";\n' +
+        'export { useGatewayController } from "./useGatewayController.ts";\n',
+      resolveDir,
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    plugins: [reactStubPlugin],
+  });
+  const code = built.outputFiles[0].text;
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+}
+
+describe("Item 5: Gate of AI decouples gateways.merge.preview from blocking primary list load", () => {
+  it("commits listState/loadedOnce immediately while merge.preview is still pending, preserves user draft on late arrival, and drops stale preview responses", async () => {
+    const mod = await loadGatewayHarness();
+    mod.__reset();
+    mod.__clearEvents();
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    globalThis.document = { documentElement: { lang: "zh-CN", dataset: {} } };
+    globalThis.window = { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} };
+
+    try {
+      const previewDeferreds = [];
+      mod.__setBridge({
+        invoke: async (method) => {
+          if (method === "gateways.list") {
+            return {
+              gateways: [{ id: "gw-alpha", name: "Alpha Gateway", entryKind: "provider", endpoint: "https://a.example", protocols: ["openai-chat"] }],
+              issues: [],
+              proxy: { running: false, host: "127.0.0.1", port: 0, activeLeases: 0, inFlight: 0, diagnostics: [] },
+            };
+          }
+          if (method === "gateways.adapters") return { adapters: [] };
+          if (method === "gateway.network.routing.get") return { enabled: false, mode: "direct", rules: [], proxies: [] };
+          if (method === "gateways.merge.preview") {
+            const d = createDeferred();
+            previewDeferreds.push(d);
+            return d.promise;
+          }
+          return {};
+        },
+      });
+
+      const render = (visible = true) => {
+        mod.__beginRender();
+        const ctrl = mod.useGatewayController({ visible });
+        mod.__flushEffects();
+        return ctrl;
+      };
+
+      // 1. Mount triggers primary list + non-blocking merge.preview.
+      render(true);
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(previewDeferreds.length, 1);
+
+      // Even though merge.preview #1 is STILL unresolved, listState & loadedOnce must ALREADY be committed!
+      const ctrlReady = render(true);
+      assert.equal(ctrlReady.loadedOnce, true);
+      assert.equal(ctrlReady.refreshing, false);
+      assert.equal(ctrlReady.listState?.gateways.length, 1);
+      assert.equal(ctrlReady.listState?.gateways[0]?.id, "gw-alpha");
+      assert.deepEqual(ctrlReady.mergeCandidates, []);
+
+      // 2. User opens editor and types unsaved draft while preview #1 is still in flight.
+      ctrlReady.openEditor(undefined, "provider");
+      const ctrlEditing = render(true);
+      ctrlEditing.handleDraftChange((prev) => ({ ...prev, name: "In-Progress Draft" }));
+
+      // 3. Trigger a second refresh so preview #2 starts before preview #1 resolves.
+      const ctrlBeforeRefresh2 = render(true);
+      const refresh2Promise = ctrlBeforeRefresh2.refresh();
+      await refresh2Promise;
+      assert.equal(previewDeferreds.length, 2);
+
+      // Preview #2 resolves first with latest candidates.
+      previewDeferreds[1].resolve({ candidates: [{ key: "cand-v2", label: "Candidate V2" }] });
+      await new Promise((r) => setTimeout(r, 0));
+      const ctrlAfterV2 = render(true);
+      assert.equal(ctrlAfterV2.mergeCandidates.length, 1);
+      assert.equal(ctrlAfterV2.mergeCandidates[0].key, "cand-v2");
+      // Active unsaved draft must remain intact!
+      assert.equal(ctrlAfterV2.draft.name, "In-Progress Draft");
+
+      // Stale preview #1 resolves late -> MUST be discarded by seq guard!
+      previewDeferreds[0].resolve({ candidates: [{ key: "stale-v1", label: "Stale V1" }] });
+      await new Promise((r) => setTimeout(r, 0));
+      const ctrlAfterStale = render(true);
+      assert.equal(ctrlAfterStale.mergeCandidates.length, 1);
+      assert.equal(ctrlAfterStale.mergeCandidates[0].key, "cand-v2");
+      assert.equal(ctrlAfterStale.draft.name, "In-Progress Draft");
+    } finally {
+      mod.__reset();
+      globalThis.document = prevDocument;
+      globalThis.window = prevWindow;
+    }
+  });
+});

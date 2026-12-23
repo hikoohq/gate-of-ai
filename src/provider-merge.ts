@@ -87,8 +87,12 @@ export class ProviderMerge {
   ) {}
 
   async preview(input?: MergeInput) {
+    if (!input) {
+      const { resources } = await readCatalog(this.home, ["gateway"]);
+      return { candidates: candidates(resources.filter((entry): entry is Gateway => entry.kind === "gateway")) };
+    }
     const catalog = await this.catalog();
-    return { candidates: candidates(catalog.gateways), ...(input && { plan: (await this.plan(input, catalog)).preview }) };
+    return { candidates: candidates(catalog.gateways), plan: (await this.plan(input, catalog)).preview };
   }
 
   private async catalog() {

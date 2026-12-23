@@ -497,6 +497,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     }
   }, [bridge]);
 
+  const mergePreviewSeqRef = useRef(0);
+
   const refresh = useCallback(async (
     keepSelection = true,
     expectedGatewayIds?: readonly string[],
@@ -509,10 +511,24 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     }
     const gen = editorGenRef.current;
     const activeId = selectedRef.current?.id;
+    const mergeSeq = ++mergePreviewSeqRef.current;
     setRefreshing(true);
     setListLoadError(null);
+
+    // Decouple merge candidate preview from primary list rendering; commit independently guarded by seq.
+    void bridge
+      .invoke<GatewayMergePreviewResponse>("gateways.merge.preview", {})
+      .then((mergePreviewRes) => {
+        if (!mountedRef.current || mergeSeq !== mergePreviewSeqRef.current) return;
+        setMergeCandidates(Array.isArray(mergePreviewRes?.candidates) ? mergePreviewRes.candidates : []);
+      })
+      .catch(() => {
+        if (!mountedRef.current || mergeSeq !== mergePreviewSeqRef.current) return;
+        setMergeCandidates([]);
+      });
+
     try {
-      const [listRes, adaptersRes, routingRes, mergePreviewRes] = await Promise.all([
+      const [listRes, adaptersRes, routingRes] = await Promise.all([
         bridge.invoke<GatewaysListResponse>("gateways.list", {
           autoRefresh: false,
         }),
@@ -525,12 +541,10 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         bridge
           .invoke<NetworkRoutingConfig>("gateway.network.routing.get")
           .then((value) => ({ ok: true as const, value }), (err: unknown) => ({ ok: false as const, err })),
-        bridge.invoke<GatewayMergePreviewResponse>("gateways.merge.preview", {}).catch(() => null),
       ]);
       markObservedIds(listRes.gateways.map((g) => g.id));
       setListState(listRes);
       setLoadedOnce(true);
-      setMergeCandidates(Array.isArray(mergePreviewRes?.candidates) ? mergePreviewRes.candidates : []);
       const missing = expectedGatewayIds?.find(id => !listRes.gateways.some(gateway => gateway.id === id));
       if (missing) throw new Error(gt("gate.market.localMissing", { id: missing }));
       if (adaptersRes) {

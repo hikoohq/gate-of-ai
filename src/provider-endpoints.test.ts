@@ -377,6 +377,26 @@ test("OpenCode Go keeps catalogs with different authentication separate and disc
   assert.equal((await app.get(saved.id)).cachedModelsByProtocol, undefined);
 });
 
+test("empty merge preview skips identities and concrete merge still validates their references", async t => {
+  const app = await setup(t);
+  await app.save("chat", provider("https://provider.example/chat", { defaultModel: "chat" }), { apiKey });
+  await app.save("messages", provider("https://provider.example/native", { protocol: "anthropic-messages", defaultModel: "native" }), { apiKey });
+  await writeResource(app.home, "identity", "daily", { name: "preview-reference-marker", harness: "fixture", gateway: "messages" });
+  let reads = 0;
+  const parse = JSON.parse.bind(JSON);
+  t.mock.method(JSON, "parse", (input: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+    if (typeof input === "string" && input.includes("preview-reference-marker")) reads++;
+    return parse(input, reviver);
+  });
+  const hint = await app.call<{ candidates: GatewayMergeCandidateGroup[] }>("gateways.merge.preview", {}, ui);
+  assert.equal(hint.candidates.length, 1);
+  assert.equal(reads, 0);
+  const { plan } = await app.call<{ plan: GatewayMergePlan }>("gateways.merge.preview", { targetId: "chat", sourceIds: ["messages"] }, ui);
+  assert.equal(reads, 1);
+  assert.deepEqual(plan.affectedIdentities, [{ id: "daily", name: "preview-reference-marker" }]);
+  t.diagnostic(`identity reads for empty/concrete preview: 0/${reads}`);
+});
+
 test("merge previews real destinations and migrates source references before deleting a duplicate credential", async t => {
   let home: string, failIdentitySave = true;
   const app = await setup(t, undefined, { subscriptionAuthorized: () => false, handle: async (_cap, method, params) => {
