@@ -714,6 +714,7 @@ test("F1/F6/F10: useGatewayQuota blocks stale in-flight overwrites, preserves mi
           "export function useUiBridge() { return __bridgeRef.current; }",
           "export function useUiEvent(name, handler) { __events.set(name, handler); }",
           "export function useAutoQuotaRefresh() { return { markRefreshed() {} }; }",
+          "export function isFreshValidQuotaSnapshot(s, prev) { if (!s || s.stale || s.errorKind || s.state === 'unsupported') return false; const nextMs = Date.parse(s.checkedAt ?? ''); if (!Number.isFinite(nextMs)) return false; const prevMs = prev ? Date.parse(prev) : NaN; return !Number.isFinite(prevMs) || nextMs > prevMs; }",
           "export function isSnapshotAutoRefreshSkippable(s) { return Boolean(s && (s.state === 'unsupported' || s.errorKind === 'auth' || s.errorKind === 'retired')); }",
           "export function resolveAutoRefreshResetsAt() { return null; }",
           "export function formatVortexError(e) { return e instanceof Error ? e.message : String(e); }",

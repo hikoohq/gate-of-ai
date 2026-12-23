@@ -125,6 +125,7 @@ async function loadGatewayHarness() {
           "export const formatVortexError = (err) => String(err ?? '');",
           "export const getGatewayNativeProtocolsUi = () => [];",
           "export const formatGatewayProtocolsShort = () => '';",
+          "export const isFreshValidQuotaSnapshot = (s, prev) => { if (!s || s.stale || s.errorKind || s.state === 'unsupported') return false; const nextMs = Date.parse(s.checkedAt ?? ''); if (!Number.isFinite(nextMs)) return false; const prevMs = prev ? Date.parse(prev) : NaN; return !Number.isFinite(prevMs) || nextMs > prevMs; };",
           "export const isSnapshotAutoRefreshSkippable = () => false;",
           "export const resolveAutoRefreshResetsAt = () => null;",
           "export const sound = { play() {} };",
