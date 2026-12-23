@@ -1411,6 +1411,12 @@ body {
   padding: 10px 12px;
 }
 
+/* An import can add hundreds of nodes; off-screen rows cost no layout or painting. */
+.gate-node-row:nth-child(n + 25) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 52px;
+}
+
 .gate-node-row--builtin {
   background: var(--sp-paper);
 }

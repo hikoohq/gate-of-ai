@@ -73,6 +73,11 @@ export interface ModelGroupVirtualModelsSectionProps {
   onHealthError: (message: string) => void;
 }
 
+/** Drawn only while its model is unfolded: a batch import can add hundreds of models. */
+function VmBody({ render }: { render: () => ReactNode }) {
+  return render();
+}
+
 export function ModelGroupVirtualModelsSection(props: ModelGroupVirtualModelsSectionProps) {
   const locale = useUiLocale();
   const {
@@ -332,53 +337,55 @@ export function ModelGroupVirtualModelsSection(props: ModelGroupVirtualModelsSec
                           </Button>
                         </div>
                       </div>
-                      <AnimatedCollapse open={isOpen}>
-                        <div className="gate-vm-body" id={`gate-group-vm-routes-${vmIdx}`} tabIndex={-1}>
-                          {routeErrorByField.get(`gate-group-vm-routes-${vmIdx}`) && <Notice tone="error" text={routeErrorByField.get(`gate-group-vm-routes-${vmIdx}`)!.message} />}
-                          <div className="gate-vm-meta-grid">
-                            <Field label={gt("gate.group.vmIdLabel")} htmlFor={`gate-group-vm-id-${vmIdx}`} required error={routeErrorByField.get(`gate-group-vm-id-${vmIdx}`)?.message} messageId={`gate-group-vm-id-${vmIdx}-err`}>
-                              <input
-                                id={`gate-group-vm-id-${vmIdx}`}
-                                className="sp-input sp-input--mono"
-                                value={vm.id}
-                                aria-invalid={routeErrorByField.has(`gate-group-vm-id-${vmIdx}`) ? "true" : undefined}
-                                aria-describedby={routeErrorByField.has(`gate-group-vm-id-${vmIdx}`) ? `gate-group-vm-id-${vmIdx}-err` : undefined}
-                                placeholder={gt("gate.group.defModel.ph")}
-                                onChange={(e) => onUpdateVm(vmIdx, { id: e.target.value })}
+                      <AnimatedCollapse open={isOpen} unmountOnExit>
+                        <VmBody render={() => (
+                          <div className="gate-vm-body" id={`gate-group-vm-routes-${vmIdx}`} tabIndex={-1}>
+                            {routeErrorByField.get(`gate-group-vm-routes-${vmIdx}`) && <Notice tone="error" text={routeErrorByField.get(`gate-group-vm-routes-${vmIdx}`)!.message} />}
+                            <div className="gate-vm-meta-grid">
+                              <Field label={gt("gate.group.vmIdLabel")} htmlFor={`gate-group-vm-id-${vmIdx}`} required error={routeErrorByField.get(`gate-group-vm-id-${vmIdx}`)?.message} messageId={`gate-group-vm-id-${vmIdx}-err`}>
+                                <input
+                                  id={`gate-group-vm-id-${vmIdx}`}
+                                  className="sp-input sp-input--mono"
+                                  value={vm.id}
+                                  aria-invalid={routeErrorByField.has(`gate-group-vm-id-${vmIdx}`) ? "true" : undefined}
+                                  aria-describedby={routeErrorByField.has(`gate-group-vm-id-${vmIdx}`) ? `gate-group-vm-id-${vmIdx}-err` : undefined}
+                                  placeholder={gt("gate.group.defModel.ph")}
+                                  onChange={(e) => onUpdateVm(vmIdx, { id: e.target.value })}
+                                />
+                              </Field>
+                              <Field label={gt("gate.group.vmNameLabelShort")} htmlFor={`${idPrefix}-vm-name-${vmIdx}`}>
+                                <input id={`${idPrefix}-vm-name-${vmIdx}`} className="sp-input" value={vm.displayName} placeholder={gt("gate.group.vmNamePh")} onChange={(e) => onUpdateVm(vmIdx, { displayName: e.target.value })} />
+                              </Field>
+                              <Field label={gt("gate.group.vmStratLabel")} htmlFor={`${idPrefix}-vm-strat-${vmIdx}`}>
+                                <Select id={`${idPrefix}-vm-strat-${vmIdx}`} ariaLabel={gt("gate.group.vmStratLabel")} options={vmStrategyOptions} value={vm.strategy} onChange={(val) => onUpdateVm(vmIdx, { strategy: val as "" | GatewayGroupStrategy })} />
+                              </Field>
+                            </div>
+                            {vmMixedProtos && (
+                              <Notice
+                                tone="info"
+                                title={gt("gate.group.mixedProtoTitle")}
+                                text={effectiveStrat === "round-robin" || effectiveStrat === "smart-reset" ? `${gt("gate.group.mixedProtoText")} ${gt("gate.group.mixedProtoLayeredText")}` : gt("gate.group.mixedProtoText")}
                               />
-                            </Field>
-                            <Field label={gt("gate.group.vmNameLabelShort")} htmlFor={`${idPrefix}-vm-name-${vmIdx}`}>
-                              <input id={`${idPrefix}-vm-name-${vmIdx}`} className="sp-input" value={vm.displayName} placeholder={gt("gate.group.vmNamePh")} onChange={(e) => onUpdateVm(vmIdx, { displayName: e.target.value })} />
-                            </Field>
-                            <Field label={gt("gate.group.vmStratLabel")} htmlFor={`${idPrefix}-vm-strat-${vmIdx}`}>
-                              <Select id={`${idPrefix}-vm-strat-${vmIdx}`} ariaLabel={gt("gate.group.vmStratLabel")} options={vmStrategyOptions} value={vm.strategy} onChange={(val) => onUpdateVm(vmIdx, { strategy: val as "" | GatewayGroupStrategy })} />
-                            </Field>
+                            )}
+                            {renderRouteMatrix(`vm:${vmIdx}`, vm.routes, effectiveStrat, {
+                              isVirtualModel: true,
+                              modelId: vm.id.trim() || undefined,
+                              refreshAllLabel: draft.virtualModels.length > 1 ? gt("gate.quota.refreshModelPool") : gt("gate.quota.refreshAllPool"),
+                              onUpdate: (rIdx, patch) => onUpdateVmRoute(vmIdx, rIdx, patch),
+                              onSetPrimary: (rIdx) => onSetPrimaryVmRoute(vmIdx, rIdx),
+                              onReorder: (orderedIds) => onReorderVmRoutes(vmIdx, orderedIds),
+                              onRemove: (rIdx) => onRemoveVmRoute(vmIdx, rIdx),
+                              footer: (
+                                <div className="gate-matrix-footer-actions">
+                                  <Button size="small" data-action={`add-vm-route-${vmIdx}`} onClick={() => onAddVmRoute(vmIdx)}>
+                                    <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+                                    <span>{gt("gate.group.addVmRoute")}</span>
+                                  </Button>
+                                </div>
+                              ),
+                            })}
                           </div>
-                          {vmMixedProtos && (
-                            <Notice
-                              tone="info"
-                              title={gt("gate.group.mixedProtoTitle")}
-                              text={effectiveStrat === "round-robin" || effectiveStrat === "smart-reset" ? `${gt("gate.group.mixedProtoText")} ${gt("gate.group.mixedProtoLayeredText")}` : gt("gate.group.mixedProtoText")}
-                            />
-                          )}
-                          {renderRouteMatrix(`vm:${vmIdx}`, vm.routes, effectiveStrat, {
-                            isVirtualModel: true,
-                            modelId: vm.id.trim() || undefined,
-                            refreshAllLabel: draft.virtualModels.length > 1 ? gt("gate.quota.refreshModelPool") : gt("gate.quota.refreshAllPool"),
-                            onUpdate: (rIdx, patch) => onUpdateVmRoute(vmIdx, rIdx, patch),
-                            onSetPrimary: (rIdx) => onSetPrimaryVmRoute(vmIdx, rIdx),
-                            onReorder: (orderedIds) => onReorderVmRoutes(vmIdx, orderedIds),
-                            onRemove: (rIdx) => onRemoveVmRoute(vmIdx, rIdx),
-                            footer: (
-                              <div className="gate-matrix-footer-actions">
-                                <Button size="small" data-action={`add-vm-route-${vmIdx}`} onClick={() => onAddVmRoute(vmIdx)}>
-                                  <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
-                                  <span>{gt("gate.group.addVmRoute")}</span>
-                                </Button>
-                              </div>
-                            ),
-                          })}
-                        </div>
+                        )} />
                       </AnimatedCollapse>
                     </div>
                   );

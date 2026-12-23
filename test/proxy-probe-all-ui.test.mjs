@@ -21,6 +21,8 @@ function walkElements(node, visit) {
     return;
   }
   visit(node);
+  // The stub does not draw components; the node rows are the one component these tests look into.
+  if (typeof node.type === "function" && node.type.name.startsWith("ProxyNodeRow")) walkElements(node.type(node.props), visit);
   if (node.props && node.props.children !== undefined) walkElements(node.props.children, visit);
   if (Array.isArray(node.children)) walkElements(node.children, visit);
 }

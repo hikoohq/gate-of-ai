@@ -336,6 +336,24 @@ export function GatewayCatalogTab({
     providerMergeCandidates.length > 0 &&
     dismissedMergeSig !== mergeCandidateSig;
 
+  const selectItem = (item: GatewayListItem) => {
+    setJustCreatedId(null);
+    ctrl.handleSelectGateway(item);
+  };
+  const selectItemRef = useRef(selectItem);
+  selectItemRef.current = selectItem;
+  // Stable while the catalog is unchanged, so typing in the detail form does not rebuild the list.
+  const gatewayCard = useCallback(
+    (item: GatewayListItem) =>
+      buildGatewayCardProps(item, allGateways, ctrl.networkRouting, ctrl.adapters, locale, () => selectItemRef.current(item)),
+    [allGateways, ctrl.adapters, ctrl.networkRouting, locale],
+  );
+  const defaultGroupCard = useCallback(
+    (item: GatewayListItem) =>
+      buildDefaultModelGroupCardProps(item, allGateways, ctrl.adapters, locale, () => selectItemRef.current(item)),
+    [allGateways, ctrl.adapters, locale],
+  );
+
   const showDetail = isCreatingHere || Boolean(effectiveSelected);
   const draftTone = entryKind === "group" ? "seal" : "gold";
   const draftTitle = ctrl.draft.name.trim() || meta.createLabel;
@@ -544,19 +562,7 @@ export function GatewayCatalogTab({
                           <WorkbenchList
                             items={visibleCustomGroups}
                             getKey={(item) => item.id}
-                            card={(item) =>
-                              buildGatewayCardProps(
-                                item,
-                                allGateways,
-                                ctrl.networkRouting,
-                                ctrl.adapters,
-                                locale,
-                                () => {
-                                  setJustCreatedId(null);
-                                  ctrl.handleSelectGateway(item);
-                                },
-                              )
-                            }
+                            card={gatewayCard}
                             selectedKey={
                               isCreatingHere
                                 ? null
@@ -568,10 +574,7 @@ export function GatewayCatalogTab({
                             density={density}
                             ariaLabel={gt("gate.group.sectionCustomTitle")}
                             draft={draftCardNode}
-                            onOpen={(item) => {
-                              setJustCreatedId(null);
-                              ctrl.handleSelectGateway(item);
-                            }}
+                            onOpen={selectItem}
                           />
                         ) : (
                           <p className="gate-group-section-empty">{gt("gate.group.sectionCustomEmpty")}</p>
@@ -590,18 +593,7 @@ export function GatewayCatalogTab({
                           <WorkbenchList
                             items={visibleDefaultGroups}
                             getKey={(item) => item.id}
-                            card={(item) =>
-                              buildDefaultModelGroupCardProps(
-                                item,
-                                allGateways,
-                                ctrl.adapters,
-                                locale,
-                                () => {
-                                  setJustCreatedId(null);
-                                  ctrl.handleSelectGateway(item);
-                                },
-                              )
-                            }
+                            card={defaultGroupCard}
                             selectedKey={
                               isCreatingHere
                                 ? null
@@ -611,10 +603,7 @@ export function GatewayCatalogTab({
                             }
                             density={density}
                             ariaLabel={gt("gate.group.sectionDefaultTitle")}
-                            onOpen={(item) => {
-                              setJustCreatedId(null);
-                              ctrl.handleSelectGateway(item);
-                            }}
+                            onOpen={selectItem}
                           />
                         ) : (
                           <p className="gate-group-section-empty">{gt("gate.group.sectionDefaultEmpty")}</p>
@@ -627,28 +616,13 @@ export function GatewayCatalogTab({
                 <WorkbenchList
                   items={visibleItems}
                   getKey={(item) => item.id}
-                  card={(item) =>
-                    buildGatewayCardProps(
-                      item,
-                      allGateways,
-                      ctrl.networkRouting,
-                      ctrl.adapters,
-                      locale,
-                      () => {
-                        setJustCreatedId(null);
-                        ctrl.handleSelectGateway(item);
-                      },
-                    )
-                  }
+                  card={gatewayCard}
                   selectedKey={isCreatingHere ? null : (effectiveSelected?.id ?? null)}
                   justCreatedKey={justCreatedId}
                   density={density}
                   ariaLabel={gt("gate.catalog.listAria", { title: meta.title })}
                   draft={draftCardNode}
-                  onOpen={(item) => {
-                    setJustCreatedId(null);
-                    ctrl.handleSelectGateway(item);
-                  }}
+                  onOpen={selectItem}
                   empty={
                     kindItems.length > 0 ? (
                       <EmptyState
