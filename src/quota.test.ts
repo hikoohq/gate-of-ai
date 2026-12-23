@@ -1348,6 +1348,22 @@ test("deterministic quota failures replace cached balances and a real success re
   assert.deepEqual([(await read()).remaining, (await quotas(app, ["account"]))[0].errorKind], [17, undefined]);
 });
 
+test("deterministic quota failures preserve prior cached checkedAt instead of forging current time", async t => {
+  let status = 200, body = '{"limit_remaining":42}';
+  const origin = await http(t, (_req, res) => { res.writeHead(status); res.end(body); });
+  const app = await setup(t);
+  await app.save("account", openRouter(origin), { apiKey });
+  const read = () => quotas(app, ["account"], true).then(([snapshot]) => snapshot);
+  const good = await read();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  for (const [code, response, kind] of [[403, "{}", "auth"], [200, "{malformed", "parse"], [410, "{}", "retired"]] as const) {
+    status = code; body = response;
+    const failure = await read();
+    assert.equal(failure.errorKind, kind);
+    assert.equal(failure.checkedAt, good.checkedAt, `${kind} failure must preserve prior checkedAt`);
+  }
+});
+
 test("management credentials stay independent, roll back and clear on destination changes", async t => {
   const app = await setup(t);
   const official = openRouter("https://openrouter.ai/api/v1"), managementKey = "fixture-management";

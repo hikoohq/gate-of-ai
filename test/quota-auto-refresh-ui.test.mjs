@@ -58,7 +58,7 @@ function loadGatewayQuotaModule() {
         contents:
           'export { __resetHookSlots, __beginRender } from "react";\n' +
           'export { createAutoQuotaScheduler } from "@hikoo-core/ai-weaver-ui/react";\n' +
-          'export { resolveGatewayAutoCheckedAt, selectAutoRefreshGatewayProviders } from "./useGatewayQuota.ts";\n',
+          'export { resolveGatewayAutoCheckedAt, selectAutoRefreshGatewayProviders, classifyGatewayRefreshSnapshot } from "./useGatewayQuota.ts";\n',
         resolveDir,
         loader: "ts",
       },
@@ -241,6 +241,7 @@ describe("Gate of AI quota auto-refresh UI selection & scheduling behavior", () 
             "export function useUiBridge() { return __bridgeRef.current; }",
             "export function useUiEvent() {}",
             "export function useAutoQuotaRefresh(opts) { __captured.options = opts; return { markRefreshed() {} }; }",
+            "export function isFreshValidQuotaSnapshot(s, prev) { if (!s || s.stale || s.errorKind || s.state === 'unsupported') return false; const nextMs = Date.parse(s.checkedAt ?? ''); if (!Number.isFinite(nextMs)) return false; const prevMs = prev ? Date.parse(prev) : NaN; return !Number.isFinite(prevMs) || nextMs > prevMs; }",
             "export function isSnapshotAutoRefreshSkippable(s) { return Boolean(s && (s.state === 'unsupported' || s.errorKind === 'auth' || s.errorKind === 'retired')); }",
             "export function resolveAutoRefreshResetsAt() { return null; }",
             "export function formatVortexError(e) { return String(e); }",
@@ -317,5 +318,161 @@ describe("Gate of AI quota auto-refresh UI selection & scheduling behavior", () 
     assert.equal(hook.quotaRefreshingIds.size, 0, "silent auto-refresh must not populate refreshingIds");
     assert.deepEqual(notices, [], "silent auto-refresh must not emit action notices");
     assert.deepEqual(statuses, [], "silent auto-refresh must not emit status banners");
+  });
+
+  it("returns explicit QuotaRefreshResult and treats unchanged checkedAt cached snapshots as unchanged instead of refreshed", async () => {
+    const { classifyGatewayRefreshSnapshot } = await loadGatewayQuotaModule();
+    const t0 = "2026-12-16T01:00:00.000Z";
+    const t1 = "2026-12-16T01:05:00.000Z";
+    assert.equal(
+      classifyGatewayRefreshSnapshot({ gatewayId: "p1", state: "ok", source: "adapter-query", checkedAt: t0 }, t0),
+      "unchanged",
+    );
+    assert.equal(
+      classifyGatewayRefreshSnapshot({ gatewayId: "p1", state: "ok", source: "adapter-query", checkedAt: t1 }, t0),
+      "fresh",
+    );
+    assert.equal(
+      classifyGatewayRefreshSnapshot({ gatewayId: "p1", state: "ok", source: "adapter-query", checkedAt: t1, stale: true }, t0),
+      "stale",
+    );
+    assert.equal(
+      classifyGatewayRefreshSnapshot({ gatewayId: "p1", state: "unsupported", source: "adapter-query", checkedAt: t1 }, t0),
+      "unsupported",
+    );
+
+    const resolveDir = fileURLToPath(new URL("../ui/src", import.meta.url));
+    const hookPlugin = {
+      name: "hook-manual-stub",
+      setup(b) {
+        b.onResolve({ filter: /^react$/ }, () => ({ path: "react", namespace: "hr2" }));
+        b.onLoad({ filter: /.*/, namespace: "hr2" }, () => ({
+          contents: [
+            "let slots = [], idx = 0;",
+            "export function __reset() { slots = []; idx = 0; }",
+            "export function __begin() { idx = 0; }",
+            "export function useState(init) { const i = idx++; if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init; return [slots[i], (v) => { slots[i] = typeof v === 'function' ? v(slots[i]) : v; }]; }",
+            "export function useRef(init) { const i = idx++; if (!(i in slots)) slots[i] = { current: init }; return slots[i]; }",
+            "export function useCallback(fn) { return fn; }",
+            "export function useMemo(fn) { return fn(); }",
+            "export function useEffect(fn) { fn(); }",
+          ].join("\n"),
+          loader: "js",
+        }));
+        b.onResolve({ filter: /^@hikoo-core\/ai-weaver-ui\/react$/ }, () => ({ path: "wr2", namespace: "hw2" }));
+        b.onLoad({ filter: /.*/, namespace: "hw2" }, () => ({
+          contents: [
+            "export const __bridgeRef = { current: null };",
+            "export function useUiBridge() { return __bridgeRef.current; }",
+            "export function useUiEvent() {}",
+            "export function useAutoQuotaRefresh() { return { markRefreshed() {} }; }",
+            "export function isFreshValidQuotaSnapshot(s, prev) { if (!s || s.stale || s.errorKind || s.state === 'unsupported') return false; const nextMs = Date.parse(s.checkedAt ?? ''); if (!Number.isFinite(nextMs)) return false; const prevMs = prev ? Date.parse(prev) : NaN; return !Number.isFinite(prevMs) || nextMs > prevMs; }",
+            "export function isSnapshotAutoRefreshSkippable(s) { return Boolean(s && (s.state === 'unsupported' || s.errorKind === 'auth' || s.errorKind === 'retired')); }",
+            "export function resolveAutoRefreshResetsAt() { return null; }",
+            "export function formatVortexError(e) { return String(e); }",
+            "export const GATEWAY_PROTOCOL_ORDER = ['openai-chat', 'openai-responses', 'anthropic-messages'];",
+            "export const collectProviderCatalogModelsUi = () => [];",
+            "export const extractMarketCategories = () => [];",
+            "export const formatGatewayProtocolsShort = () => '';",
+            "export const formatMarketSourceLabel = () => '';",
+            "export const getGatewayNativeProtocolsUi = () => ['openai-chat'];",
+          ].join("\n"),
+          loader: "js",
+        }));
+      },
+    };
+    const built = await esbuild({
+      stdin: {
+        contents:
+          'export { __reset, __begin } from "react";\n' +
+          'export { __bridgeRef } from "@hikoo-core/ai-weaver-ui/react";\n' +
+          'export { useGatewayQuota } from "./useGatewayQuota.ts";\n',
+        resolveDir,
+        loader: "ts",
+      },
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "node",
+      plugins: [hookPlugin],
+    });
+    const mod = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString("base64")}`);
+    mod.__reset();
+
+    let nextCheckedAt = t0;
+    const notices = [];
+    const dirtyRef = { current: false };
+    let listState = {
+      gateways: [makeProvider({ id: "p1", quota: { gatewayId: "p1", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t0 } })],
+      issues: [],
+      proxy: { running: true, listening: true, host: "127.0.0.1", configuredPort: 19234, actualPort: 19234 },
+    };
+    mod.__bridgeRef.current = {
+      invoke: async () => ({
+        snapshots: [{ gatewayId: "p1", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: nextCheckedAt }],
+      }),
+    };
+
+    mod.__begin();
+    const hook = mod.useGatewayQuota({
+      active: true,
+      selected: listState.gateways[0],
+      gateways: listState.gateways,
+      adapters: ADAPTERS,
+      creatingRef: { current: false },
+      dirtyRef,
+      setListState: (fn) => { listState = typeof fn === "function" ? fn(listState) : fn; },
+      setSelected: () => {},
+      setStatus: () => {},
+      setActionNotice: (n) => { if (n) notices.push(n); },
+    });
+
+    // Dirty form aborts cleanly with "unchanged" (never green refreshed)
+    dirtyRef.current = true;
+    assert.equal(await hook.handleRefreshQuota(), "unchanged");
+    dirtyRef.current = false;
+
+    // Unchanged checkedAt returns "unchanged" and warn notice for both single and pool refresh
+    assert.equal(await hook.handleRefreshProviderQuota("p1"), "unchanged");
+    assert.equal(notices.at(-1)?.tone, "warn");
+    assert.equal(await hook.handleRefreshPoolProviders(["p1"]), "unchanged");
+    assert.equal(notices.at(-1)?.tone, "warn");
+
+    // Advancing checkedAt returns "refreshed" and ok notice
+    nextCheckedAt = t1;
+    assert.equal(await hook.handleRefreshProviderQuota("p1"), "refreshed");
+    assert.equal(notices.at(-1)?.tone, "ok");
+
+    // Partial pool refresh (1 fresh + 1 unchanged) must return "unchanged" + warn notice, NEVER "refreshed"
+    listState = {
+      ...listState,
+      gateways: [
+        makeProvider({ id: "p1", name: "P1", quota: { gatewayId: "p1", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t0 } }),
+        makeProvider({ id: "p2", name: "P2", quota: { gatewayId: "p2", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t0 } }),
+      ],
+    };
+    mod.__bridgeRef.current = {
+      invoke: async () => ({
+        snapshots: [
+          { gatewayId: "p1", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t1 },
+          { gatewayId: "p2", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t0 },
+        ],
+      }),
+    };
+    mod.__begin();
+    const partialHook = mod.useGatewayQuota({
+      active: true,
+      selected: listState.gateways[0],
+      gateways: listState.gateways,
+      adapters: ADAPTERS,
+      creatingRef: { current: false },
+      dirtyRef,
+      setListState: (fn) => { listState = typeof fn === "function" ? fn(listState) : fn; },
+      setSelected: () => {},
+      setStatus: () => {},
+      setActionNotice: (n) => { if (n) notices.push(n); },
+    });
+    assert.equal(await partialHook.handleRefreshPoolProviders(["p1", "p2"]), "unchanged");
+    assert.equal(notices.at(-1)?.tone, "warn");
   });
 });

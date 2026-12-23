@@ -177,6 +177,25 @@ test("F2/F6/F9: resolveProviderQuotaView separates 402 vs 429 vs 503, hides stal
     );
     assert.equal(firstTransient.snapshot?.checkedAt, undefined);
 
+    // 2c. Deterministic auth error without prior balance also hides synthetic checkedAt (no "刚刚更新" next to "凭据异常")
+    const firstAuthErr = resolveProviderQuotaView(
+      makeProvider({
+        id: "ds-auth",
+        quota: {
+          gatewayId: "ds-auth",
+          state: "unknown",
+          errorKind: "auth",
+          message: "API Key 无效或已过期",
+          source: "adapter-query",
+          checkedAt: new Date(NOW).toISOString(),
+        },
+      }),
+      ADAPTERS,
+      { nowMs: NOW },
+    );
+    assert.equal(firstAuthErr.snapshot?.errorKind, "auth");
+    assert.equal(firstAuthErr.snapshot?.checkedAt, undefined);
+
     // 3. Temporary 429 rate_limited keeps amber state, compact balance label, and non-duplicated ETA guidance
     const rlView = resolveProviderQuotaView(
       makeProvider({
@@ -714,6 +733,7 @@ test("F1/F6/F10: useGatewayQuota blocks stale in-flight overwrites, preserves mi
           "export function useUiBridge() { return __bridgeRef.current; }",
           "export function useUiEvent(name, handler) { __events.set(name, handler); }",
           "export function useAutoQuotaRefresh() { return { markRefreshed() {} }; }",
+          "export function isFreshValidQuotaSnapshot(s, prev) { if (!s || s.stale || s.errorKind || s.state === 'unsupported') return false; const nextMs = Date.parse(s.checkedAt ?? ''); if (!Number.isFinite(nextMs)) return false; const prevMs = prev ? Date.parse(prev) : NaN; return !Number.isFinite(prevMs) || nextMs > prevMs; }",
           "export function isSnapshotAutoRefreshSkippable(s) { return Boolean(s && (s.state === 'unsupported' || s.errorKind === 'auth' || s.errorKind === 'retired')); }",
           "export function resolveAutoRefreshResetsAt() { return null; }",
           "export function formatVortexError(e) { return e instanceof Error ? e.message : String(e); }",

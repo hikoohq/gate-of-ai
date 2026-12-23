@@ -711,12 +711,13 @@ export class QuotaTracker {
     }
     const safeWindows = windows?.filter(({ key, group }) =>
       cleanText(key, secrets) === key && (!group || cleanText(group, secrets) === group));
+    const deterministicErr = Boolean(values.errorKind && values.errorKind !== "transient");
     let next = snapshot(id, {
       ...values,
       ...(message && { message: safeMessage(message, secrets) }),
       ...(balanceBreakdown && { balanceBreakdown: balanceBreakdown.map(row => ({ ...row, label: cleanText(row.label, secrets).slice(0, 64) })) }),
       ...(safeWindows?.length && { windows: safeWindows }),
-    }, result.runtimeError ? "runtime-error" : "adapter-query");
+    }, result.runtimeError ? "runtime-error" : "adapter-query", deterministicErr ? cached?.checkedAt : undefined);
     this.store.recordQuery(fingerprint, next, secrets);
     if (next.errorKind) {
       if (next.errorKind !== "transient") this.headerResults.delete(id);

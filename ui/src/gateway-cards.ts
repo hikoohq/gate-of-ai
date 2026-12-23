@@ -93,6 +93,7 @@ function shortUpstreamHost(url?: string): string {
 export function providerStatusLabel(gw: GatewayListItem): string {
   const quotaState = resolveQuotaDisplayState(gw.quota, gw.health);
   if (quotaState === "exhausted") return gt("gate.card.status.exhausted");
+  if (gw.quota?.errorKind === "auth") return gt("gate.card.status.authError");
   if (quotaState === "rate_limited") {
     const amt = hasPositiveBalance(gw.quota) ? formatQuotaAmountValue(gw.quota) : null;
     return amt ? gt("gate.quota.rateLimitedAmt", { amt }) : gt("gate.card.status.cooldown");
