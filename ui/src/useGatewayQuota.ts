@@ -453,11 +453,11 @@ export function useGatewayQuota({
           });
           setStatus(msg, true);
           setActionNotice({ tone: "warn", text: msg });
-        } else {
-          const msg = gt("gate.quota.poolRefreshed", { count: freshCount, partial: "" });
-          setStatus(msg);
-          setActionNotice({ tone: "ok", text: msg });
+          return "unchanged";
         }
+        const msg = gt("gate.quota.poolRefreshed", { count: freshCount, partial: "" });
+        setStatus(msg);
+        setActionNotice({ tone: "ok", text: msg });
         return "refreshed";
       } catch (error) {
         if (!mountedRef.current || sessionGen !== sessionGenRef.current) return "unchanged";

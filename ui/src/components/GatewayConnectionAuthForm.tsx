@@ -617,7 +617,7 @@ export function GatewayConnectionAuthForm({
           {!creating && (subscriptionTargets.length > 0 || isSubscription) && (
             <div className="gate-edit-source-strip" data-edit-source-mode={isSubscription ? "subscription" : "api"}>
               <div className="gate-edit-source-info">
-                <span>{gt("gate.source.editLabel")}：</span>
+                <span>{gt("gate.source.editLabel")}</span>
                 <strong>{isSubscription ? gt("gate.source.editSub") : gt("gate.source.editApi")}</strong>
               </div>
               {isSubscription ? (

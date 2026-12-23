@@ -341,7 +341,7 @@ export function resolveProviderQuotaView(
   );
   const hideCheckedAt =
     unsupportedReason === "not-queried" ||
-    Boolean((quota?.errorKind === "transient" || quota?.errorKind === "parse") && !hasPriorData);
+    Boolean(quota?.errorKind && !hasPriorData);
 
   const baseRest = quota
     ? (() => {

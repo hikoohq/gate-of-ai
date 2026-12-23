@@ -658,7 +658,7 @@ export function gatewayTone(
       unreadyCount: s.unreadyCount,
     });
   }
-  if (isProviderHardExhausted(gw)) return "error";
+  if (isProviderHardExhausted(gw) || gw.quota?.errorKind === "auth") return "error";
   if (!isProviderCredentialReady(gw) || isProviderRateLimited(gw) || isOutageCooldownHealth(gw.health)) return "waiting";
   return "ok";
 }

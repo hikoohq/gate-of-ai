@@ -442,5 +442,37 @@ describe("Gate of AI quota auto-refresh UI selection & scheduling behavior", () 
     nextCheckedAt = t1;
     assert.equal(await hook.handleRefreshProviderQuota("p1"), "refreshed");
     assert.equal(notices.at(-1)?.tone, "ok");
+
+    // Partial pool refresh (1 fresh + 1 unchanged) must return "unchanged" + warn notice, NEVER "refreshed"
+    listState = {
+      ...listState,
+      gateways: [
+        makeProvider({ id: "p1", name: "P1", quota: { gatewayId: "p1", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t0 } }),
+        makeProvider({ id: "p2", name: "P2", quota: { gatewayId: "p2", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t0 } }),
+      ],
+    };
+    mod.__bridgeRef.current = {
+      invoke: async () => ({
+        snapshots: [
+          { gatewayId: "p1", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t1 },
+          { gatewayId: "p2", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t0 },
+        ],
+      }),
+    };
+    mod.__begin();
+    const partialHook = mod.useGatewayQuota({
+      active: true,
+      selected: listState.gateways[0],
+      gateways: listState.gateways,
+      adapters: ADAPTERS,
+      creatingRef: { current: false },
+      dirtyRef,
+      setListState: (fn) => { listState = typeof fn === "function" ? fn(listState) : fn; },
+      setSelected: () => {},
+      setStatus: () => {},
+      setActionNotice: (n) => { if (n) notices.push(n); },
+    });
+    assert.equal(await partialHook.handleRefreshPoolProviders(["p1", "p2"]), "unchanged");
+    assert.equal(notices.at(-1)?.tone, "warn");
   });
 });
