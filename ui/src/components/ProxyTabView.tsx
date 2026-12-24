@@ -73,6 +73,7 @@ import {
 import { ProxyCredentialsFields } from "./ProxyCredentialsFields.js";
 import { ProxyImportDrawer } from "./ProxyImportDrawer.js";
 import { ProxyKernelCard } from "./ProxyKernelCard.js";
+import { ProxyNodeRow, type ProxyNodeProbeState, type ProxyNodeRowActions } from "./ProxyNodeRow.js";
 import type { GatewayRuntimeStatus } from "../../../src/contract.js";
 
 export interface ProxyTabViewProps {
@@ -191,9 +192,7 @@ export function ProxyTabView({
 
   const [saving, setSaving] = useState(false);
   const mutationsLocked = saving || !routingLoaded;
-  const [probes, setProbes] = useState<
-    Record<string, { busy: boolean; result?: ProxyNodeProbeResult; missingKernel?: boolean }>
-  >({});
+  const [probes, setProbes] = useState<Record<string, ProxyNodeProbeState>>({});
   const [probingAll, setProbingAll] = useState(false);
   const probingAllRef = useRef(false);
   const probingNodesRef = useRef<Set<string>>(new Set());
@@ -1108,27 +1107,11 @@ export function ProxyTabView({
     setCustomRuleOpen(false);
   };
 
-  const renderProbeBadge = (nodeId: string) => {
-    const state = probes[nodeId];
-    if (!state) return null;
-    if (state.busy) return <StatusBadge tone="working">{gt("gate.proxyTab.probing")}</StatusBadge>;
-    if (state.missingKernel) {
-      return (
-        <span title={state.result?.error}>
-          <StatusBadge tone="waiting">{gt("gate.proxyTab.probeMissingKernel")}</StatusBadge>
-        </span>
-      );
-    }
-    if (state.result?.ok) {
-      return <StatusBadge tone="ok">{`${state.result.latencyMs ?? 0} ms`}</StatusBadge>;
-    }
-    return (
-      <span title={state.result?.error}>
-        <StatusBadge tone="error">
-          {state.result?.error ? gt("gate.proxyTab.probeFail") : gt("gate.proxyTab.probeUnreachable")}
-        </StatusBadge>
-      </span>
-    );
+  const nodeRowActionsRef = useRef<ProxyNodeRowActions | null>(null);
+  nodeRowActionsRef.current = {
+    probe: (nodeId) => void probeOneNode(nodeId),
+    edit: openEditNode,
+    remove: handleDeleteNode,
   };
 
   const providers = useMemo(() => gateways.filter((g) => g.entryKind !== "group" && g.entryKind !== "external"), [gateways]);
@@ -1280,65 +1263,18 @@ export function ProxyTabView({
               </div>
             )}
 
-            {visibleNodes.map((node) => {
-              const tags = draftNodeTags[node.id] ?? [];
-              const protoBadge = formatProxyProtocolBadge(node);
-              const xraySummary = formatProxyXraySummary(node);
-              const isSavedNode = savedNodeIds.has(node.id);
-              return (
-                <div className="gate-node-row" key={node.id}>
-                  <div className="gate-node-main">
-                    <div className="gate-node-title">
-                      <strong className="gate-node-name">{node.name}</strong>
-                      {protoBadge && (
-                        <span className="gate-badge gate-badge--encrypted">{protoBadge}</span>
-                      )}
-                      <code className="sp-mono gate-node-addr">{formatProxyNodeAddress(node)}</code>
-                      {node.hasAuth && <StatusBadge tone="ok">{gt("gate.proxyTab.vaultAuthBadge")}</StatusBadge>}
-                      {renderProbeBadge(node.id)}
-                    </div>
-                    {xraySummary && (
-                      <div data-proxy-advanced="node-xray">
-                        <AdvancedSection
-                          title={gt("gate.proxyTab.advancedParamsSummary")}
-                          emptySummary={protoBadge || node.protocol.toUpperCase()}
-                          summaryItems={[]}
-                        >
-                          <span className="sp-meta sp-mono gate-node-xray-meta">{xraySummary}</span>
-                        </AdvancedSection>
-                      </div>
-                    )}
-                    {tags.length > 0 && (
-                      <div className="sp-tags" aria-label={gt("gate.proxyTab.nodeTagsAria")}>
-                        {tags.map((t) => (
-                          <span className="sp-tag sp-tag--user" key={t}>{t}</span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div className="gate-node-actions">
-                    <Button
-                      size="small"
-                      variant="quiet"
-                      data-action="probe-one-node"
-                      data-node-id={node.id}
-                      disabled={!isSavedNode || probingAll || Boolean(probes[node.id]?.busy)}
-                      aria-busy={Boolean(probes[node.id]?.busy) || undefined}
-                      title={!isSavedNode ? gt("gate.proxyTab.probeNeedSave") : undefined}
-                      onClick={() => void probeOneNode(node.id)}
-                    >
-                      {probes[node.id]?.busy ? gt("gate.proxyTab.probing") : gt("gate.proxyTab.probeBtn")}
-                    </Button>
-                    <Button size="small" variant="quiet" disabled={mutationsLocked} onClick={(e) => openEditNode(node, e.currentTarget)}>
-                      {gt("gate.common.edit")}
-                    </Button>
-                    <Button size="small" variant="danger" disabled={mutationsLocked} onClick={() => handleDeleteNode(node)}>
-                      {gt("gate.common.delete")}
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
+            {visibleNodes.map((node) => (
+              <ProxyNodeRow
+                key={node.id}
+                node={node}
+                tags={draftNodeTags[node.id]}
+                probe={probes[node.id]}
+                saved={savedNodeIds.has(node.id)}
+                probingAll={probingAll}
+                locked={mutationsLocked}
+                actions={nodeRowActionsRef}
+              />
+            ))}
           </div>
         </ConfigSectionCard>
 

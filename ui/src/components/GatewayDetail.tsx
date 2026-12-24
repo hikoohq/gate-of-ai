@@ -186,6 +186,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const [subTab, setSubTab] = useState<ProviderSubTab>("conn");
   const [groupSubTab, setGroupSubTab] = useState<GroupSubTab>("routes");
   const [submitAttempted, setSubmitAttempted] = useState(false);
+  // Every blocked save unfolds the models with errors again: a folded one has no fields to focus.
+  const [revealErrorsSeq, setRevealErrorsSeq] = useState(0);
   const [endpointUrlError, setEndpointUrlError] = useState<{
     protocol: GatewayProtocol;
     message: string;
@@ -392,7 +394,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
           fieldId: issue.fieldId,
           label: issue.label,
           message: cleanIssue(issue.message),
-          tabId: creating ? undefined : "routes",
+          tabId: "routes",
         });
       }
     }
@@ -768,6 +770,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               idResetKey={`${editorKey}:${presetResetTick}`}
               routeErrors={groupRouteErrors}
               showRouteErrors={submitAttempted || dirty || Boolean(backendGroupError)}
+              revealErrorsSeq={revealErrorsSeq}
               testing={testing}
               quotaRefreshingIds={quotaRefreshingIds}
               onRefreshProviderQuota={onRefreshProviderQuota}
@@ -803,6 +806,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                   idResetKey={editorKey}
                   routeErrors={groupRouteErrors}
                   showRouteErrors={submitAttempted || dirty || Boolean(backendGroupError)}
+                  revealErrorsSeq={revealErrorsSeq}
                   testing={testing}
                   quotaRefreshingIds={quotaRefreshingIds}
                   onRefreshProviderQuota={onRefreshProviderQuota}
@@ -1071,12 +1075,15 @@ export function GatewayDetail(props: GatewayDetailProps) {
         canSave={!(creating && createExiting)}
         dirtySections={dirtySections}
         validationIssues={validationIssues}
-        onValidationBlocked={() => setSubmitAttempted(true)}
+        onValidationBlocked={() => {
+          setSubmitAttempted(true);
+          setRevealErrorsSeq((n) => n + 1);
+        }}
         onSwitchTab={
           isGroup
-            ? !creating
-              ? () => setGroupSubTab("routes")
-              : undefined
+            ? () => {
+                if (!creating) setGroupSubTab("routes");
+              }
             : (tabId) => {
                 if (tabId.startsWith(PROTO_TAB_PREFIX) && liveEndpointUrlError) {
                   if (!creating) setSubTab("conn");

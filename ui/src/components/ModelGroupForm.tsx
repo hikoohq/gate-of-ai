@@ -67,6 +67,8 @@ export interface ModelGroupFormProps {
   idResetKey?: string | number;
   routeErrors?: readonly GroupRouteValidationError[];
   showRouteErrors?: boolean;
+  /** Each increase unfolds the models and routes with errors again. */
+  revealErrorsSeq?: number;
   testing?: boolean;
   quotaRefreshingIds: ReadonlySet<string>;
   onDraftChange: DraftUpdater;
@@ -95,6 +97,7 @@ export function ModelGroupForm({
   idResetKey,
   routeErrors = [],
   showRouteErrors = false,
+  revealErrorsSeq = 0,
   testing = false,
   quotaRefreshingIds,
   onDraftChange,
@@ -155,7 +158,7 @@ export function ModelGroupForm({
         return changed ? next : prev;
       });
     }
-  }, [routeErrors, showRouteErrors]);
+  }, [revealErrorsSeq, routeErrors, showRouteErrors]);
 
   const strategyOptions = useMemo(() => getStrategyOptions(), [locale]);
   const vmStrategyOptions = useMemo<SelectOptionItem[]>(

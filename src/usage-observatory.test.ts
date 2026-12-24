@@ -139,6 +139,23 @@ test("hourly retention, heatmap, budget and exports agree after reopening usage"
   assert.ok(day.series.every(point => point.key.includes("T") && point.requests === 0));
 });
 
+test("a full ledger appends new requests and is trimmed when it closes", async t => {
+  const { home } = await setup(t), path = join(home, "usage-ledger.jsonl"), now = new Date();
+  const entry = { gatewayId: "test", model: "gpt-5", error: false, usage: { inputTokens: 10, outputTokens: 1 } };
+  const ids = async () => (await readFile(path, "utf8")).trim().split("\n").map(line => JSON.parse(line).id as string);
+  const full = new UsageLedger(home);
+  for (let i = 0; i < 3000; i++) full.record(createUsageEntry(entry, now, String(i)));
+  await full.dispose();
+  const { ino } = await stat(path), ledger = new UsageLedger(home);
+  await ledger.load();
+  ledger.record(createUsageEntry(entry, now, "new"));
+  while ((await ids()).at(-1) !== "new") await delay(5);
+  assert.deepEqual([(await stat(path)).ino, (await ids()).length, ledger.entries().length], [ino, 3001, 3000]);
+  await ledger.dispose();
+  const kept = await ids();
+  assert.deepEqual([kept.length, kept[0], kept.at(-1)], [3000, "1", "new"]);
+});
+
 test("subscription aggregation measures full duration and streaming still measures TTFT", async t => {
   const body = { id: "subscription-response", usage: { input_tokens: 20, output_tokens: 10 } };
   const delta = { type: "response.output_text.delta", delta: "fixture" }, done = { type: "response.completed", response: body };

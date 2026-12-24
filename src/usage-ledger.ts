@@ -147,7 +147,12 @@ export class UsageLedger {
     await this.queue.run(() => this.flush());
   }
 
-  async dispose(): Promise<void> { await this.queue.run(() => this.flush()); }
+  async dispose(): Promise<void> {
+    await this.queue.run(() => {
+      this.rewrite ||= this.diskCount + this.pending.length > LIMIT;
+      return this.flush();
+    });
+  }
 
   private async flush(): Promise<void> {
     const now = new Date();
@@ -158,7 +163,8 @@ export class UsageLedger {
       this.rewrite = true;
     }
     if (this.pending.length === 0 && !this.rewrite) return;
-    const atomic = this.rewrite || this.diskCount + this.pending.length > LIMIT;
+    // A full ledger may grow to twice the limit, so that not every further request rewrites the whole file.
+    const atomic = this.rewrite || this.diskCount + this.pending.length > LIMIT * 2;
     const batch = atomic ? [...this.records] : this.pending;
     this.pending = [];
     this.rewrite = false;
