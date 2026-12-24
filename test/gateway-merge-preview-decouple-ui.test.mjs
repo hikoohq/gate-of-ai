@@ -353,6 +353,40 @@ describe("Item 5: Gate of AI decouples gateways.merge.preview from blocking prim
       const ctrlAfter4 = render(true);
       assert.equal(ctrlAfter4.refreshing, false);
       assert.equal(ctrlAfter4.listState.gateways[0]?.id, "gw-v4");
+
+      // B11: Superseded refresh(false, ["gw-installed"]) rejecting late after newer refresh succeeded with "gw-installed" must NOT throw stale error
+      mod.__clearToasts();
+      const p5 = ctrlAfter4.refresh(false, ["gw-installed"]);
+      assert.equal(listDeferreds.length, 5);
+      const ctrlDuring5 = render(true);
+      const p6 = ctrlDuring5.refresh(false);
+      assert.equal(listDeferreds.length, 6);
+      listDeferreds[5].resolve({
+        gateways: [{ id: "gw-installed", name: "Installed", entryKind: "provider", endpoint: "https://inst.example", protocols: ["openai-chat"] }],
+        issues: [],
+        proxy: { running: false, host: "127.0.0.1", port: 0, activeLeases: 0, inFlight: 0, diagnostics: [] },
+      });
+      await p6;
+      listDeferreds[4].reject(new Error("late timeout from superseded install refresh"));
+      await assert.doesNotReject(p5, "B11: superseded install refresh must not throw stale error when newer refresh already loaded expected target");
+      assert.equal(mod.__getToasts().length, 0);
+
+      // B11 negative control: if newer refresh succeeded WITHOUT expected target, superseded call still rejects with localMissing
+      const p7 = render(true).refresh(false, ["gw-missing"]);
+      const p8 = render(true).refresh(false);
+      listDeferreds[7].resolve({
+        gateways: [{ id: "gw-installed", name: "Installed", entryKind: "provider", endpoint: "https://inst.example", protocols: ["openai-chat"] }],
+        issues: [],
+        proxy: { running: false, host: "127.0.0.1", port: 0, activeLeases: 0, inFlight: 0, diagnostics: [] },
+      });
+      await p8;
+      listDeferreds[6].reject(new Error("late timeout"));
+      await assert.rejects(p7, /gw-missing/, "B11: must still report missing target if latest refresh did not contain it");
+
+      // B11 negative control: if latest refresh itself failed (not superseded), throwOnError still rejects
+      const p9 = render(true).refresh(false, undefined, { throwOnError: true });
+      listDeferreds[8].reject(new Error("real current failure"));
+      await assert.rejects(p9, /real current failure/, "B11: current real failure must not be swallowed");
     } finally {
       mod.__reset();
       mod.__clearToasts();
