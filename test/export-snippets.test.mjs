@@ -13,7 +13,10 @@ function evalShellData(script) {
   return execFileSync("/bin/sh", ["-eu", "-c", script], { encoding: "utf8" });
 }
 
-test("buildExportSnippet serializes JSON safely and shell-quotes all CLI arguments for adversarial model names", () => {
+// Windows has no /bin/sh to evaluate the generated POSIX shell scripts.
+test("buildExportSnippet serializes JSON safely and shell-quotes all CLI arguments for adversarial model names", {
+  skip: process.platform === "win32",
+}, () => {
   const baseUrl = "http://127.0.0.1:18321";
   const apiKey = "sk-hikoo-g-0123456789abcdef01234567-secret";
 
@@ -35,6 +38,8 @@ test("buildExportSnippet serializes JSON safely and shell-quotes all CLI argumen
     const codexOut = evalShellData(`codex() { printf '%s\\0%s\\0%s\\0%s' "$OPENAI_BASE_URL" "$OPENAI_API_KEY" "$1" "$2"; }\n${codex}`).split("\0");
     assert.deepEqual(codexOut, [`${baseUrl}/v1`, apiKey, "-m", model]);
   }
+});
 
+test("shellQuote escapes an embedded single quote", () => {
   assert.equal(shellQuote("a'b"), `'a'\\''b'`);
 });

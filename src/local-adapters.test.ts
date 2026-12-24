@@ -28,13 +28,15 @@ test("the adapter store writes privately and atomically, and isolates unsafe or 
   const first = store.save("local", doc, true);
   const duplicate = assert.rejects(store.save("local", doc, true), { code: "ALREADY_EXISTS" });
   await Promise.all([first, duplicate]);
-  assert.equal((await stat(dir)).mode & 0o777, 0o700);
+  // Windows stat does not report POSIX owner-only permissions.
+  if (process.platform !== "win32") assert.equal((await stat(dir)).mode & 0o777, 0o700);
 
   const old = await open(path);
   try {
     await store.save("local", { ...doc, name: "Edited" }, false);
     assert.equal(JSON.parse(await old.readFile("utf8")).name, doc.name);
-    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    // Windows stat does not report POSIX owner-only permissions.
+    if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, 0o600);
   } finally { await old.close(); }
 
   const ignored = join(dir, ".pending.tmp");
@@ -100,7 +102,8 @@ test("an unsafe adapter directory is reported while the plugin and built-in adap
   await symlink(outside, path);
   await assertFallback("UNSAFE_FILE");
   assert.equal(JSON.parse(await readFile(marker, "utf8")).id, "outside");
-  if (process.getuid?.() !== 0) {
+  // Windows has neither getuid() nor the POSIX mode bits used to deny directory reads.
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
     await rm(path);
     await mkdir(path, { mode: 0o300 });
     try { await assertFallback("READ_FAILED"); }

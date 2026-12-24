@@ -127,7 +127,8 @@ test("hourly retention, heatmap, budget and exports agree after reopening usage"
   const ringDir = join(home, "ring"), ringPath = join(ringDir, "usage-ledger.jsonl"), ring = new UsageLedger(ringDir);
   for (let i = 0; i < 3002; i++) ring.record(createUsageEntry(entry, now, String(i)));
   await ring.dispose();
-  assert.equal((await stat(ringPath)).mode & 0o777, 0o600);
+  // Windows stat does not report POSIX owner-only permissions.
+  if (process.platform !== "win32") assert.equal((await stat(ringPath)).mode & 0o777, 0o600);
   assert.equal((await readFile(ringPath, "utf8")).trim().split("\n").length, 3000);
   await writeFile(join(home, "usage.json"), JSON.stringify({ specVersion: "1", buckets: [{
     date: localDateKey(now), gatewayId: "old", model: "gpt-5", requests: 1, usageKnownRequests: 1, inputTokens: 80, outputTokens: 20,

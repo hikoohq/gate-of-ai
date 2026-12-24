@@ -34,14 +34,16 @@ test("Windows external config permits synthesized mode bits and still checks its
 
 test("external configuration resolves persisted keys internally and preserves user models", async t => {
   const app = await setup(t);
-  const original = { HOME: process.env.HOME, CODEBUDDY_CONFIG_DIR: process.env.CODEBUDDY_CONFIG_DIR };
+  const original = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
+    CODEBUDDY_CONFIG_DIR: process.env.CODEBUDDY_CONFIG_DIR };
   t.after(() => {
     for (const [key, value] of Object.entries(original)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
   });
-  process.env.HOME = app.home;
+  // os.homedir() reads USERPROFILE on Windows and HOME on POSIX.
+  process.env.HOME = process.env.USERPROFILE = app.home;
   const codebuddy = process.env.CODEBUDDY_CONFIG_DIR = join(app.home, "codebuddy-custom");
   const customDir = join(app.home, ".workbuddy");
   await mkdir(customDir);
@@ -89,7 +91,8 @@ test("external configuration resolves persisted keys internally and preserves us
   assert.deepEqual([entry.maxInputTokens, entry.maxOutputTokens], [1_000_000, 16_384]);
   assert.match(entry.apiKey, /^sk-hikoo-g-/);
   assert.equal(JSON.stringify(written).includes(entry.apiKey), false);
-  assert.equal((await lstat(path)).mode & 0o777, 0o600);
+  // Windows stat does not report POSIX owner-only permissions.
+  if (process.platform !== "win32") assert.equal((await lstat(path)).mode & 0o777, 0o600);
   const response = await fetch(entry.url, { method: "POST", headers: { authorization: "Bearer " + entry.apiKey },
     body: JSON.stringify({ model: entry.id }) });
   assert.equal(response.status, 200);

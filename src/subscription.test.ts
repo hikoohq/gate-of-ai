@@ -147,7 +147,9 @@ test("subscriptions forward SSE and aggregate exactly once for non-streaming cli
   }
   assert.match(await (await post(endpoint, { stream: true })).text(), /response.completed/);
   // Bull #09: >256KB single-line response.completed SSE does not falsely fail or cool down.
-  assert.equal((await post(endpoint, { input: "huge", stream: true })).status, 200);
+  const huge = await post(endpoint, { input: "huge", stream: true });
+  assert.equal(huge.status, 200);
+  assert.match(await huge.text(), /response\.completed/);
   assert.deepEqual([(await app.get("sub")).health.status, (await app.get("sub")).health.consecutiveFailures], ["healthy", 0]);
   for (const input of ["broken", "failed"]) await expectError(await post(endpoint, { input }), 502, "GATEWAY_UPSTREAM_STREAM_FAILED");
   const tokens = [initialToken, refreshedToken, ...Array(7).fill(initialToken)];
