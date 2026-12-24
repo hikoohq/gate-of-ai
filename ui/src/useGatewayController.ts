@@ -498,6 +498,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   }, [bridge]);
 
   const mergePreviewSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
 
   const refresh = useCallback(async (
     keepSelection = true,
@@ -509,6 +510,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       if (expectedGatewayIds || options?.throwOnError) throw new Error(gt("gate.host.unavailableText"));
       return;
     }
+    const refreshSeq = ++refreshSeqRef.current;
+    const isCurrentRefresh = () => mountedRef.current && refreshSeq === refreshSeqRef.current;
     const gen = editorGenRef.current;
     const activeId = selectedRef.current?.id;
     const mergeSeq = ++mergePreviewSeqRef.current;
@@ -542,6 +545,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
           .invoke<NetworkRoutingConfig>("gateway.network.routing.get")
           .then((value) => ({ ok: true as const, value }), (err: unknown) => ({ ok: false as const, err })),
       ]);
+      if (!isCurrentRefresh()) return;
       markObservedIds(listRes.gateways.map((g) => g.id));
       setListState(listRes);
       setLoadedOnce(true);
@@ -583,21 +587,25 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
               id: merged.id,
               autoRefresh: false,
             }).catch(() => merged);
-            if (gen === editorGenRef.current && !dirtyRef.current && !creatingRef.current && selectedRef.current?.id === activeId) {
+            if (isCurrentRefresh() && gen === editorGenRef.current && !dirtyRef.current && !creatingRef.current && selectedRef.current?.id === activeId) {
               openEditor(full);
             }
           }
         }
       }
     } catch (error) {
-      setListLoadError(error);
-      const message = errorText(error);
-      setStatus(message, true);
-      setActionNotice({ tone: "error", text: message });
+      if (isCurrentRefresh()) {
+        setListLoadError(error);
+        const message = errorText(error);
+        setStatus(message, true);
+        setActionNotice({ tone: "error", text: message });
+      }
       if (expectedGatewayIds || options?.throwOnError) throw error;
     } finally {
-      setLoadedOnce(true);
-      setRefreshing(false);
+      if (isCurrentRefresh()) {
+        setLoadedOnce(true);
+        setRefreshing(false);
+      }
     }
   }, [bridge, clearSelection, markObservedIds, openEditor, setActionNotice, setStatus]);
 

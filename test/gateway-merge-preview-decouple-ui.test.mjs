@@ -109,7 +109,10 @@ async function loadGatewayHarness() {
           "  if (!set) return;",
           "  for (const fn of [...set]) fn(payload);",
           "}",
-          "const stableToast = { push() {} };",
+          "const pushedToasts = [];",
+          "const stableToast = { push(t) { pushedToasts.push(t); } };",
+          "export function __getToasts() { return pushedToasts; }",
+          "export function __clearToasts() { pushedToasts.length = 0; }",
           "const stablePrefs = { preferences: { locale: 'zh-CN', theme: 'day' } };",
           "export function useUiBridge() { return activeBridge; }",
           "export function usePaperToast() { return stableToast; }",
@@ -162,7 +165,7 @@ async function loadGatewayHarness() {
     stdin: {
       contents:
         'export { __reset, __beginRender, __flushEffects } from "react";\n' +
-        'export { __setBridge, __clearEvents, __emitEvent } from "@hikoo-core/ai-weaver-ui/react";\n' +
+        'export { __setBridge, __clearEvents, __emitEvent, __getToasts, __clearToasts } from "@hikoo-core/ai-weaver-ui/react";\n' +
         'export { useGatewayController } from "./useGatewayController.ts";\n',
       resolveDir,
       loader: "ts",
@@ -258,6 +261,101 @@ describe("Item 5: Gate of AI decouples gateways.merge.preview from blocking prim
       assert.equal(ctrlAfterStale.draft.name, "In-Progress Draft");
     } finally {
       mod.__reset();
+      globalThis.document = prevDocument;
+      globalThis.window = prevWindow;
+    }
+  });
+
+  it("#173 refresh sequence guard drops stale list/detail results and late errors without overwriting newer refresh or prematurely ending refreshing", async () => {
+    const mod = await loadGatewayHarness();
+    mod.__reset();
+    mod.__clearEvents();
+    mod.__clearToasts();
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    globalThis.document = { documentElement: { lang: "zh-CN", dataset: {} } };
+    globalThis.window = { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} };
+
+    try {
+      const listDeferreds = [];
+      mod.__setBridge({
+        invoke: async (method) => {
+          if (method === "gateways.list") {
+            const d = createDeferred();
+            listDeferreds.push(d);
+            return d.promise;
+          }
+          if (method === "gateways.adapters") return { adapters: [] };
+          if (method === "gateway.network.routing.get") return { enabled: false, mode: "direct", rules: [], proxies: [] };
+          if (method === "gateways.merge.preview") return { candidates: [] };
+          return {};
+        },
+      });
+
+      const render = (visible = true) => {
+        mod.__beginRender();
+        const ctrl = mod.useGatewayController({ visible });
+        mod.__flushEffects();
+        return ctrl;
+      };
+
+      // Mount triggers refresh #1 (slow, hangs)
+      render(true);
+      assert.equal(listDeferreds.length, 1);
+
+      // Start refresh #2 (fast) before #1 settles
+      const ctrl1 = render(true);
+      const p2 = ctrl1.refresh(false);
+      assert.equal(listDeferreds.length, 2);
+
+      // Refresh #2 resolves first with gw-v2
+      listDeferreds[1].resolve({
+        gateways: [{ id: "gw-v2", name: "Fresh V2", entryKind: "provider", endpoint: "https://v2.example", protocols: ["openai-chat"] }],
+        issues: [],
+        proxy: { running: false, host: "127.0.0.1", port: 0, activeLeases: 0, inFlight: 0, diagnostics: [] },
+      });
+      await p2;
+      const ctrlAfter2 = render(true);
+      assert.equal(ctrlAfter2.refreshing, false);
+      assert.equal(ctrlAfter2.listState.gateways[0]?.id, "gw-v2");
+
+      // Stale refresh #1 resolves LATE with gw-v1 -> MUST NOT overwrite gw-v2!
+      listDeferreds[0].resolve({
+        gateways: [{ id: "gw-v1", name: "Stale V1", entryKind: "provider", endpoint: "https://v1.example", protocols: ["openai-chat"] }],
+        issues: [],
+        proxy: { running: false, host: "127.0.0.1", port: 0, activeLeases: 0, inFlight: 0, diagnostics: [] },
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      const ctrlAfterStale1 = render(true);
+      assert.equal(ctrlAfterStale1.listState.gateways[0]?.id, "gw-v2", "stale refresh #1 must not overwrite newer #2 list");
+
+      // Second test: slow refresh #3 rejects AFTER refresh #4 starts -> must NOT turn off refreshing while #4 is in flight and must NOT push stale error toast!
+      mod.__clearToasts();
+      const p3 = ctrlAfterStale1.refresh(false);
+      assert.equal(listDeferreds.length, 3);
+      const ctrlDuring3 = render(true);
+      const p4 = ctrlDuring3.refresh(false);
+      assert.equal(listDeferreds.length, 4);
+
+      listDeferreds[2].reject(new Error("stale timeout from refresh #3"));
+      await p3;
+      const ctrlWhile4Running = render(true);
+      assert.equal(ctrlWhile4Running.refreshing, true, "stale refresh #3 finally must not clear refreshing while #4 is still running");
+      assert.equal(ctrlWhile4Running.listLoadError, null, "stale refresh #3 error must not set listLoadError");
+      assert.equal(mod.__getToasts().length, 0, "stale refresh #3 error must not pop toast");
+
+      listDeferreds[3].resolve({
+        gateways: [{ id: "gw-v4", name: "Fresh V4", entryKind: "provider", endpoint: "https://v4.example", protocols: ["openai-chat"] }],
+        issues: [],
+        proxy: { running: false, host: "127.0.0.1", port: 0, activeLeases: 0, inFlight: 0, diagnostics: [] },
+      });
+      await p4;
+      const ctrlAfter4 = render(true);
+      assert.equal(ctrlAfter4.refreshing, false);
+      assert.equal(ctrlAfter4.listState.gateways[0]?.id, "gw-v4");
+    } finally {
+      mod.__reset();
+      mod.__clearToasts();
       globalThis.document = prevDocument;
       globalThis.window = prevWindow;
     }

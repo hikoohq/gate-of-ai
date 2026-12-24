@@ -68,6 +68,21 @@ export function classifyGatewayRefreshSnapshot(
   return "fresh";
 }
 
+function pickNewerQuotaSnapshot(
+  current: GatewayQuotaSnapshot | undefined,
+  incoming: GatewayQuotaSnapshot,
+): GatewayQuotaSnapshot {
+  if (!current) return incoming;
+  const currentMs = Date.parse(current.checkedAt ?? "");
+  const incomingMs = Date.parse(incoming.checkedAt ?? "");
+  if (Number.isFinite(incomingMs) && Number.isFinite(currentMs)) {
+    return incomingMs >= currentMs ? incoming : current;
+  }
+  if (Number.isFinite(incomingMs)) return incoming;
+  if (Number.isFinite(currentMs)) return current;
+  return incoming;
+}
+
 function reconcileHealthWithSnapshot(
   currentHealth: GatewayProviderHealth | undefined,
   snap: GatewayQuotaSnapshot,
@@ -104,6 +119,9 @@ export function useGatewayQuota({
   const nextTokenRef = useRef(0);
   const mutationSeqRef = useRef(0);
   const observedVersionRef = useRef<Map<string, number>>(new Map());
+  const activeManualFlightsRef = useRef<
+    Set<{ ids: ReadonlySet<string>; observed: Map<string, GatewayQuotaSnapshot> }>
+  >(new Set());
   const mountedRef = useRef(true);
   const gatewaysRef = useRef(gateways);
   gatewaysRef.current = gateways;
@@ -209,7 +227,13 @@ export function useGatewayQuota({
       if (!payload || typeof payload !== "object") return;
       const { gatewayId, snapshot } = payload;
       if (typeof gatewayId !== "string" || !snapshot || typeof snapshot !== "object") return;
-      applySnapshots([{ ...snapshot, gatewayId }]);
+      const normalized = { ...snapshot, gatewayId };
+      applySnapshots([normalized]);
+      for (const flight of activeManualFlightsRef.current) {
+        if (flight.ids.has(gatewayId)) {
+          flight.observed.set(gatewayId, pickNewerQuotaSnapshot(flight.observed.get(gatewayId), normalized));
+        }
+      }
     },
   );
 
@@ -268,6 +292,8 @@ export function useGatewayQuota({
       if (!target || target.entryKind === "group" || target.entryKind === "external") return "unchanged";
       const prevCheckedAt = resolveGatewayAutoCheckedAt(target.quota);
       const sessionGen = sessionGenRef.current;
+      const flight = { ids: new Set([providerId]), observed: new Map<string, GatewayQuotaSnapshot>() };
+      activeManualFlightsRef.current.add(flight);
       const { tokens, startVersions } = beginRefreshIds([providerId]);
       try {
         const res = await bridge.invoke<GatewayQuotaQueryResult>("gateways.quota.get", {
@@ -275,10 +301,17 @@ export function useGatewayQuota({
           refresh: true,
         });
         if (!mountedRef.current || sessionGen !== sessionGenRef.current) return "unchanged";
-        const snap = res.snapshots.find((s) => s.gatewayId === providerId);
+        const rpcSnap = res.snapshots.find((s) => s.gatewayId === providerId);
         // Only apply snapshots whose per-provider version has not been superseded mid-flight.
         const applied = applySnapshots(res.snapshots, { startVersions });
-        if (snap && !applied.some((item) => item.gatewayId === providerId)) return "unchanged";
+        const acceptedRpc = applied.find((item) => item.gatewayId === providerId);
+        const eventSnap = flight.observed.get(providerId);
+        // If superseded by a non-quota mutation (e.g. full gateways.list) with no quota event, stay quiet.
+        if (rpcSnap && !acceptedRpc && !eventSnap) return "unchanged";
+        const snap =
+          acceptedRpc && eventSnap
+            ? pickNewerQuotaSnapshot(acceptedRpc, eventSnap)
+            : (eventSnap ?? acceptedRpc);
 
         if (!snap) {
           const msg = gt("gate.quota.hook.missing");
@@ -345,6 +378,7 @@ export function useGatewayQuota({
         }
         throw error;
       } finally {
+        activeManualFlightsRef.current.delete(flight);
         endRefreshIds(tokens);
       }
     },
@@ -386,9 +420,11 @@ export function useGatewayQuota({
         ]),
       );
       const sessionGen = sessionGenRef.current;
+      const flight = { ids: new Set(validIds), observed: new Map<string, GatewayQuotaSnapshot>() };
+      activeManualFlightsRef.current.add(flight);
       const { tokens, startVersions } = beginRefreshIds(validIds);
       try {
-        const returnedSnapshots: GatewayQuotaSnapshot[] = [];
+        const acceptedById = new Map<string, GatewayQuotaSnapshot>();
         for (let offset = 0; offset < validIds.length; offset += MAX_QUOTA_QUERY_BATCH) {
           const batch = validIds.slice(offset, offset + MAX_QUOTA_QUERY_BATCH);
           const res = await bridge.invoke<GatewayQuotaQueryResult>("gateways.quota.get", {
@@ -396,11 +432,14 @@ export function useGatewayQuota({
             refresh: true,
           });
           if (!mountedRef.current || sessionGen !== sessionGenRef.current) return "unchanged";
-          if (res?.snapshots?.length) returnedSnapshots.push(...res.snapshots);
+          if (res?.snapshots?.length) {
+            const accepted = applySnapshots(res.snapshots, { startVersions });
+            for (const item of accepted) {
+              acceptedById.set(item.gatewayId, pickNewerQuotaSnapshot(acceptedById.get(item.gatewayId), item));
+            }
+          }
         }
-        applySnapshots(returnedSnapshots, { startVersions });
 
-        const byId = new Map(returnedSnapshots.map((s) => [s.gatewayId, s]));
         let freshCount = 0;
         let staleCount = 0;
         let unchangedCount = 0;
@@ -409,7 +448,13 @@ export function useGatewayQuota({
         let unsupportedCount = 0;
 
         for (const id of validIds) {
-          const outcome = classifyGatewayRefreshSnapshot(byId.get(id), prevCheckedById.get(id));
+          const acceptedRpc = acceptedById.get(id);
+          const eventSnap = flight.observed.get(id);
+          const effectiveSnap =
+            acceptedRpc && eventSnap
+              ? pickNewerQuotaSnapshot(acceptedRpc, eventSnap)
+              : (eventSnap ?? acceptedRpc);
+          const outcome = classifyGatewayRefreshSnapshot(effectiveSnap, prevCheckedById.get(id));
           if (outcome === "fresh") {
             freshCount += 1;
             autoQuota.markRefreshed(`gateway:${id}`);
@@ -468,6 +513,7 @@ export function useGatewayQuota({
         }
         throw error;
       } finally {
+        activeManualFlightsRef.current.delete(flight);
         endRefreshIds(tokens);
       }
     },

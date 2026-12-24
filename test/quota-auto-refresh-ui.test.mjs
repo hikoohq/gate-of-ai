@@ -363,9 +363,12 @@ describe("Gate of AI quota auto-refresh UI selection & scheduling behavior", () 
         b.onLoad({ filter: /.*/, namespace: "hw2" }, () => ({
           contents: [
             "export const __bridgeRef = { current: null };",
+            "export const __listeners = new Map();",
+            "export const __markedRefreshed = [];",
+            "export function __emitEvent(topic, payload) { for (const fn of [...(__listeners.get(topic) ?? [])]) fn(payload); }",
             "export function useUiBridge() { return __bridgeRef.current; }",
-            "export function useUiEvent() {}",
-            "export function useAutoQuotaRefresh() { return { markRefreshed() {} }; }",
+            "export function useUiEvent(topic, fn) { let s = __listeners.get(topic); if (!s) __listeners.set(topic, (s = new Set())); s.clear(); s.add(fn); }",
+            "export function useAutoQuotaRefresh() { return { markRefreshed(k) { __markedRefreshed.push(k); } }; }",
             "export function isFreshValidQuotaSnapshot(s, prev) { if (!s || s.stale || s.errorKind || s.state === 'unsupported') return false; const nextMs = Date.parse(s.checkedAt ?? ''); if (!Number.isFinite(nextMs)) return false; const prevMs = prev ? Date.parse(prev) : NaN; return !Number.isFinite(prevMs) || nextMs > prevMs; }",
             "export function isSnapshotAutoRefreshSkippable(s) { return Boolean(s && (s.state === 'unsupported' || s.errorKind === 'auth' || s.errorKind === 'retired')); }",
             "export function resolveAutoRefreshResetsAt() { return null; }",
@@ -385,7 +388,7 @@ describe("Gate of AI quota auto-refresh UI selection & scheduling behavior", () 
       stdin: {
         contents:
           'export { __reset, __begin } from "react";\n' +
-          'export { __bridgeRef } from "@hikoo-core/ai-weaver-ui/react";\n' +
+          'export { __bridgeRef, __emitEvent, __markedRefreshed } from "@hikoo-core/ai-weaver-ui/react";\n' +
           'export { useGatewayQuota } from "./useGatewayQuota.ts";\n',
         resolveDir,
         loader: "ts",
@@ -474,5 +477,176 @@ describe("Gate of AI quota auto-refresh UI selection & scheduling behavior", () 
     });
     assert.equal(await partialHook.handleRefreshPoolProviders(["p1", "p2"]), "unchanged");
     assert.equal(notices.at(-1)?.tone, "warn");
+  });
+
+  it("#170 event arriving before RPC response does not swallow single refresh ok/auth feedback, and multi-batch pool (>200) uses final effective state without misreporting all-green", async () => {
+    const resolveDir = fileURLToPath(new URL("../ui/src", import.meta.url));
+    const hookPlugin = {
+      name: "hook-170-stub",
+      setup(b) {
+        b.onResolve({ filter: /^react$/ }, () => ({ path: "react", namespace: "hr170" }));
+        b.onLoad({ filter: /.*/, namespace: "hr170" }, () => ({
+          contents: [
+            "let slots = [], idx = 0;",
+            "export function __reset() { slots = []; idx = 0; }",
+            "export function __begin() { idx = 0; }",
+            "export function useState(init) { const i = idx++; if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init; return [slots[i], (v) => { slots[i] = typeof v === 'function' ? v(slots[i]) : v; }]; }",
+            "export function useRef(init) { const i = idx++; if (!(i in slots)) slots[i] = { current: init }; return slots[i]; }",
+            "export function useCallback(fn) { return fn; }",
+            "export function useMemo(fn) { return fn(); }",
+            "export function useEffect(fn) { fn(); }",
+          ].join("\n"),
+          loader: "js",
+        }));
+        b.onResolve({ filter: /^@hikoo-core\/ai-weaver-ui\/react$/ }, () => ({ path: "wr170", namespace: "hw170" }));
+        b.onLoad({ filter: /.*/, namespace: "hw170" }, () => ({
+          contents: [
+            "export const __bridgeRef = { current: null };",
+            "export const __listeners = new Map();",
+            "export const __markedRefreshed = [];",
+            "export function __emitEvent(topic, payload) { for (const fn of [...(__listeners.get(topic) ?? [])]) fn(payload); }",
+            "export function useUiBridge() { return __bridgeRef.current; }",
+            "export function useUiEvent(topic, fn) { let s = __listeners.get(topic); if (!s) __listeners.set(topic, (s = new Set())); s.clear(); s.add(fn); }",
+            "export function useAutoQuotaRefresh() { return { markRefreshed(k) { __markedRefreshed.push(k); } }; }",
+            "export function isFreshValidQuotaSnapshot(s, prev) { if (!s || s.stale || s.errorKind || s.state === 'unsupported') return false; const nextMs = Date.parse(s.checkedAt ?? ''); if (!Number.isFinite(nextMs)) return false; const prevMs = prev ? Date.parse(prev) : NaN; return !Number.isFinite(prevMs) || nextMs > prevMs; }",
+            "export function isSnapshotAutoRefreshSkippable(s) { return Boolean(s && (s.state === 'unsupported' || s.errorKind === 'auth' || s.errorKind === 'retired')); }",
+            "export function resolveAutoRefreshResetsAt() { return null; }",
+            "export function formatVortexError(e) { return String(e); }",
+            "export const GATEWAY_PROTOCOL_ORDER = ['openai-chat', 'openai-responses', 'anthropic-messages'];",
+            "export const collectProviderCatalogModelsUi = () => [];",
+            "export const extractMarketCategories = () => [];",
+            "export const formatGatewayProtocolsShort = () => '';",
+            "export const formatMarketSourceLabel = () => '';",
+            "export const getGatewayNativeProtocolsUi = () => ['openai-chat'];",
+          ].join("\n"),
+          loader: "js",
+        }));
+      },
+    };
+    const built = await esbuild({
+      stdin: {
+        contents:
+          'export { __reset, __begin } from "react";\n' +
+          'export { __bridgeRef, __emitEvent, __markedRefreshed } from "@hikoo-core/ai-weaver-ui/react";\n' +
+          'export { useGatewayQuota } from "./useGatewayQuota.ts";\n',
+        resolveDir,
+        loader: "ts",
+      },
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "node",
+      plugins: [hookPlugin],
+    });
+    const mod = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString("base64")}`);
+    mod.__reset();
+
+    const t0 = "2026-12-24T01:00:00.000Z";
+    const t1 = "2026-12-24T01:05:00.000Z";
+    const t2 = "2026-12-24T01:06:00.000Z";
+    const notices = [];
+    let listState = {
+      gateways: [
+        makeProvider({ id: "p-ok", name: "P-OK", quota: { gatewayId: "p-ok", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t0 } }),
+        makeProvider({ id: "p-auth", name: "P-Auth", quota: { gatewayId: "p-auth", state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t0 } }),
+      ],
+      issues: [],
+      proxy: { running: true, listening: true, host: "127.0.0.1", configuredPort: 19234, actualPort: 19234 },
+    };
+
+    // Case 1a: quota.changed fresh ok event arrives BEFORE gateways.quota.get RPC resolves -> must return "refreshed", emit ok notice, call markRefreshed
+    mod.__bridgeRef.current = {
+      invoke: async (_m, params) => {
+        const id = params.ids[0];
+        if (id === "p-ok") {
+          const snap = { gatewayId: "p-ok", state: "ok", remaining: 25, unit: "usd", source: "adapter-query", checkedAt: t1 };
+          mod.__emitEvent("hikoo.gate-of-ai.quota.changed", { gatewayId: "p-ok", snapshot: snap });
+          return { snapshots: [snap] };
+        }
+        const authSnap = { gatewayId: "p-auth", state: "unknown", errorKind: "auth", message: "API key invalid", source: "adapter-query", checkedAt: t1 };
+        mod.__emitEvent("hikoo.gate-of-ai.quota.changed", { gatewayId: "p-auth", snapshot: authSnap });
+        return { snapshots: [authSnap] };
+      },
+    };
+    mod.__begin();
+    const hook = mod.useGatewayQuota({
+      active: true,
+      selected: listState.gateways[0],
+      gateways: listState.gateways,
+      adapters: ADAPTERS,
+      creatingRef: { current: false },
+      dirtyRef: { current: false },
+      setListState: (fn) => { listState = typeof fn === "function" ? fn(listState) : fn; },
+      setSelected: () => {},
+      setStatus: () => {},
+      setActionNotice: (n) => { if (n) notices.push(n); },
+    });
+
+    const okResult = await hook.handleRefreshProviderQuota("p-ok");
+    assert.equal(okResult, "refreshed", "fresh ok event before RPC must not be swallowed as unchanged");
+    assert.equal(notices.at(-1)?.tone, "ok", "must show ok notice when event arrives before RPC");
+    assert.ok(mod.__markedRefreshed.includes("gateway:p-ok"), "must call markRefreshed when event arrives before RPC");
+
+    // Case 1b: quota.changed auth error event arrives BEFORE RPC resolves -> must reject with warn notice, NOT silently return "unchanged"
+    notices.length = 0;
+    await assert.rejects(() => hook.handleRefreshProviderQuota("p-auth"));
+    assert.equal(notices.at(-1)?.tone, "warn", "auth error event before RPC must emit warn notice");
+    assert.equal(mod.__markedRefreshed.includes("gateway:p-auth"), false, "auth error must not call markRefreshed");
+
+    // Case 2: 250-route multi-batch pool refresh where batch 1 route #0 gets overwritten by a later auth error event during batch 2
+    mod.__reset();
+    mod.__markedRefreshed.length = 0;
+    notices.length = 0;
+    const poolProviders = Array.from({ length: 250 }, (_, i) =>
+      makeProvider({
+        id: `route-${i}`,
+        name: `Route ${i}`,
+        quota: { gatewayId: `route-${i}`, state: "ok", remaining: 10, unit: "usd", source: "adapter-query", checkedAt: t0 },
+      }),
+    );
+    listState = { ...listState, gateways: poolProviders };
+    let batchNum = 0;
+    mod.__bridgeRef.current = {
+      invoke: async (_m, params) => {
+        batchNum += 1;
+        if (batchNum === 2) {
+          // While batch 2 is in flight, route-0 (from batch 1) receives a newer auth error event!
+          mod.__emitEvent("hikoo.gate-of-ai.quota.changed", {
+            gatewayId: "route-0",
+            snapshot: { gatewayId: "route-0", state: "unknown", errorKind: "auth", message: "401 expired", source: "adapter-query", checkedAt: t2 },
+          });
+        }
+        return {
+          snapshots: params.ids.map((id) => ({
+            gatewayId: id,
+            state: "ok",
+            remaining: 15,
+            unit: "usd",
+            source: "adapter-query",
+            checkedAt: t1,
+          })),
+        };
+      },
+    };
+    mod.__begin();
+    const poolHook = mod.useGatewayQuota({
+      active: true,
+      selected: listState.gateways[0],
+      gateways: listState.gateways,
+      adapters: ADAPTERS,
+      creatingRef: { current: false },
+      dirtyRef: { current: false },
+      setListState: (fn) => { listState = typeof fn === "function" ? fn(listState) : fn; },
+      setSelected: () => {},
+      setStatus: () => {},
+      setActionNotice: (n) => { if (n) notices.push(n); },
+    });
+
+    const poolResult = await poolHook.handleRefreshPoolProviders(poolProviders.map((g) => g.id));
+    assert.equal(batchNum, 2, "250 routes must split across 2 batches (200 + 50)");
+    assert.equal(poolResult, "unchanged", "batch 1 route overwritten by later auth error during batch 2 must NOT report all-green refreshed");
+    assert.equal(notices.at(-1)?.tone, "warn", "pool refresh must surface warn partial summary when route-0 failed");
+    assert.equal(mod.__markedRefreshed.includes("gateway:route-0"), false, "overwritten failed route-0 must NOT be marked refreshed");
+    assert.equal(mod.__markedRefreshed.includes("gateway:route-1"), true, "genuinely refreshed route-1 must be marked refreshed");
   });
 });
