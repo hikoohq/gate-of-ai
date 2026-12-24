@@ -35,7 +35,7 @@ test("Windows external config permits synthesized mode bits and still checks its
 test("external configuration resolves persisted keys internally and preserves user models", async t => {
   const app = await setup(t);
   const original = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
-    CODEBUDDY_CONFIG_DIR: process.env.CODEBUDDY_CONFIG_DIR };
+    CODEBUDDY_CONFIG_DIR: process.env.CODEBUDDY_CONFIG_DIR, WORKBUDDY_CONFIG_DIR: process.env.WORKBUDDY_CONFIG_DIR };
   t.after(() => {
     for (const [key, value] of Object.entries(original)) {
       if (value === undefined) delete process.env[key];
@@ -44,6 +44,8 @@ test("external configuration resolves persisted keys internally and preserves us
   });
   // os.homedir() reads USERPROFILE on Windows and HOME on POSIX.
   process.env.HOME = process.env.USERPROFILE = app.home;
+  // Exercise the default WorkBuddy directory even when the test process inherits an override.
+  delete process.env.WORKBUDDY_CONFIG_DIR;
   const codebuddy = process.env.CODEBUDDY_CONFIG_DIR = join(app.home, "codebuddy-custom");
   const customDir = join(app.home, ".workbuddy");
   await mkdir(customDir);
