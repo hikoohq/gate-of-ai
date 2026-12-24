@@ -3,7 +3,7 @@
   "protocolMajor": 1,
   "id": "hikoo.gate-of-ai",
   "name": "网关 · Gateway",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "kind": "composite",
   "platforms": [
     "any"
