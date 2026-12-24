@@ -498,6 +498,11 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   }, [bridge]);
 
   const mergePreviewSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const latestRefreshPromiseRef = useRef<Promise<void> | null>(null);
+  const latestRefreshOutcomeRef = useRef<
+    { ok: true; gateways: GatewayListItem[] } | { ok: false; error: unknown } | null
+  >(null);
 
   const refresh = useCallback(async (
     keepSelection = true,
@@ -509,11 +514,33 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       if (expectedGatewayIds || options?.throwOnError) throw new Error(gt("gate.host.unavailableText"));
       return;
     }
+    const refreshSeq = ++refreshSeqRef.current;
+    const isCurrentRefresh = () => mountedRef.current && refreshSeq === refreshSeqRef.current;
     const gen = editorGenRef.current;
     const activeId = selectedRef.current?.id;
     const mergeSeq = ++mergePreviewSeqRef.current;
     setRefreshing(true);
     setListLoadError(null);
+
+    let resolveSettled!: () => void;
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+    latestRefreshPromiseRef.current = settledPromise;
+
+    const verifySupersededOutcome = async () => {
+      if (!expectedGatewayIds && !options?.throwOnError) return;
+      while (latestRefreshPromiseRef.current && latestRefreshPromiseRef.current !== settledPromise) {
+        const active = latestRefreshPromiseRef.current;
+        await active;
+        if (latestRefreshPromiseRef.current === active) break;
+      }
+      const latest = latestRefreshOutcomeRef.current;
+      if (!latest) return;
+      if (!latest.ok) throw latest.error;
+      const missing = expectedGatewayIds?.find((id) => !latest.gateways.some((gateway) => gateway.id === id));
+      if (missing) throw new Error(gt("gate.market.localMissing", { id: missing }));
+    };
 
     // Decouple merge candidate preview from primary list rendering; commit independently guarded by seq.
     void bridge
@@ -542,6 +569,12 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
           .invoke<NetworkRoutingConfig>("gateway.network.routing.get")
           .then((value) => ({ ok: true as const, value }), (err: unknown) => ({ ok: false as const, err })),
       ]);
+      if (!isCurrentRefresh()) {
+        resolveSettled();
+        await verifySupersededOutcome();
+        return;
+      }
+      latestRefreshOutcomeRef.current = { ok: true, gateways: listRes.gateways };
       markObservedIds(listRes.gateways.map((g) => g.id));
       setListState(listRes);
       setLoadedOnce(true);
@@ -583,21 +616,33 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
               id: merged.id,
               autoRefresh: false,
             }).catch(() => merged);
-            if (gen === editorGenRef.current && !dirtyRef.current && !creatingRef.current && selectedRef.current?.id === activeId) {
+            if (isCurrentRefresh() && gen === editorGenRef.current && !dirtyRef.current && !creatingRef.current && selectedRef.current?.id === activeId) {
               openEditor(full);
             }
           }
         }
       }
     } catch (error) {
-      setListLoadError(error);
-      const message = errorText(error);
-      setStatus(message, true);
-      setActionNotice({ tone: "error", text: message });
-      if (expectedGatewayIds || options?.throwOnError) throw error;
+      if (isCurrentRefresh()) {
+        latestRefreshOutcomeRef.current = { ok: false, error };
+        setListLoadError(error);
+        const message = errorText(error);
+        setStatus(message, true);
+        setActionNotice({ tone: "error", text: message });
+        if (expectedGatewayIds || options?.throwOnError) throw error;
+      } else {
+        resolveSettled();
+        await verifySupersededOutcome();
+      }
     } finally {
-      setLoadedOnce(true);
-      setRefreshing(false);
+      resolveSettled();
+      if (latestRefreshPromiseRef.current === settledPromise) {
+        latestRefreshPromiseRef.current = null;
+      }
+      if (isCurrentRefresh()) {
+        setLoadedOnce(true);
+        setRefreshing(false);
+      }
     }
   }, [bridge, clearSelection, markObservedIds, openEditor, setActionNotice, setStatus]);
 

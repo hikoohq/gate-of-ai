@@ -1,5 +1,6 @@
 import * as assert from "node:assert/strict";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -155,6 +156,32 @@ test("a full ledger appends new requests and is trimmed when it closes", async t
   await ledger.dispose();
   const kept = await ids();
   assert.deepEqual([kept.length, kept[0], kept.at(-1)], [3000, "1", "new"]);
+});
+
+test("W1-5 full usage ledger recovers the latest 3000 valid records and atomically removes a truncated tail", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "hikoo-gateway-ledger-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "Test User", "插件数据");
+  await mkdir(home, { recursive: true });
+  const path = join(home, "usage-ledger.jsonl"), now = new Date();
+  const entry = { gatewayId: "test", model: "test-model", error: false, usage: { inputTokens: 10, outputTokens: 1 } };
+  const records = Array.from({ length: 3005 }, (_, i) => createUsageEntry(entry, now, String(i)));
+  const lines = records.map(record => JSON.stringify(record));
+  await writeFile(path, [...lines, '{"id":"truncated', '{"source":'].join("\n"), { mode: 0o644 });
+  const original = await stat(path);
+
+  const ledger = new UsageLedger(home);
+  await ledger.load();
+  assert.equal(ledger.entries().length, 3000);
+  assert.deepEqual(ledger.entries().map(record => record.id), records.slice(-3000).map(record => record.id));
+  assert.equal(await readFile(path, "utf8"), lines.slice(-3000).join("\n") + "\n");
+  const rewritten = await stat(path);
+  assert.notEqual(rewritten.ino, original.ino);
+  if (process.platform !== "win32") assert.equal(rewritten.mode & 0o777, 0o600);
+  const reopened = new UsageLedger(home);
+  await reopened.load();
+  assert.deepEqual(reopened.entries(), ledger.entries());
+  assert.equal((await stat(path)).ino, rewritten.ino);
 });
 
 test("subscription aggregation measures full duration and streaming still measures TTFT", async t => {

@@ -117,9 +117,16 @@ export class UsageLedger {
     if (text === undefined) return;
     await chmod(this.file, 0o600);
     const lines = text.trimEnd().split("\n").filter(Boolean);
-    this.records = lines.slice(-LIMIT).flatMap(line => readEntry(line) ?? []);
+    const newest: StoredUsageEntry[] = [];
+    let sawInvalid = false;
+    for (let i = lines.length - 1; i >= 0 && newest.length < LIMIT; i--) {
+      const entry = readEntry(lines[i]);
+      if (entry) newest.push(entry);
+      else sawInvalid = true;
+    }
+    this.records = newest.reverse();
     this.diskCount = lines.length;
-    if (this.records.length !== lines.length || text.length > 0 && !text.endsWith("\n")) {
+    if (sawInvalid || this.records.length !== lines.length || text.length > 0 && !text.endsWith("\n")) {
       this.rewrite = true;
     }
     await this.flush();

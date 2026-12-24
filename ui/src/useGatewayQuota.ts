@@ -68,6 +68,45 @@ export function classifyGatewayRefreshSnapshot(
   return "fresh";
 }
 
+function gatewayQuotaDegradationRank(snap: GatewayQuotaSnapshot): number {
+  if (snap.errorKind && !snap.stale && snap.errorKind !== "transient") return 3;
+  if (snap.state === "exhausted") return 2;
+  if (snap.stale || snap.errorKind === "transient") return 1;
+  return 0;
+}
+
+/**
+ * #170: Unified per-key quota snapshot arbitration shared by
+ * `quota.changed` events and manual/auto `gateways.quota.get` RPCs within the same catalog generation.
+ * Strictly rejects checkedAt regressions; on equal checkedAt allows one-way degradation only
+ * (non-stale deterministic error > exhausted > stale/transient > ok/low).
+ */
+function shouldAdoptGatewayQuotaSnapshot(
+  current: GatewayQuotaSnapshot | undefined,
+  incoming: GatewayQuotaSnapshot,
+): boolean {
+  if (!current) return true;
+  const prevMs = Date.parse(current.checkedAt ?? "");
+  const nextMs = Date.parse(incoming.checkedAt ?? "");
+  if (Number.isFinite(prevMs)) {
+    if (!Number.isFinite(nextMs) || nextMs < prevMs) return false;
+    if (nextMs === prevMs) {
+      const prevRank = gatewayQuotaDegradationRank(current);
+      const nextRank = gatewayQuotaDegradationRank(incoming);
+      return nextRank > prevRank || (nextRank === 3 && prevRank === 3 && incoming.errorKind !== current.errorKind);
+    }
+    return true;
+  }
+  return true;
+}
+
+function pickNewerQuotaSnapshot(
+  current: GatewayQuotaSnapshot | undefined,
+  incoming: GatewayQuotaSnapshot,
+): GatewayQuotaSnapshot {
+  return shouldAdoptGatewayQuotaSnapshot(current, incoming) ? incoming : current!;
+}
+
 function reconcileHealthWithSnapshot(
   currentHealth: GatewayProviderHealth | undefined,
   snap: GatewayQuotaSnapshot,
@@ -104,6 +143,10 @@ export function useGatewayQuota({
   const nextTokenRef = useRef(0);
   const mutationSeqRef = useRef(0);
   const observedVersionRef = useRef<Map<string, number>>(new Map());
+  const latestQuotaByIdRef = useRef<Map<string, GatewayQuotaSnapshot>>(new Map());
+  const activeManualFlightsRef = useRef<
+    Set<{ ids: ReadonlySet<string>; observed: Map<string, GatewayQuotaSnapshot> }>
+  >(new Set());
   const mountedRef = useRef(true);
   const gatewaysRef = useRef(gateways);
   gatewaysRef.current = gateways;
@@ -119,10 +162,12 @@ export function useGatewayQuota({
     setRefreshingIds(new Set(flightTokensRef.current.keys()));
   }, []);
 
+  // External catalog mutation barrier (called by useGatewayController on gateways.list / config save)
   const markObservedIds = useCallback((ids: Iterable<string>) => {
     const seq = ++mutationSeqRef.current;
     for (const id of ids) {
       observedVersionRef.current.set(id, seq);
+      latestQuotaByIdRef.current.delete(id);
     }
   }, []);
 
@@ -165,7 +210,7 @@ export function useGatewayQuota({
       },
     ): GatewayQuotaSnapshot[] => {
       if (snapshots.length === 0) return [];
-      const accepted: GatewayQuotaSnapshot[] = [];
+      const acceptedById = new Map<string, GatewayQuotaSnapshot>();
       for (const item of snapshots) {
         if (options?.startVersions) {
           const startedAt = options.startVersions.get(item.gatewayId);
@@ -174,18 +219,24 @@ export function useGatewayQuota({
             continue;
           }
         }
-        accepted.push(item);
+        const current =
+          latestQuotaByIdRef.current.get(item.gatewayId) ??
+          gatewaysRef.current.find((gw) => gw.id === item.gatewayId)?.quota;
+        if (!shouldAdoptGatewayQuotaSnapshot(current, item)) {
+          continue;
+        }
+        latestQuotaByIdRef.current.set(item.gatewayId, item);
+        acceptedById.set(item.gatewayId, item);
       }
-      if (accepted.length === 0) return [];
+      if (acceptedById.size === 0) return [];
 
-      markObservedIds(accepted.map((item) => item.gatewayId));
-      const byId = new Map(accepted.map((item) => [item.gatewayId, item]));
+      const accepted = [...acceptedById.values()];
       const healthOverrides = options?.healthById;
 
       setListState((prev) => ({
         ...prev,
         gateways: prev.gateways.map((gw) => {
-          const next = byId.get(gw.id);
+          const next = acceptedById.get(gw.id);
           if (!next) return gw;
           const nextHealth = healthOverrides?.get(gw.id) ?? reconcileHealthWithSnapshot(gw.health, next);
           return nextHealth && nextHealth !== gw.health ? { ...gw, quota: next, health: nextHealth } : { ...gw, quota: next };
@@ -193,14 +244,14 @@ export function useGatewayQuota({
       }));
       setSelected((prev) => {
         if (creatingRef.current || !prev) return prev;
-        const next = byId.get(prev.id);
+        const next = acceptedById.get(prev.id);
         if (!next) return prev;
         const nextHealth = healthOverrides?.get(prev.id) ?? reconcileHealthWithSnapshot(prev.health, next);
         return nextHealth && nextHealth !== prev.health ? { ...prev, quota: next, health: nextHealth } : { ...prev, quota: next };
       });
       return accepted;
     },
-    [creatingRef, markObservedIds, setListState, setSelected],
+    [creatingRef, setListState, setSelected],
   );
 
   useUiEvent<{ gatewayId?: unknown; snapshot?: GatewayQuotaSnapshot }>(
@@ -209,13 +260,22 @@ export function useGatewayQuota({
       if (!payload || typeof payload !== "object") return;
       const { gatewayId, snapshot } = payload;
       if (typeof gatewayId !== "string" || !snapshot || typeof snapshot !== "object") return;
-      applySnapshots([{ ...snapshot, gatewayId }]);
+      const normalized = { ...snapshot, gatewayId };
+      const adopted = applySnapshots([normalized]);
+      if (adopted.length === 0) return;
+      const effective = adopted[0]!;
+      for (const flight of activeManualFlightsRef.current) {
+        if (flight.ids.has(gatewayId)) {
+          flight.observed.set(gatewayId, pickNewerQuotaSnapshot(flight.observed.get(gatewayId), effective));
+        }
+      }
     },
   );
 
   const resetQuotaUi = useCallback(() => {
     sessionGenRef.current += 1;
     mutationSeqRef.current += 1;
+    latestQuotaByIdRef.current.clear();
     if (flightTokensRef.current.size > 0) {
       flightTokensRef.current.clear();
       setRefreshingIds(new Set());
@@ -268,6 +328,8 @@ export function useGatewayQuota({
       if (!target || target.entryKind === "group" || target.entryKind === "external") return "unchanged";
       const prevCheckedAt = resolveGatewayAutoCheckedAt(target.quota);
       const sessionGen = sessionGenRef.current;
+      const flight = { ids: new Set([providerId]), observed: new Map<string, GatewayQuotaSnapshot>() };
+      activeManualFlightsRef.current.add(flight);
       const { tokens, startVersions } = beginRefreshIds([providerId]);
       try {
         const res = await bridge.invoke<GatewayQuotaQueryResult>("gateways.quota.get", {
@@ -275,10 +337,17 @@ export function useGatewayQuota({
           refresh: true,
         });
         if (!mountedRef.current || sessionGen !== sessionGenRef.current) return "unchanged";
-        const snap = res.snapshots.find((s) => s.gatewayId === providerId);
-        // Only apply snapshots whose per-provider version has not been superseded mid-flight.
-        const applied = applySnapshots(res.snapshots, { startVersions });
-        if (snap && !applied.some((item) => item.gatewayId === providerId)) return "unchanged";
+        const rpcSnap = res.snapshots.find((s) => s.gatewayId === providerId);
+        // Check catalog-level mutation barrier before reading unified arbitrated snapshot
+        const startedAt = startVersions.get(providerId) ?? 0;
+        const catalogSuperseded = (observedVersionRef.current.get(providerId) ?? 0) > startedAt;
+        applySnapshots(res.snapshots, { startVersions });
+        const eventSnap = flight.observed.get(providerId);
+        if (catalogSuperseded && !eventSnap) return "unchanged";
+        const snap =
+          rpcSnap && eventSnap
+            ? pickNewerQuotaSnapshot(rpcSnap, eventSnap)
+            : (eventSnap ?? rpcSnap);
 
         if (!snap) {
           const msg = gt("gate.quota.hook.missing");
@@ -345,6 +414,7 @@ export function useGatewayQuota({
         }
         throw error;
       } finally {
+        activeManualFlightsRef.current.delete(flight);
         endRefreshIds(tokens);
       }
     },
@@ -386,9 +456,11 @@ export function useGatewayQuota({
         ]),
       );
       const sessionGen = sessionGenRef.current;
+      const flight = { ids: new Set(validIds), observed: new Map<string, GatewayQuotaSnapshot>() };
+      activeManualFlightsRef.current.add(flight);
       const { tokens, startVersions } = beginRefreshIds(validIds);
       try {
-        const returnedSnapshots: GatewayQuotaSnapshot[] = [];
+        const rpcFallbackById = new Map<string, GatewayQuotaSnapshot>();
         for (let offset = 0; offset < validIds.length; offset += MAX_QUOTA_QUERY_BATCH) {
           const batch = validIds.slice(offset, offset + MAX_QUOTA_QUERY_BATCH);
           const res = await bridge.invoke<GatewayQuotaQueryResult>("gateways.quota.get", {
@@ -396,11 +468,16 @@ export function useGatewayQuota({
             refresh: true,
           });
           if (!mountedRef.current || sessionGen !== sessionGenRef.current) return "unchanged";
-          if (res?.snapshots?.length) returnedSnapshots.push(...res.snapshots);
+          if (res?.snapshots?.length) {
+            applySnapshots(res.snapshots, { startVersions });
+            for (const item of res.snapshots) {
+              const startedAt = startVersions.get(item.gatewayId) ?? 0;
+              if ((observedVersionRef.current.get(item.gatewayId) ?? 0) > startedAt) continue;
+              rpcFallbackById.set(item.gatewayId, pickNewerQuotaSnapshot(rpcFallbackById.get(item.gatewayId), item));
+            }
+          }
         }
-        applySnapshots(returnedSnapshots, { startVersions });
 
-        const byId = new Map(returnedSnapshots.map((s) => [s.gatewayId, s]));
         let freshCount = 0;
         let staleCount = 0;
         let unchangedCount = 0;
@@ -409,8 +486,22 @@ export function useGatewayQuota({
         let unsupportedCount = 0;
 
         for (const id of validIds) {
-          const outcome = classifyGatewayRefreshSnapshot(byId.get(id), prevCheckedById.get(id));
-          if (outcome === "fresh") {
+          const eventSnap = flight.observed.get(id);
+          const rpcSnap = rpcFallbackById.get(id);
+          const effectiveSnap =
+            rpcSnap && eventSnap
+              ? pickNewerQuotaSnapshot(rpcSnap, eventSnap)
+              : (eventSnap ?? rpcSnap);
+          const latestGw = gatewaysRef.current.find((item) => item.id === id);
+          const effectiveHealth = effectiveSnap ? reconcileHealthWithSnapshot(latestGw?.health, effectiveSnap) : latestGw?.health;
+          const isPoolExhausted = Boolean(
+            effectiveSnap &&
+              (effectiveSnap.state === "exhausted" || resolveQuotaDisplayState(effectiveSnap, effectiveHealth) === "exhausted"),
+          );
+          const outcome = classifyGatewayRefreshSnapshot(effectiveSnap, prevCheckedById.get(id));
+          if (isPoolExhausted) {
+            failedCount += 1;
+          } else if (outcome === "fresh") {
             freshCount += 1;
             autoQuota.markRefreshed(`gateway:${id}`);
           } else if (outcome === "stale") staleCount += 1;
@@ -468,6 +559,7 @@ export function useGatewayQuota({
         }
         throw error;
       } finally {
+        activeManualFlightsRef.current.delete(flight);
         endRefreshIds(tokens);
       }
     },
