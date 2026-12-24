@@ -470,7 +470,7 @@ export class UsageStore {
     const buckets = [...this.buckets.values()].map(b =>
       Object.fromEntries(Object.entries(b).filter(([key, value]) => key === "hour" || (value !== undefined && value !== 0))));
     try {
-      await writeJsonAtomic(this.file, { specVersion: "1", updatedAt: this.updatedAt, buckets, dayHours: this.dayHours });
+      await writeJsonAtomic(this.file, { specVersion: "1", updatedAt: this.updatedAt, buckets, dayHours: this.dayHours }, { compact: true });
     } catch (error) {
       this.dirty = true;
       throw error;
