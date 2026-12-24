@@ -31,13 +31,17 @@ test("the adapter store writes privately and atomically, and isolates unsafe or 
   // Windows stat does not report POSIX owner-only permissions.
   if (process.platform !== "win32") assert.equal((await stat(dir)).mode & 0o777, 0o700);
 
-  const old = await open(path);
-  try {
+  // Windows NTFS refuses atomic rename over a target file with an open handle.
+  if (process.platform === "win32") {
     await store.save("local", { ...doc, name: "Edited" }, false);
-    assert.equal(JSON.parse(await old.readFile("utf8")).name, doc.name);
-    // Windows stat does not report POSIX owner-only permissions.
-    if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, 0o600);
-  } finally { await old.close(); }
+  } else {
+    const old = await open(path);
+    try {
+      await store.save("local", { ...doc, name: "Edited" }, false);
+      assert.equal(JSON.parse(await old.readFile("utf8")).name, doc.name);
+      assert.equal((await stat(path)).mode & 0o777, 0o600);
+    } finally { await old.close(); }
+  }
 
   const ignored = join(dir, ".pending.tmp");
   await Promise.all([
