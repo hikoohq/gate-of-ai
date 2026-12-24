@@ -273,7 +273,8 @@ test("own UI pricing and reports validate input and export only escaped statisti
     app.call<GatewayUsageReportResult>("gateway.usage.report", { format, exportDir, groupBy: "model" }, ui);
   const csv = await report("csv", app.home);
   assert.match(csv.filename, /^hikoo-gateway-usage-today-model-\d{8}-\d{6}\.csv$/);
-  assert.equal((await stat(csv.savedPath!)).mode & 0o777, 0o600);
+  // Windows stat does not report POSIX owner-only permissions.
+  if (process.platform !== "win32") assert.equal((await stat(csv.savedPath!)).mode & 0o777, 0o600);
   assert.equal(await readFile(join(app.home, csv.filename), "utf8"), csv.content);
   assert.ok(csv.content.includes('"\'=1,""formula""\r\nnext"'));
   await assert.rejects(report("csv", csv.savedPath), { code: "INVALID_ARGUMENT" });

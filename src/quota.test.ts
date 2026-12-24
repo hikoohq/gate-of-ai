@@ -81,8 +81,11 @@ test("reopens private quota snapshots and retains reset cycles without restoring
   const rows = await cacheRows(app);
   assert.deepEqual(Object.keys(rows).sort(), ["balance", "windows"]);
   assert.deepEqual(rows.windows.headerSnapshot?.windows?.map(w => w.key), ["5h", "7d"]);
-  assert.equal((await stat(cachePath(app))).mode & 0o777, 0o600);
-  assert.equal((await stat(dirname(cachePath(app)))).mode & 0o777, 0o700);
+  // Windows stat synthesizes mode bits and cannot verify POSIX cache permissions.
+  if (process.platform !== "win32") {
+    assert.equal((await stat(cachePath(app))).mode & 0o777, 0o600);
+    assert.equal((await stat(dirname(cachePath(app)))).mode & 0o777, 0o700);
+  }
   const listed = new Map((await listUi(app)).map(item => [item.id, item]));
   assert.deepEqual([listed.get("balance")?.quota?.state, listed.get("balance")?.health.status,
     (await selectUi(app, "group")).quota?.remaining], ["exhausted", "healthy", 0]);
@@ -106,7 +109,8 @@ test("reopens private quota snapshots and retains reset cycles without restoring
     [["5h", 0, true, undefined], ["7d", 85, undefined, new Date(start + week).toISOString()]]);
   assert.equal(projected.resetsAt, new Date(start + week).toISOString());
   await app.restart();
-  assert.equal((await stat(cachePath(app))).mode & 0o777, 0o600);
+  // Windows stat cannot verify that restart restores POSIX owner-only permissions.
+  if (process.platform !== "win32") assert.equal((await stat(cachePath(app))).mode & 0o777, 0o600);
   assert.deepEqual((await windows())?.windows, projected.windows);
   t.mock.timers.tick(week - 3_600_000);
   await app.restart();
@@ -116,18 +120,22 @@ test("reopens private quota snapshots and retains reset cycles without restoring
     [["5h", 0, true], ["7d", 0, true]]);
   assert.deepEqual((await cacheRows(app)).windows.headerSnapshot?.windows, rows.windows.headerSnapshot?.windows);
 
-  const path = cachePath(app), target = join(app.home, "unrelated.json");
+  const path = cachePath(app);
   const bytes = await readFile(path);
   await writeFile(path, "{broken");
   await app.restart();
   assert.equal((await app.get("balance")).quota?.remaining, undefined);
-  await unlink(path);
-  await writeFile(target, bytes, { mode: 0o644 });
-  await symlink(target, path);
-  await app.restart();
-  assert.equal((await app.get("balance")).quota?.remaining, undefined);
-  assert.equal((await stat(target)).mode & 0o777, 0o644);
-  assert.deepEqual(await readFile(target), bytes);
+  // Windows lacks O_NOFOLLOW for opening the quota snapshot cache.
+  if (process.platform !== "win32") {
+    const target = join(app.home, "unrelated.json");
+    await unlink(path);
+    await writeFile(target, bytes, { mode: 0o644 });
+    await symlink(target, path);
+    await app.restart();
+    assert.equal((await app.get("balance")).quota?.remaining, undefined);
+    assert.equal((await stat(target)).mode & 0o777, 0o644);
+    assert.deepEqual(await readFile(target), bytes);
+  }
 });
 
 test("quota persistence sanitizes credential echoes and projects loaded data onto allowed fields", { timeout: 5000 }, async t => {
