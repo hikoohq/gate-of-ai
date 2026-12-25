@@ -78,17 +78,26 @@ function responsesMessages(body: JsonObject): JsonObject[] {
 function anthropicMessages(body: JsonObject): JsonObject[] {
   const messages: JsonObject[] = [];
   if (body.system !== undefined) messages.push({ role: "system", content: toChatContent(body.system) });
+  const parts = (value: unknown) => typeof value === "string" ? [{ type: "text", text: value }] : rows(value);
+  const append = (role: unknown, content: unknown, calls: JsonObject[] = []) => {
+    const previous = messages.at(-1);
+    if (role === "assistant" && previous?.role === "assistant") {
+      const merged = [...parts(previous.content), ...parts(content)];
+      previous.content = merged.length ? merged : null;
+      if (calls.length) previous.tool_calls = [...rows(previous.tool_calls), ...calls];
+    } else {
+      messages.push({ role, content, ...(calls.length && { tool_calls: calls }) });
+    }
+  };
   for (const message of rows(body.messages)) {
     if (typeof message.content === "string") {
-      messages.push({ role: message.role, content: message.content });
+      append(message.role, message.content);
       continue;
     }
     let content: JsonObject[] = [];
     let calls: JsonObject[] = [];
     const flush = () => {
-      if (content.length || calls.length) messages.push({
-        role: message.role, content: content.length ? content : null, ...(calls.length ? { tool_calls: calls } : {}),
-      });
+      if (content.length || calls.length) append(message.role, content.length ? content : null, calls);
       content = [];
       calls = [];
     };

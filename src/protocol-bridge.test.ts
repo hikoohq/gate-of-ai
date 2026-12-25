@@ -26,6 +26,24 @@ test("cross-protocol history keeps a tool batch with its consecutive assistant c
   assert.equal(converted.messages[1].content[0].tool_use_id, "first");
 });
 
+test("Anthropic to Chat keeps adjacent assistant blocks and tool results in the same turn", () => {
+  const { messages } = wire(translateRequestBody(anthropic, chat, { messages: [
+    { role: "user", content: "Look up both entries." },
+    { role: "assistant", content: [{ type: "tool_use", id: "first", name: "lookup", input: { entry: 1 } }] },
+    { role: "assistant", content: "Checking." },
+    { role: "assistant", content: [{ type: "text", text: "Comparing." }, { type: "tool_use", id: "second", name: "lookup", input: { entry: 2 } }] },
+    { role: "user", content: [
+      { type: "tool_result", tool_use_id: "first", content: "One" }, { type: "tool_result", tool_use_id: "second", content: "Two" },
+    ] },
+    { role: "assistant", content: "Both found." },
+  ] }));
+  assert.deepEqual(messages.map((message: { role: string }) => message.role), ["user", "assistant", "tool", "tool", "assistant"]);
+  assert.equal(messages[1].content, "Checking.\nComparing.");
+  assert.deepEqual(messages[1].tool_calls.map((call: { id: string }) => call.id), ["first", "second"]);
+  assert.deepEqual([messages[2].tool_call_id, messages[3].tool_call_id], ["first", "second"]);
+  assert.equal(messages[4].content, "Both found.");
+});
+
 test("Anthropic SSE combines split counts before serializing bridged cache usage", async () => {
   const frames = [
     { type: "message_start", message: { usage: { input_tokens: 10, cache_read_input_tokens: 60, cache_creation_input_tokens: 5 } } },
