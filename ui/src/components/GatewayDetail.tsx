@@ -186,6 +186,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const [subTab, setSubTab] = useState<ProviderSubTab>("conn");
   const [groupSubTab, setGroupSubTab] = useState<GroupSubTab>("routes");
   const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [endpointUrlTouched, setEndpointUrlTouched] = useState(false);
   // Every blocked save unfolds the models with errors again: a folded one has no fields to focus.
   const [revealErrorsSeq, setRevealErrorsSeq] = useState(0);
   const [endpointUrlError, setEndpointUrlError] = useState<{
@@ -203,6 +204,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
     setSubTab("conn");
     setGroupSubTab("routes");
     setSubmitAttempted(false);
+    setEndpointUrlTouched(false);
     setEndpointUrlError(null);
   }, [selected?.id, creating, editorKey]);
 
@@ -262,6 +264,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
 
   const handleReset = () => {
     setEndpointUrlError(null);
+    setEndpointUrlTouched(false);
     setSubmitAttempted(false);
     onReset?.();
   };
@@ -309,13 +312,16 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const metaDirty = !creating && sectionDirty.tags;
 
   const liveEndpointUrlError = useMemo(() => validateProviderEndpointsForSave(draft), [draft]);
+  const showLiveEndpointUrlError = creating
+    ? submitAttempted || endpointUrlTouched
+    : dirty || submitAttempted || endpointUrlTouched;
   const effectiveUrlError = useMemo(
     () =>
       endpointUrlError ??
-      (liveEndpointUrlError && (creating || dirty)
+      (liveEndpointUrlError && showLiveEndpointUrlError
         ? { protocol: liveEndpointUrlError.protocol, message: liveEndpointUrlError.message, seq: 0 }
         : null),
-    [creating, dirty, endpointUrlError, liveEndpointUrlError],
+    [endpointUrlError, liveEndpointUrlError, showLiveEndpointUrlError],
   );
   const liveIdCheck = useMemo(
     () => (creating ? validateHikooIdInput(draft.id, { required: true, existingIds: existingGatewayIds }) : { valid: true as const, message: "" }),
@@ -916,6 +922,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               urlError={effectiveUrlError}
               urlFieldIdPrefix={subtabPrefix}
               onClearUrlError={() => setEndpointUrlError(null)}
+              onUrlBlur={() => setEndpointUrlTouched(true)}
               onDraftChange={onDraftChange}
               onTestProtocol={(proto) => onTest(proto)}
               collectRemoteDraft={collectRemoteDraft}
@@ -1018,6 +1025,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 urlError={effectiveUrlError}
                 urlFieldIdPrefix={subtabPrefix}
                 onClearUrlError={() => setEndpointUrlError(null)}
+                onUrlBlur={() => setEndpointUrlTouched(true)}
                 onDraftChange={onDraftChange}
                 onTestProtocol={(proto) => onTest(proto)}
                 collectRemoteDraft={collectRemoteDraft}

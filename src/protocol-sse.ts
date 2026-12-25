@@ -4,7 +4,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   anthropicOutput, argumentsText, chatTool, finishReason, object, outputItemId, protocolError, readUsage, renderUsage,
-  responseItem, responsesOutput, responseText, rows, string, toolPart, type JsonObject, type ModelOutput, type ModelPart,
+  responseItem, responseMessagePartText, responsesOutput, responseText, rows, string, toolPart, type JsonObject, type ModelOutput, type ModelPart,
 } from "./protocol-content.js";
 
 type ToolPart = Extract<ModelPart, { type: "tool" }>;
@@ -290,10 +290,10 @@ class ModelStream {
       const part = this.partIndices.get(index);
       if (part === undefined) this.openTool(index, toolPart(item.call_id, item.name, args));
       else if (!this.toolsWithArgs.has(part)) this.args(index, args);
-    } else {
+    } else if (item.type === "message") {
       rows(item.content).forEach((part, offset) => {
         const key = index + ":" + offset;
-        const text = string(part.text) ?? string(part.refusal);
+        const text = responseMessagePartText(part);
         if (!this.partIndices.has(key) && text !== undefined) this.text(key, text);
       });
     }

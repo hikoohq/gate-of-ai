@@ -157,7 +157,7 @@ test("subscriptions forward SSE and aggregate exactly once for non-streaming cli
   assert.equal(app.calls.filter(({ params }) => params.forceRefresh === true).length, 1);
   const usage = (gatewayId?: string) => app.call<GatewayUsageSummary>("gateway.usage.summary", { gatewayId });
   const { totals } = await usage();
-  assert.deepEqual([totals.requests, totals.totalTokens], [7, 32]);
+  assert.deepEqual([totals.requests, totals.totalTokens], [7, 40]);
   const { rows: [row], totals: groupTotals } = await usage("group");
   assert.deepEqual([row.gatewayId, row.groupId, groupTotals.totalTokens], ["sub", "group", 8]);
   const { endpoint: plain } = await app.issue(await app.save("plain", provider(origin + "/plain")));

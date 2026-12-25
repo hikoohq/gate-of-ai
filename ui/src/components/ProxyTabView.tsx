@@ -996,8 +996,9 @@ export function ProxyTabView({
   const handleImportCommitted = useCallback((result: ProxyImportCommitResult) => {
     onRoutingSaved(result.config);
     setProxyDraft((prev) => {
+      const importedIds = new Set(result.importedIds);
       const existing = new Set(prev.routing.nodes.map((n) => n.id));
-      const added = result.config.nodes.filter((n) => !existing.has(n.id));
+      const added = result.config.nodes.filter((n) => importedIds.has(n.id) && !existing.has(n.id));
       const nextRouting = added.length > 0 ? { ...prev.routing, nodes: [...prev.routing.nodes, ...added] } : prev.routing;
       draftRef.current = nextRouting;
       return { ...prev, routing: nextRouting };

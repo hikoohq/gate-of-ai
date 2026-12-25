@@ -22,8 +22,8 @@ export class OpenRouterAdapter extends BaseProviderAdapter {
     }, true));
   }
 
-  protected override resolveModelsBase(upstreamUrl: string): string {
-    return super.resolveModelsBase(upstreamUrl).replace(/\/api$/, "/api/v1");
+  protected override resolveModelsBase(upstreamUrl: string, protocol?: AdapterGateway["protocol"]): string {
+    return super.resolveModelsBase(upstreamUrl, protocol).replace(/\/api$/, "/api/v1");
   }
 
   override async planQuotaQuery(gateway: AdapterGateway): Promise<AdapterRequestPlan | undefined> {

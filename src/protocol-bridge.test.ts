@@ -3,11 +3,35 @@ import { Readable } from "node:stream";
 import { test } from "node:test";
 import type { ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { normalizeRemoteModels } from "./adapter-presets.js";
-import { createSseBridgeTransform, translateRequestBody } from "./protocol-bridge.js";
+import { createSseBridgeTransform, translateJsonResponse, translateRequestBody } from "./protocol-bridge.js";
 import { selectModel, upstreamRequestBody } from "./upstream.js";
 
 const [chat, responses, anthropic] = ["openai-chat", "openai-responses", "anthropic-messages"] as const;
 const wire = (value: unknown) => JSON.parse(JSON.stringify(value));
+
+test("Responses bridges expose only message text and refusals in JSON and SSE", async () => {
+  const output = [
+    { type: "reasoning", content: [{ type: "output_text", text: "private reasoning" }] },
+    { type: "message", content: [{ type: "reasoning_text", text: "private part" }, { type: "output_text", text: "visible" },
+      { text: " legacy" }, { type: "refusal", refusal: " refused" }] },
+  ];
+  const json = translateJsonResponse(responses, chat, { output });
+  assert.match(JSON.stringify(json), /"content":"visible legacy refused"/);
+  assert.doesNotMatch(JSON.stringify(json), /private/);
+  const messages = [
+    { type: "response.output_item.done", output_index: 0, item: output[0] },
+    { type: "response.completed", response: { output } },
+  ];
+  const bridge = createSseBridgeTransform(responses, chat);
+  let text = "";
+  for await (const chunk of Readable.from(messages.map(item => "data: " + JSON.stringify(item) + "\n\n")).pipe(bridge)) text += chunk;
+  assert.doesNotMatch(text, /private/);
+  const deltas = text.split("\n").flatMap(line => {
+    if (!line.startsWith("data: {")) return [];
+    return [JSON.parse(line.slice(6)).choices?.[0]?.delta?.content ?? ""];
+  });
+  assert.equal(deltas.join(""), "visible legacy refused");
+});
 
 test("Chat formatting preserves the parallel tool batch, and Anthropic keeps tool images nested", () => {
   const ids = ["first", "second"];

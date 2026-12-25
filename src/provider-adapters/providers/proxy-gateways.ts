@@ -1,8 +1,8 @@
 import { parseLiteLlmQuota, parseNewApiQuota } from "../../quota-parsers.js";
-import { BaseProviderAdapter, builtinAdapterInfo, getRequestPlan, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
+import { BaseProviderAdapter, builtinAdapterInfo, getRequestPlan, resolveProtocolBase, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
 
 function proxyQuotaPlan(gateway: AdapterGateway, path: string): AdapterRequestPlan | undefined {
-  const url = new URL(gateway.upstreamUrl);
+  const url = new URL(resolveProtocolBase(gateway.upstreamUrl, gateway.protocol));
   const base = url.pathname.replace(/\/v1\/?$/, "");
   return base === url.pathname ? undefined : getRequestPlan(gateway, base + path);
 }

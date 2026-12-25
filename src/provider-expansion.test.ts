@@ -20,6 +20,34 @@ function gateway(id: string, protocol: GatewayProtocol = "openai-chat", url?: st
 }
 const response = (value: unknown) => ({ body: JSON.stringify(value), status: 200, headers: {} });
 
+test("Anthropic bases share the same model discovery, no-model probe and balance paths with or without v1", async t => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url!);
+    const ok = req.url === "/proxy/v1/models";
+    res.writeHead(ok ? 200 : 404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "catalog-model" }] }));
+  });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  t.after(() => new Promise<void>(done => server.close(() => done())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  for (const suffix of ["", "/v1/"]) {
+    const base: string = "http://127.0.0.1:" + address.port + "/proxy";
+    const gw = gateway("new-api", "anthropic-messages", base + suffix), spec = adapter(gw.id);
+    assert.deepEqual((await fetchUpstreamModels(gw, spec, "fixture-key")).models.map(item => item.id), ["catalog-model"]);
+    assert.equal((await probeUpstream(gw, undefined, undefined, undefined, undefined, undefined, false, spec)).ok, true);
+    assert.equal((await spec.planQuotaQuery?.(gw))?.url, base + "/api/usage/token/");
+    const step = gateway("stepfun", "anthropic-messages", "https://api.stepfun.com" + suffix);
+    assert.equal((await adapter(step.id).planQuotaQuery?.(step))?.url, "https://api.stepfun.com/v1/accounts");
+    const dashscope = gateway("dashscope", "anthropic-messages", "https://dashscope.aliyuncs.com/apps/anthropic" + suffix);
+    assert.equal((await adapter(dashscope.id).planListModels(dashscope)).url, "https://dashscope.aliyuncs.com/compatible-mode/v1/models");
+    const deepseek = gateway("deepseek", "anthropic-messages", "https://api.deepseek.com/anthropic" + suffix);
+    assert.equal((await adapter(deepseek.id).planListModels(deepseek)).url, "https://api.deepseek.com/v1/models");
+  }
+  assert.deepEqual(requests, Array(4).fill("/proxy/v1/models"));
+});
+
 test("uses the matching protocol endpoint and documented credential header", async () => {
   const cases: [string, GatewayProtocol, string, string, string][] = [
     ["aws-bedrock", "anthropic-messages", "/anthropic/v1/messages", "authorization", "Bearer key"],

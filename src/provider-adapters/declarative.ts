@@ -48,12 +48,17 @@ export class DeclarativeProviderAdapter extends BaseProviderAdapter {
     return regionalConsoleUrl(gateway.upstreamUrl, this.spec.regionalConsoleUrls ?? []) ?? super.resolveConsoleUrl(gateway);
   }
 
-  protected override resolveModelsBase(upstreamUrl: string): string {
+  protected override resolveModelsBase(upstreamUrl: string, protocol?: AdapterGateway["protocol"]): string {
     const base = super.resolveModelsBase(upstreamUrl);
     const rule = this.spec.modelsBase;
     if (rule === "append-v1") return anthropicBase(base);
-    if (rule === "append-v1-at-origin") return URL.canParse(base) && new URL(base).pathname === "/" ? `${base}/v1` : base;
-    return rule ? base.replace(rule.from, rule.to) : base;
+    if (rule === "append-v1-at-origin" && URL.canParse(base) && new URL(base).pathname === "/") return anthropicBase(base);
+    if (rule && typeof rule === "object") {
+      const endpoint = protocol === "anthropic-messages" ? base.replace(/\/anthropic\/v1$/, "/anthropic") : base;
+      const modelsBase = endpoint.replace(rule.from, rule.to);
+      if (modelsBase !== endpoint) return modelsBase;
+    }
+    return super.resolveModelsBase(base, protocol);
   }
 
   override async classifyError(gateway: AdapterGateway, status: number, headers: Headers, bodySnippet: string): Promise<ProviderErrorClassification> {
