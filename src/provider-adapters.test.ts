@@ -27,6 +27,19 @@ function gateway(fields: Record<string, unknown> = {}): ProviderGateway {
   return value;
 }
 
+test("New API and LiteLLM plan Anthropic models and proxy quota on root and prefixed bases", async () => {
+  for (const [id, quotaPath] of [["new-api", "/api/usage/token/"], ["litellm", "/key/info"]] as const) {
+    const adapter = BUILTIN_BY_ID.get(id)!;
+    for (const base of ["https://proxy.example", "https://proxy.example/mount"]) {
+      for (const suffix of ["", "/", "/v1", "/v1/"]) {
+        const input = gateway({ adapter: id, protocol: "anthropic-messages", upstreamUrl: base + suffix });
+        assert.equal((await adapter.planListModels(input)).url, `${base}/v1/models`);
+        assert.equal((await adapter.planQuotaQuery?.(input))?.url, base + quotaPath);
+      }
+    }
+  }
+});
+
 test("OpenCode Go normalizes vendor bases and retains session, auth and legacy quota routing", async () => {
   const adapter = new OpenCodeGoAdapter();
   for (const suffix of ["/google/v1beta", "/google/v1", "/google", "/openai/v1", "/openai", "/anthropic/v1", "/anthropic", "/v1beta", "/v1"]) {

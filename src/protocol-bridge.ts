@@ -64,7 +64,12 @@ function responsesMessages(body: JsonObject): JsonObject[] {
     } else if (item.type === "function_call_output") {
       messages.push({ role: "tool", tool_call_id: item.call_id, content: toChatContent(item.output) });
     } else if (typeof item.role === "string") {
-      messages.push({ role: item.role, content: toChatContent(item.content) });
+      const content = toChatContent(item.content);
+      const last = messages.at(-1);
+      if (item.role === "assistant" && last?.role === "assistant") {
+        const parts = (value: unknown) => typeof value === "string" ? [{ type: "text", text: value }] : rows(value);
+        last.content = [...parts(last.content), ...parts(content)];
+      } else messages.push({ role: item.role, content });
     }
   }
   return messages;
@@ -180,7 +185,7 @@ function fromChatMessages(messages: JsonObject[], to: GatewayProtocol): JsonObje
   const appendAnthropic = (role: unknown, content: JsonObject[]) => {
     if (!content.length) return;
     const previous = input.at(-1);
-    if (role === "user" && previous?.role === "user") previous.content = [...rows(previous.content), ...content];
+    if (previous?.role === role && previous) previous.content = [...rows(previous.content), ...content];
     else input.push({ role, content });
   };
   for (const message of messages) {

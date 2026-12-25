@@ -3,9 +3,10 @@ import { Transform } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
-  anthropicOutput, argumentsText, chatTool, finishReason, object, outputItemId, protocolError, readUsage, renderUsage,
+  anthropicOutput, argumentsText, chatTool, finishReason, object, outputItemId, protocolError, renderUsage,
   responseItem, responsesOutput, responseText, rows, string, toolPart, type JsonObject, type ModelOutput, type ModelPart,
 } from "./protocol-content.js";
+import { normalizeTokenUsage, readUsageParts, type ExtractedUsage } from "./usage-peek.js";
 
 type ToolPart = Extract<ModelPart, { type: "tool" }>;
 
@@ -14,6 +15,7 @@ class ModelStream {
   private readonly partIndices = new Map<string, number>();
   private readonly toolIndices = new Map<number, number>();
   private readonly toolsWithArgs = new Set<number>();
+  private usageParts?: ExtractedUsage;
   private started = false;
   failed = false;
   private ended = false;
@@ -55,7 +57,9 @@ class ModelStream {
       if (typeof created === "number") this.output.created = created;
     }
     if (this.to === "openai-chat") this.chat({ role: "assistant", content: "" });
-    else if (this.to === "anthropic-messages") this.event("message_start", { message: anthropicOutput(this.output, true) });
+    else if (this.to === "anthropic-messages") this.event("message_start", {
+      message: anthropicOutput({ ...this.output, usage: normalizeTokenUsage(this.usageParts) }, true),
+    });
     else this.event("response.created", { response: responsesOutput(this.output, true) });
   }
 
@@ -137,8 +141,8 @@ class ModelStream {
   }
 
   private usage(raw: unknown): void {
-    const usage = readUsage(this.from, raw);
-    if (usage) this.output.usage = { ...this.output.usage, ...usage };
+    const usage = readUsageParts(this.from, raw);
+    if (usage) this.usageParts = { ...this.usageParts, ...usage };
   }
 
   private complete(): void {
@@ -148,6 +152,7 @@ class ModelStream {
       if (this.output.parts[index].type === "tool" && !this.toolsWithArgs.has(index)) this.args(key, "{}");
     }
     this.ended = true;
+    this.output.usage = normalizeTokenUsage(this.usageParts);
     const finish = finishReason(this.output, this.to);
     if (this.to === "openai-chat") {
       this.chat({}, finish);
@@ -189,7 +194,7 @@ class ModelStream {
     if (this.to === "openai-responses") {
       const error = object(payload.error);
       this.event("response.failed", { response: {
-        ...responsesOutput(this.output), status: "failed", incomplete_details: null,
+        ...responsesOutput({ ...this.output, usage: normalizeTokenUsage(this.usageParts) }), status: "failed", incomplete_details: null,
         error: { code: string(error?.code) ?? string(error?.type) ?? "upstream_error", message: error?.message },
       } });
     } else this.sse(payload, this.to === "anthropic-messages" ? "error" : undefined);

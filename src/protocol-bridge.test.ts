@@ -9,6 +9,38 @@ import { selectModel, upstreamRequestBody } from "./upstream.js";
 const [chat, responses, anthropic] = ["openai-chat", "openai-responses", "anthropic-messages"] as const;
 const wire = (value: unknown) => JSON.parse(JSON.stringify(value));
 
+test("cross-protocol history keeps a tool batch with its consecutive assistant content", () => {
+  const call = { type: "function_call", call_id: "first", name: "lookup", arguments: "{}" };
+  const body = { input: [call, { role: "assistant", content: "Looking up the answer." },
+    { type: "function_call_output", call_id: "first", output: "found" }] };
+  const { messages } = wire(translateRequestBody(responses, chat, body));
+  assert.deepEqual(messages.map((message: { role: string }) => message.role), ["assistant", "tool"]);
+  assert.equal(messages[0].content, "Looking up the answer.");
+  assert.equal(messages[0].tool_calls[0].id, messages[1].tool_call_id);
+
+  const converted = wire(translateRequestBody(chat, anthropic, {
+    messages: [messages[0], { role: "assistant", content: "Still looking." }, messages[1]],
+  }));
+  assert.deepEqual(converted.messages.map((message: { role: string }) => message.role), ["assistant", "user"]);
+  assert.deepEqual(converted.messages[0].content.map((part: { type: string }) => part.type), ["text", "tool_use", "text"]);
+  assert.equal(converted.messages[1].content[0].tool_use_id, "first");
+});
+
+test("Anthropic SSE combines split counts before serializing bridged cache usage", async () => {
+  const frames = [
+    { type: "message_start", message: { usage: { input_tokens: 10, cache_read_input_tokens: 60, cache_creation_input_tokens: 5 } } },
+    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { input_tokens: 12, output_tokens: 3 } },
+    { type: "message_stop" },
+  ];
+  const source = Readable.from(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`));
+  let output = "";
+  for await (const chunk of source.pipe(createSseBridgeTransform(anthropic, responses))) output += chunk;
+  const completed = [...output.matchAll(/^data: (.+)$/gm)].map(match => JSON.parse(match[1]))
+    .find(frame => frame.type === "response.completed");
+  assert.deepEqual(completed?.response.usage, { input_tokens: 77, output_tokens: 3, total_tokens: 80,
+    input_tokens_details: { cached_tokens: 60, cache_creation_tokens: 5 } });
+});
+
 test("Chat formatting preserves the parallel tool batch, and Anthropic keeps tool images nested", () => {
   const ids = ["first", "second"];
   const body = { input: [

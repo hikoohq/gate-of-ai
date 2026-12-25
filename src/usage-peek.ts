@@ -50,7 +50,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function readUsageParts(protocol: GatewayProtocol, raw: unknown): ExtractedUsage | undefined {
+export function readUsageParts(protocol: GatewayProtocol, raw: unknown): ExtractedUsage | undefined {
   const u = asRecord(raw);
   if (!u) return;
   const anthropic = protocol === "anthropic-messages";
