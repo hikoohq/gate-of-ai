@@ -27,7 +27,7 @@ export class DeepSeekAdapter extends BaseProviderAdapter {
   }
 
   override async planQuotaQuery(gateway: AdapterGateway): Promise<AdapterRequestPlan | undefined> {
-    return { url: stripSlash(gateway.upstreamUrl).replace(/\/(?:v1|anthropic)$/, "") + "/user/balance", method: "GET", includeAuth: true, ...bearerOverride(gateway) };
+    return { url: stripSlash(gateway.upstreamUrl).replace(/\/(?:anthropic(?:\/v1)?|v1)$/, "") + "/user/balance", method: "GET", includeAuth: true, ...bearerOverride(gateway) };
   }
 
   override async parseQuota(_gateway: AdapterGateway, { body }: AdapterHttpResponse) {

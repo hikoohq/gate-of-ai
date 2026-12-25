@@ -197,7 +197,7 @@ export const chinaAndLocalProviders = {
     defaultAuthMode: "api-key",
     defaultAuthHeader: "Authorization",
     defaultAuthPrefix: "Bearer ",
-    modelsBase: { from: /\/(?:coding|compatible)(?:\/v3)?$/, to: "/v3" },
+    modelsBase: { from: /\/(?:coding|compatible)(?:\/v[13])?$/, to: "/v3" },
     regionalConsoleUrls: [{ hosts: /\.bytepluses\.com$/, url: "https://console.byteplus.com/ark" }],
     errorRules: [
       { code: ["AccountOverdueError", "SetLimitExceeded"], kind: "quota_exhausted", message: "火山方舟账户欠费或触发消费限额（{code}）。" },

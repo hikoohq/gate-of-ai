@@ -27,6 +27,62 @@ function gateway(fields: Record<string, unknown> = {}): ProviderGateway {
   return value;
 }
 
+test("F-11 DeepSeek strips the Anthropic suffix before planning the balance endpoint", async () => {
+  const adapter = BUILTIN_BY_ID.get("deepseek")!;
+  const origin = "https://api.deepseek.com";
+  for (const [base, protocol] of [
+    [`${origin}/anthropic/v1`, "anthropic-messages"],
+    [`${origin}/anthropic`, "anthropic-messages"],
+    [`${origin}/v1`, "openai-chat"],
+    ["https://proxy.example/custom/v1", "openai-chat"],
+  ]) {
+    const plan = await adapter.planQuotaQuery!(gateway({ adapter: "deepseek", protocol, upstreamUrl: base }));
+    assert.equal(plan?.url, base.startsWith(origin) ? `${origin}/user/balance` : "https://proxy.example/custom/user/balance", base);
+  }
+});
+
+test("F-11 Volcengine lists models on v3 from coding and compatible endpoints", async () => {
+  const adapter = BUILTIN_BY_ID.get("volcengine-ark")!;
+  const origin = "https://ark.cn-beijing.volces.com";
+  for (const [suffix, protocol] of [
+    ["/api/coding/v1", "anthropic-messages"],
+    ["/api/compatible/v1", "anthropic-messages"],
+    ["/api/coding", "anthropic-messages"],
+    ["/api/compatible/v3", "openai-chat"],
+    ["/api/v3", "openai-chat"],
+  ]) {
+    const plan = await adapter.planListModels(gateway({ adapter: "volcengine-ark", protocol, upstreamUrl: origin + suffix }));
+    assert.equal(plan.url, `${origin}/api/v3/models`, suffix);
+  }
+});
+
+test("F-11 Moonshot plans versioned Anthropic balance endpoints in both regions", async () => {
+  const adapter = BUILTIN_BY_ID.get("moonshot")!;
+  for (const origin of ["https://api.moonshot.cn", "https://api.moonshot.ai"]) {
+    for (const [suffix, protocol] of [
+      ["", "anthropic-messages"], ["/anthropic", "anthropic-messages"], ["/v1", "openai-chat"],
+    ]) {
+      const plan = await adapter.planQuotaQuery!(gateway({ adapter: "moonshot", protocol, upstreamUrl: origin + suffix }));
+      assert.equal(plan?.url, `${origin}/v1/users/me/balance`, origin + suffix);
+    }
+  }
+});
+
+test("F-11 OpenRouter normalizes official roots and preserves reverse-proxy prefixes", async () => {
+  const adapter = BUILTIN_BY_ID.get("openrouter")!;
+  for (const [upstreamUrl, protocol, modelsBase] of [
+    ["https://openrouter.ai", "anthropic-messages", "https://openrouter.ai/api/v1"],
+    ["https://openrouter.ai/api", "anthropic-messages", "https://openrouter.ai/api/v1"],
+    ["https://openrouter.ai/api/v1", "openai-chat", "https://openrouter.ai/api/v1"],
+    ["https://proxy.example/custom/v1", "anthropic-messages", "https://proxy.example/custom/v1"],
+    ["https://proxy.example/custom", "openai-chat", "https://proxy.example/custom"],
+  ]) {
+    const input = gateway({ adapter: "openrouter", protocol, upstreamUrl });
+    assert.equal((await adapter.planQuotaQuery!(input))?.url, modelsBase + "/key", upstreamUrl);
+    assert.equal((await adapter.planListModels(input)).url, modelsBase + "/models", upstreamUrl);
+  }
+});
+
 test("OpenCode Go normalizes vendor bases and retains session, auth and legacy quota routing", async () => {
   const adapter = new OpenCodeGoAdapter();
   for (const suffix of ["/google/v1beta", "/google/v1", "/google", "/openai/v1", "/openai", "/anthropic/v1", "/anthropic", "/v1beta", "/v1"]) {
