@@ -156,6 +156,7 @@ export interface ProtocolEndpointsCardProps {
   urlError?: { protocol: GatewayProtocol; message: string; seq: number } | null;
   urlFieldIdPrefix?: string;
   onClearUrlError?: () => void;
+  onUrlBlur?: () => void;
   onDraftChange: DraftUpdater;
   onTestProtocol: (protocol: GatewayProtocol) => void;
   collectRemoteDraft: () => DraftGatewayPayload;
@@ -179,6 +180,7 @@ export function ProtocolEndpointsCard({
   urlError,
   urlFieldIdPrefix,
   onClearUrlError,
+  onUrlBlur,
   onDraftChange,
   onTestProtocol,
   collectRemoteDraft,
@@ -198,7 +200,7 @@ export function ProtocolEndpointsCard({
   }, [selected?.id, creating]);
 
   useEffect(() => {
-    if (!urlError) return;
+    if (!urlError || urlError.seq <= 0) return;
     setActiveProto(urlError.protocol);
     queueMicrotask(() => {
       focusFormField(`${idPrefix}-url-${urlError.protocol}`);
@@ -386,6 +388,7 @@ export function ProtocolEndpointsCard({
                       value={endpoint.upstreamUrl}
                       aria-invalid={urlError && urlError.protocol === effectiveProto ? "true" : undefined}
                       placeholder={officialPresetUrl || gt("gate.conn.url.placeholder")}
+                      onBlur={() => onUrlBlur?.()}
                       onChange={(event) => {
                         const url = event.target.value;
                         onClearUrlError?.();

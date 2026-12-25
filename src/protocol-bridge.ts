@@ -3,7 +3,7 @@ import { invalidArgument } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   anthropicOutput, argumentsObject, chatTool, finishReason, object, protocolError, readUsage,
-  renderUsage, responsesOutput, rows, string, textOf, toolPart, type JsonObject, type ModelOutput,
+  renderUsage, responseMessagePartText, responsesOutput, rows, string, textOf, toolPart, type JsonObject, type ModelOutput,
 } from "./protocol-content.js";
 
 export { createSseBridgeTransform } from "./protocol-sse.js";
@@ -281,8 +281,9 @@ export function translateJsonResponse(
   } else if (from === "openai-responses") {
     for (const item of rows(json.output)) {
       if (item.type === "function_call") output.parts.push(toolPart(item.call_id, item.name, item.arguments));
+      if (item.type !== "message") continue;
       for (const part of rows(item.content)) {
-        const text = string(part.text) ?? string(part.refusal);
+        const text = responseMessagePartText(part);
         if (text) output.parts.push({ type: "text", text });
       }
     }

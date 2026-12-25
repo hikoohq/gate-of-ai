@@ -29,6 +29,12 @@ export function string(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+export function responseMessagePartText(part: JsonObject): string | undefined {
+  if (part.type === "refusal") return string(part.refusal) ?? string(part.text);
+  if (part.type === "output_text") return string(part.text);
+  if (!part.type) return string(part.text) ?? string(part.refusal);
+}
+
 export function textOf(value: unknown): string {
   return string(value) ?? rows(value).flatMap((row) => string(row.text) ?? []).join("\n");
 }

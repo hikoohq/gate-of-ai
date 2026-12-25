@@ -106,7 +106,7 @@ export class StepFunAdapter extends BaseProviderAdapter {
   }
 
   override async planQuotaQuery(gateway: AdapterGateway): Promise<AdapterRequestPlan | undefined> {
-    return { url: stripSlash(gateway.upstreamUrl) + "/accounts", method: "GET", includeAuth: true, ...bearerOverride(gateway) };
+    return { url: this.resolveModelsBase(gateway.upstreamUrl, gateway.protocol) + "/accounts", method: "GET", includeAuth: true, ...bearerOverride(gateway) };
   }
 
   override async parseQuota(gateway: AdapterGateway, { body }: AdapterHttpResponse) {

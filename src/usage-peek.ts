@@ -114,10 +114,20 @@ function mergeUsage(target: ExtractedUsage | undefined, next: ExtractedUsage | u
 }
 
 function extractTailUsageObject(tail: string): unknown {
-  for (const { index } of tail.matchAll(/"usage"\s*:/g)) {
-    try { return JSON.parse("{" + tail.slice(index)).usage; }
-    catch {
-      // A nested usage key leaves an extra closing delimiter in the suffix.
+  for (const match of [...tail.matchAll(/"usage"\s*:\s*\{/g)].reverse()) {
+    const start = match.index! + match[0].length - 1;
+    let depth = 0, quoted = false, escaped = false;
+    for (let end = start; end < tail.length; end++) {
+      const char = tail[end];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') quoted = true;
+      else if (char === "{") depth++;
+      else if (char === "}" && --depth === 0) {
+        try { return JSON.parse(tail.slice(start, end + 1)); } catch { break; }
+      }
     }
   }
   return undefined;
@@ -139,24 +149,22 @@ export function createUsagePeek(
   let protocolError = false;
   let sawTerminal = false;
   let lineBuf = "";
+  let lineSize = 0;
   let lineOverflow = false;
+  let overflowHead = "";
   let overflowTail = "";
   let currentEvent = "";
-  const inspectResponsesOverflow = (snippet: string) => {
-    if (protocol !== "openai-responses") return;
-    if (currentEvent === "response.completed" || currentEvent === "response.incomplete") {
-      sawTerminal = true;
-      return;
-    }
-    if (currentEvent === "response.failed" || currentEvent === "error") {
-      sawTerminal = currentEvent === "response.failed" || sawTerminal;
-      protocolError = true;
-      return;
-    }
-    const match = /"type"\s*:\s*"(response\.(?:completed|incomplete|failed)|error)"/.exec(snippet);
-    if (!match) return;
-    if (match[1] === "response.failed" || match[1] === "error") protocolError = true;
-    if (match[1] !== "error") sawTerminal = true;
+  const terminalEvent = /^(?:response\.(?:completed|incomplete|failed)|error)$/;
+  const terminalType = /"type"\s*:\s*"(response\.(?:completed|incomplete|failed)|error)"/;
+  const inspectResponsesOverflow = () => {
+    if (protocol !== "openai-responses" || !overflowHead.startsWith("data:")) return;
+    const type = terminalEvent.test(currentEvent) ? currentEvent
+      : terminalType.exec(overflowHead)?.[1] ?? terminalType.exec(overflowTail)?.[1];
+    if (type === "response.failed" || type === "error") protocolError = true;
+    if (!type || type === "error") return;
+    sawTerminal = true;
+    const fromTail = readUsageParts(protocol, extractTailUsageObject(overflowTail));
+    usage = mergeUsage(usage, fromTail ?? readUsageParts(protocol, extractTailUsageObject(overflowHead)));
   };
   let jsonBytes = 0;
   let jsonOverflow = false;
@@ -205,38 +213,39 @@ export function createUsagePeek(
     }
   };
 
+  const appendSseLine = (segment: string) => {
+    if (!lineOverflow) {
+      lineSize += protocol === "openai-responses" ? Buffer.byteLength(segment) : segment.length;
+      if (lineSize <= maxSseLine) {
+        lineBuf += segment;
+        return;
+      }
+      lineOverflow = true;
+      if (protocol === "openai-responses") {
+        overflowHead = (lineBuf.slice(0, JSON_TAIL_WINDOW) + segment.slice(0, JSON_TAIL_WINDOW)).slice(0, JSON_TAIL_WINDOW);
+        overflowTail = lineBuf.slice(-JSON_TAIL_WINDOW);
+      }
+      lineBuf = "";
+    }
+    if (protocol === "openai-responses") overflowTail = (overflowTail + segment.slice(-JSON_TAIL_WINDOW)).slice(-JSON_TAIL_WINDOW);
+  };
+
+  const finishSseLine = () => {
+    if (lineOverflow) inspectResponsesOverflow();
+    else handleSseLine(lineBuf.replace(/\r$/, ""));
+    lineBuf = overflowHead = overflowTail = "";
+    lineSize = 0;
+    lineOverflow = false;
+  };
+
   const feedSseText = (text: string) => {
     let start = 0;
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] === "\n") {
-        if (!lineOverflow && lineBuf.length + i - start <= maxSseLine) {
-          handleSseLine((lineBuf + text.slice(start, i)).replace(/\r$/, ""));
-        } else if (!lineOverflow) {
-          inspectResponsesOverflow(lineBuf.slice(0, 280) + text.slice(start, Math.min(i, start + 280)));
-          inspectResponsesOverflow(text.slice(Math.max(start, i - 280), i));
-        } else {
-          overflowTail = (overflowTail + text.slice(Math.max(start, i - 280), i)).slice(-280);
-          inspectResponsesOverflow(overflowTail);
-        }
-        lineBuf = "";
-        lineOverflow = false;
-        overflowTail = "";
-        start = i + 1;
-      }
+    for (let end = text.indexOf("\n", start); end !== -1; end = text.indexOf("\n", start)) {
+      appendSseLine(text.slice(start, end));
+      finishSseLine();
+      start = end + 1;
     }
-    if (start < text.length) {
-      const rem = text.slice(start);
-      if (lineOverflow) {
-        overflowTail = (overflowTail + rem.slice(-280)).slice(-280);
-      } else if (lineBuf.length + rem.length > maxSseLine) {
-        inspectResponsesOverflow((lineBuf + rem).slice(0, 280));
-        overflowTail = (lineBuf + rem).slice(-280);
-        lineBuf = "";
-        lineOverflow = true;
-      } else {
-        lineBuf += rem;
-      }
-    }
+    if (start < text.length) appendSseLine(text.slice(start));
   };
 
   const transform = new Transform({
@@ -262,8 +271,7 @@ export function createUsagePeek(
       if (isSse) {
         const rest = decoder.end();
         if (rest) feedSseText(rest);
-        if (!lineOverflow && lineBuf) handleSseLine(lineBuf.replace(/\r$/, ""));
-        lineBuf = "";
+        if (lineOverflow || lineBuf) finishSseLine();
       } else if (isJson) {
         if (!jsonOverflow && jsonChunks.length > 0) {
           try {

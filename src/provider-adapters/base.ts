@@ -56,10 +56,13 @@ export function anthropicBase(upstreamUrl: string): string {
   return upstreamUrl.endsWith("/v1") ? upstreamUrl : `${upstreamUrl}/v1`;
 }
 
-export function resolveProviderEndpoint({ protocol, upstreamUrl }: Pick<ProviderGateway, "protocol" | "upstreamUrl">, models = false): string {
+export function resolveProtocolBase(upstreamUrl: string, protocol?: GatewayProtocol): string {
   const base = stripSlash(upstreamUrl);
-  const protocolBase = protocol === "anthropic-messages" ? anthropicBase(base) : base;
-  return protocolBase + (models ? "/models" : inferencePaths[protocol]);
+  return protocol === "anthropic-messages" ? anthropicBase(base) : base;
+}
+
+export function resolveProviderEndpoint({ protocol, upstreamUrl }: Pick<ProviderGateway, "protocol" | "upstreamUrl">, models = false): string {
+  return resolveProtocolBase(upstreamUrl, protocol) + (models ? "/models" : inferencePaths[protocol]);
 }
 
 export function bearerOverride(gateway: Pick<ProviderGateway, "protocol">): Pick<AdapterRequestPlan, "authScheme"> {
@@ -146,7 +149,7 @@ export abstract class BaseProviderAdapter implements ResolvedProviderAdapter {
 
   async planListModels(gateway: AdapterGateway, _cursor?: string): Promise<AdapterRequestPlan> {
     return {
-      url: `${this.resolveModelsBase(gateway.upstreamUrl)}/models`,
+      url: `${this.resolveModelsBase(gateway.upstreamUrl, gateway.protocol)}/models`,
       method: "GET",
       includeAuth: true,
       ...(!this.info.sharedAuthHeader && bearerOverride(gateway)),
@@ -161,7 +164,7 @@ export abstract class BaseProviderAdapter implements ResolvedProviderAdapter {
     return defaultClassifyHttpError(status, headers, bodySnippet);
   }
 
-  protected resolveModelsBase(upstreamUrl: string): string {
-    return stripSlash(upstreamUrl);
+  protected resolveModelsBase(upstreamUrl: string, protocol?: GatewayProtocol): string {
+    return resolveProtocolBase(upstreamUrl, protocol);
   }
 }

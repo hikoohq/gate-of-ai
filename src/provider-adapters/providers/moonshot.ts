@@ -47,8 +47,8 @@ export class MoonshotAdapter extends BaseProviderAdapter {
     }, true));
   }
 
-  protected override resolveModelsBase(upstreamUrl: string): string {
-    return super.resolveModelsBase(upstreamUrl).replace(/\/anthropic$/, "/v1");
+  protected override resolveModelsBase(upstreamUrl: string, protocol?: AdapterGateway["protocol"]): string {
+    return super.resolveModelsBase(upstreamUrl.replace(/\/anthropic(?:\/v1)?\/?$/, "/v1"), protocol);
   }
 
   override resolveConsoleUrl(gateway: ConsoleGateway): string | undefined {
