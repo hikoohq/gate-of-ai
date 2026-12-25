@@ -1,13 +1,19 @@
 import { parseLiteLlmQuota, parseNewApiQuota } from "../../quota-parsers.js";
-import { BaseProviderAdapter, builtinAdapterInfo, getRequestPlan, resolveProtocolBase, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
+import { BaseProviderAdapter, builtinAdapterInfo, getRequestPlan, resolveProviderEndpoint, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
 
 function proxyQuotaPlan(gateway: AdapterGateway, path: string): AdapterRequestPlan | undefined {
-  const url = new URL(resolveProtocolBase(gateway.upstreamUrl, gateway.protocol));
-  const base = url.pathname.replace(/\/v1\/?$/, "");
-  return base === url.pathname ? undefined : getRequestPlan(gateway, base + path);
+  const base = new URL(gateway.upstreamUrl).pathname.replace(/\/+$/, "").replace(/\/v1$/, "");
+  return getRequestPlan(gateway, base + path);
 }
 
-export class NewApiAdapter extends BaseProviderAdapter {
+class ProxyGatewayAdapter extends BaseProviderAdapter {
+  override async planListModels(gateway: AdapterGateway): Promise<AdapterRequestPlan> {
+    const plan = await super.planListModels(gateway);
+    return { ...plan, url: resolveProviderEndpoint(gateway, true) };
+  }
+}
+
+export class NewApiAdapter extends ProxyGatewayAdapter {
   constructor() {
     super(builtinAdapterInfo({
       id: "new-api",
@@ -30,7 +36,7 @@ export class NewApiAdapter extends BaseProviderAdapter {
   }
 }
 
-export class LiteLlmAdapter extends BaseProviderAdapter {
+export class LiteLlmAdapter extends ProxyGatewayAdapter {
   constructor() {
     super(builtinAdapterInfo({
       id: "litellm",

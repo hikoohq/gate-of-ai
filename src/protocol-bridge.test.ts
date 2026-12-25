@@ -33,6 +33,56 @@ test("Responses bridges expose only message text and refusals in JSON and SSE", 
   assert.equal(deltas.join(""), "visible legacy refused");
 });
 
+test("cross-protocol history keeps a tool batch with its consecutive assistant content", () => {
+  const call = { type: "function_call", call_id: "first", name: "lookup", arguments: "{}" };
+  const body = { input: [call, { role: "assistant", content: "Looking up the answer." },
+    { type: "function_call_output", call_id: "first", output: "found" }] };
+  const { messages } = wire(translateRequestBody(responses, chat, body));
+  assert.deepEqual(messages.map((message: { role: string }) => message.role), ["assistant", "tool"]);
+  assert.equal(messages[0].content, "Looking up the answer.");
+  assert.equal(messages[0].tool_calls[0].id, messages[1].tool_call_id);
+
+  const converted = wire(translateRequestBody(chat, anthropic, {
+    messages: [messages[0], { role: "assistant", content: "Still looking." }, messages[1]],
+  }));
+  assert.deepEqual(converted.messages.map((message: { role: string }) => message.role), ["assistant", "user"]);
+  assert.deepEqual(converted.messages[0].content.map((part: { type: string }) => part.type), ["text", "tool_use", "text"]);
+  assert.equal(converted.messages[1].content[0].tool_use_id, "first");
+});
+
+test("Anthropic to Chat keeps adjacent assistant blocks and tool results in the same turn", () => {
+  const { messages } = wire(translateRequestBody(anthropic, chat, { messages: [
+    { role: "user", content: "Look up both entries." },
+    { role: "assistant", content: [{ type: "tool_use", id: "first", name: "lookup", input: { entry: 1 } }] },
+    { role: "assistant", content: "Checking." },
+    { role: "assistant", content: [{ type: "text", text: "Comparing." }, { type: "tool_use", id: "second", name: "lookup", input: { entry: 2 } }] },
+    { role: "user", content: [
+      { type: "tool_result", tool_use_id: "first", content: "One" }, { type: "tool_result", tool_use_id: "second", content: "Two" },
+    ] },
+    { role: "assistant", content: "Both found." },
+  ] }));
+  assert.deepEqual(messages.map((message: { role: string }) => message.role), ["user", "assistant", "tool", "tool", "assistant"]);
+  assert.equal(messages[1].content, "Checking.\nComparing.");
+  assert.deepEqual(messages[1].tool_calls.map((call: { id: string }) => call.id), ["first", "second"]);
+  assert.deepEqual([messages[2].tool_call_id, messages[3].tool_call_id], ["first", "second"]);
+  assert.equal(messages[4].content, "Both found.");
+});
+
+test("Anthropic SSE combines split counts before serializing bridged cache usage", async () => {
+  const frames = [
+    { type: "message_start", message: { usage: { input_tokens: 10, cache_read_input_tokens: 60, cache_creation_input_tokens: 5 } } },
+    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { input_tokens: 12, output_tokens: 3 } },
+    { type: "message_stop" },
+  ];
+  const source = Readable.from(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`));
+  let output = "";
+  for await (const chunk of source.pipe(createSseBridgeTransform(anthropic, responses))) output += chunk;
+  const completed = [...output.matchAll(/^data: (.+)$/gm)].map(match => JSON.parse(match[1]))
+    .find(frame => frame.type === "response.completed");
+  assert.deepEqual(completed?.response.usage, { input_tokens: 77, output_tokens: 3, total_tokens: 80,
+    input_tokens_details: { cached_tokens: 60, cache_creation_tokens: 5 } });
+});
+
 test("Chat formatting preserves the parallel tool batch, and Anthropic keeps tool images nested", () => {
   const ids = ["first", "second"];
   const body = { input: [
