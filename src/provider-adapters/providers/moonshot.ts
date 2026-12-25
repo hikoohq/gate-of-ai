@@ -57,7 +57,7 @@ export class MoonshotAdapter extends BaseProviderAdapter {
   }
 
   override async planQuotaQuery(gateway: AdapterGateway): Promise<AdapterRequestPlan | undefined> {
-    return { url: this.resolveModelsBase(gateway.upstreamUrl) + "/users/me/balance", method: "GET", includeAuth: true, ...bearerOverride(gateway) };
+    return { url: this.resolveModelsBase(gateway.upstreamUrl, gateway.protocol) + "/users/me/balance", method: "GET", includeAuth: true, ...bearerOverride(gateway) };
   }
 
   override async parseQuota(gateway: AdapterGateway, { body }: AdapterHttpResponse) {

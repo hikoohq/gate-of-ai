@@ -1,5 +1,5 @@
 import { parseOpenRouterQuota } from "../../quota-parsers.js";
-import { BaseProviderAdapter, builtinAdapterInfo, bearerOverride, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
+import { BaseProviderAdapter, builtinAdapterInfo, bearerOverride, stripSlash, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
 
 export class OpenRouterAdapter extends BaseProviderAdapter {
   constructor() {
@@ -23,11 +23,12 @@ export class OpenRouterAdapter extends BaseProviderAdapter {
   }
 
   protected override resolveModelsBase(upstreamUrl: string, protocol?: AdapterGateway["protocol"]): string {
+    if (stripSlash(upstreamUrl) === "https://openrouter.ai") return "https://openrouter.ai/api/v1";
     return super.resolveModelsBase(upstreamUrl, protocol).replace(/\/api$/, "/api/v1");
   }
 
   override async planQuotaQuery(gateway: AdapterGateway): Promise<AdapterRequestPlan | undefined> {
-    return { url: this.resolveModelsBase(gateway.upstreamUrl) + "/key", method: "GET", includeAuth: true, ...bearerOverride(gateway) };
+    return { url: this.resolveModelsBase(gateway.upstreamUrl, gateway.protocol) + "/key", method: "GET", includeAuth: true, ...bearerOverride(gateway) };
   }
 
   override async parseQuota(_gateway: AdapterGateway, { body }: AdapterHttpResponse) {
