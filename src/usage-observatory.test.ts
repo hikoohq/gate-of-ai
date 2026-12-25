@@ -198,3 +198,23 @@ test("subscription aggregation measures full duration and streaming still measur
   assert.deepEqual([stream.visibleOutputTokens, typeof stream.ttftMs, aggregated.ttftMs], [10, "number", undefined]);
   assert.equal(aggregated.tps, 10_000 / Math.max(aggregated.durationMs!, 1));
 });
+
+test("oversized Responses terminal frames record the provider usage in the ledger", async t => {
+  const response = { id: "large-response", output: [{ content: [{ text: "x".repeat(320 * 1024) }] }],
+    usage: { input_tokens: 18, output_tokens: 12, input_tokens_details: { cached_tokens: 5 },
+      output_tokens_details: { reasoning_tokens: 7 } },
+    tools: Array.from({ length: 44 }, () => ({ type: "function", name: "fixture", description: "x".repeat(1024),
+      parameters: { properties: { usage: { type: "string" } } } })) };
+  const frame = "data: " + JSON.stringify({ type: "response.completed", response }) + "\n\n";
+  const origin = await http(t, (_, res) => res.writeHead(200, { "content-type": "text/event-stream" }).end(frame));
+  const app = await oauth(t, origin);
+  app.grants.set("subscription", "first");
+  const { endpoint } = await app.issue(await app.save("subscription", provider(origin, { protocol, authMode: "subscription", subscriptionTarget: "first" })));
+  const streamed = await post(endpoint, { stream: true });
+  assert.equal(streamed.status, 200);
+  assert.equal(await streamed.text(), frame);
+  const { totalMatched, entries: [entry] } = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger", {}, ui);
+  assert.equal(totalMatched, 1);
+  assert.deepEqual([entry.error, entry.totalTokens, entry.cacheReadTokens, entry.freshInputTokens,
+    entry.reasoningTokens, entry.visibleOutputTokens], [false, 30, 5, 13, 7, 5]);
+});

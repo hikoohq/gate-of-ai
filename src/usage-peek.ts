@@ -1,6 +1,7 @@
 import { Transform } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
+import { scanResponsesFrame } from "./responses-frame.js";
 
 export interface ExtractedUsage {
   inputTokens?: number;
@@ -151,20 +152,15 @@ export function createUsagePeek(
   let lineBuf = "";
   let lineSize = 0;
   let lineOverflow = false;
-  let overflowHead = "";
-  let overflowTail = "";
+  let overflowFrame: ReturnType<typeof scanResponsesFrame> | undefined;
   let currentEvent = "";
   const terminalEvent = /^(?:response\.(?:completed|incomplete|failed)|error)$/;
-  const terminalType = /"type"\s*:\s*"(response\.(?:completed|incomplete|failed)|error)"/;
-  const inspectResponsesOverflow = () => {
-    if (protocol !== "openai-responses" || !overflowHead.startsWith("data:")) return;
-    const type = terminalEvent.test(currentEvent) ? currentEvent
-      : terminalType.exec(overflowHead)?.[1] ?? terminalType.exec(overflowTail)?.[1];
+  const handleResponsesEvent = (type: unknown, rawUsage: unknown) => {
+    if (typeof type !== "string" || !terminalEvent.test(type)) return;
     if (type === "response.failed" || type === "error") protocolError = true;
-    if (!type || type === "error") return;
+    if (type === "error") return;
     sawTerminal = true;
-    const fromTail = readUsageParts(protocol, extractTailUsageObject(overflowTail));
-    usage = mergeUsage(usage, fromTail ?? readUsageParts(protocol, extractTailUsageObject(overflowHead)));
+    usage = mergeUsage(usage, readUsageParts(protocol, rawUsage));
   };
   let jsonBytes = 0;
   let jsonOverflow = false;
@@ -200,13 +196,7 @@ export function createUsagePeek(
         usage = mergeUsage(usage, delta);
       } else if (parsed.type === "error") protocolError = true;
     } else if (protocol === "openai-responses") {
-      if (parsed.type === "response.failed" || parsed.type === "error") protocolError = true;
-      if (parsed.type === "response.completed" || parsed.type === "response.incomplete" || parsed.type === "response.failed") {
-        sawTerminal = true;
-        if (parsed.response && typeof parsed.response === "object") {
-          usage = mergeUsage(usage, readUsageParts(protocol, (parsed.response as Record<string, unknown>).usage));
-        }
-      }
+      handleResponsesEvent(parsed.type, asRecord(parsed.response)?.usage);
     } else {
       if (parsed.error) protocolError = true;
       usage = mergeUsage(usage, readUsageParts(protocol, parsed.usage));
@@ -222,18 +212,25 @@ export function createUsagePeek(
       }
       lineOverflow = true;
       if (protocol === "openai-responses") {
-        overflowHead = (lineBuf.slice(0, JSON_TAIL_WINDOW) + segment.slice(0, JSON_TAIL_WINDOW)).slice(0, JSON_TAIL_WINDOW);
-        overflowTail = lineBuf.slice(-JSON_TAIL_WINDOW);
+        const prefixMissing = Math.max(0, 5 - lineBuf.length);
+        if (lineBuf.slice(0, 5) + segment.slice(0, prefixMissing) === "data:") {
+          overflowFrame = scanResponsesFrame();
+          overflowFrame.feed(lineBuf.slice(5));
+          overflowFrame.feed(segment.slice(prefixMissing));
+        }
       }
       lineBuf = "";
-    }
-    if (protocol === "openai-responses") overflowTail = (overflowTail + segment.slice(-JSON_TAIL_WINDOW)).slice(-JSON_TAIL_WINDOW);
+    } else overflowFrame?.feed(segment);
   };
 
   const finishSseLine = () => {
-    if (lineOverflow) inspectResponsesOverflow();
+    if (lineOverflow) {
+      const result = overflowFrame?.result();
+      if (result) handleResponsesEvent(terminalEvent.test(currentEvent) ? currentEvent : result.type, result.usage);
+    }
     else handleSseLine(lineBuf.replace(/\r$/, ""));
-    lineBuf = overflowHead = overflowTail = "";
+    lineBuf = "";
+    overflowFrame = undefined;
     lineSize = 0;
     lineOverflow = false;
   };
