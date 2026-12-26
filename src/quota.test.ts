@@ -1767,6 +1767,17 @@ test("official windows preserve distinct pools and use remaining percentages", (
   assert.equal(parseOpenRouterCredits('{"data":{"total_credits":25,"total_usage":26.5}}'), -1.5);
 });
 
+test("Codex response headers preserve the reported window minutes", () => {
+  const values = parseQuotaResponseHeaders(new Headers({
+    "x-codex-primary-used-percent": "40", "x-codex-primary-window-minutes": "43200",
+    "x-codex-secondary-used-percent": "20", "x-codex-secondary-window-minutes": "1440",
+    "x-codex-extra-primary-used-percent": "10", "x-codex-extra-primary-window-minutes": "60",
+    "x-codex-extra-secondary-used-percent": "25", "x-codex-extra-secondary-window-minutes": "1",
+    "x-codex-missing-primary-used-percent": "20",
+  }), { status: 200 });
+  assert.deepEqual(values?.windows?.map(window => window.windowMinutes), [43200, 1440, 60, 1, undefined]);
+});
+
 test("deterministic quota failures replace cached balances and a real success restores freshness", async t => {
   let status = 200, body = '{"limit_remaining":42}';
   const origin = await http(t, (_req, res) => { res.writeHead(status); res.end(body); });
