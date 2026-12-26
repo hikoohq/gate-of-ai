@@ -91,6 +91,45 @@ function balanceFields({ remaining, limit, unit }: GatewayQuotaSnapshot) {
   return { ...(remaining !== undefined ? { remaining } : {}), ...(limit !== undefined ? { limit } : {}), ...(unit ? { unit } : {}) };
 }
 
+function hasStructuredMetrics({ errorKind, windows, remaining, balanceBreakdown }: GatewayQuotaSnapshot): boolean {
+  return (!errorKind || errorKind === "transient") &&
+    Boolean(windows?.length || Number.isFinite(remaining) || balanceBreakdown?.length);
+}
+
+function routeRecoveryMs({ state, resetsAt, windows = [] }: GatewayQuotaSnapshot): number {
+  const exhausted = state === "exhausted" ? windows.filter(window => classifyQuotaState({ windows: [window] }) === "exhausted") : [];
+  const windowReset = nextWindowReset(exhausted.length ? exhausted : windows, -Infinity);
+  return [resetsAt, windowReset].reduce((earliest, reset) => {
+    const time = Date.parse(reset ?? "");
+    return Number.isFinite(time) ? Math.min(earliest, time) : earliest;
+  }, Infinity);
+}
+
+function representativeRoute(routes: GatewayQuotaSnapshot[], state: GatewayQuotaState): GatewayQuotaSnapshot | undefined {
+  if (state === "unknown" || state === "unsupported") return;
+  const structured = routes.filter(hasStructuredMetrics);
+  const fresh = structured.filter(route => !route.stale && !route.errorKind);
+  const candidates = fresh.length ? fresh : structured;
+  if (state === "ok" || state === "low") return candidates[0];
+  return candidates.reduce<GatewayQuotaSnapshot | undefined>((first, route) =>
+    !first || routeRecoveryMs(route) < routeRecoveryMs(first) ? route : first, undefined);
+}
+
+function representativeFields(rep: GatewayQuotaSnapshot) {
+  const { windows, bucketsGrouped, balanceBreakdown, planLabel, paidCreditsAvailable, paidCreditsFallback, burnRate, stale } = rep;
+  return {
+    ...balanceFields(rep),
+    ...(windows && { windows }),
+    ...(bucketsGrouped !== undefined && { bucketsGrouped }),
+    ...(balanceBreakdown && { balanceBreakdown }),
+    ...(planLabel !== undefined && { planLabel }),
+    ...(paidCreditsAvailable !== undefined && { paidCreditsAvailable }),
+    ...(paidCreditsFallback !== undefined && { paidCreditsFallback }),
+    ...(burnRate && { burnRate }),
+    ...(stale && { stale }),
+  };
+}
+
 function periodicExhaustionReset(snapshot?: GatewayQuotaSnapshot): number | undefined {
   if (snapshot?.source !== "adapter-query" || snapshot.state !== "exhausted" || snapshot.remaining === 0) return;
   const blockers = quotaQueryWindows(snapshot.windows)?.filter(window => classifyQuotaState({ windows: [window] }) === "exhausted");
@@ -351,9 +390,17 @@ export class QuotaTracker {
       state = "unsupported";
       message = "所有启用路线均不支持查询余额";
     }
-    const sources = routes.filter(route => route?.state === state).map(route => route?.source);
-    const source = sources.includes("runtime-error") ? "runtime-error" : sources.includes("response-header") ? "response-header" : "adapter-query";
-    return snapshot(gateway.id, { state, message, ...(resetsAt ? { resetsAt } : {}) }, source, checkedAt);
+    const matching = routes.filter((route): route is GatewayQuotaSnapshot => route?.state === state);
+    if (state === "exhausted") {
+      const firstReset = matching.reduce((earliest, route) => Math.min(earliest, routeRecoveryMs(route)), Infinity);
+      if (Number.isFinite(firstReset)) resetsAt = new Date(firstReset).toISOString();
+    }
+    const rep = representativeRoute(matching, state);
+    const sources = matching.map(route => route.source);
+    const source = rep?.windows?.length && rep.source !== "runtime-error" ? rep.source
+      : sources.includes("runtime-error") ? "runtime-error" : sources.includes("response-header") ? "response-header" : "adapter-query";
+    const finalResetsAt = resetsAt ?? rep?.resetsAt;
+    return snapshot(gateway.id, { ...(rep && representativeFields(rep)), state, message, ...(finalResetsAt && { resetsAt: finalResetsAt }) }, source, checkedAt);
   }
 
   async getSnapshots(input: GatewayQuotaQueryInput = {}): Promise<GatewayQuotaQueryResult> {

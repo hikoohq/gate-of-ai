@@ -1,5 +1,11 @@
+import type { ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { parseOpenRouterQuota } from "../../quota-parsers.js";
 import { BaseProviderAdapter, builtinAdapterInfo, bearerOverride, stripSlash, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
+
+function normalizeOpenRouterUpstreamUrl(upstreamUrl: string): string {
+  const base = stripSlash(upstreamUrl);
+  return base === "https://openrouter.ai" || base === "https://openrouter.ai/api" ? "https://openrouter.ai/api/v1" : upstreamUrl;
+}
 
 export class OpenRouterAdapter extends BaseProviderAdapter {
   constructor() {
@@ -23,8 +29,11 @@ export class OpenRouterAdapter extends BaseProviderAdapter {
   }
 
   protected override resolveModelsBase(upstreamUrl: string, protocol?: AdapterGateway["protocol"]): string {
-    if (stripSlash(upstreamUrl) === "https://openrouter.ai") return "https://openrouter.ai/api/v1";
-    return super.resolveModelsBase(upstreamUrl, protocol).replace(/\/api$/, "/api/v1");
+    return super.resolveModelsBase(normalizeOpenRouterUpstreamUrl(upstreamUrl), protocol);
+  }
+
+  override resolveEndpoint(gateway: ProviderGateway, models = false): string {
+    return super.resolveEndpoint({ ...gateway, upstreamUrl: normalizeOpenRouterUpstreamUrl(gateway.upstreamUrl) }, models);
   }
 
   override async planQuotaQuery(gateway: AdapterGateway): Promise<AdapterRequestPlan | undefined> {

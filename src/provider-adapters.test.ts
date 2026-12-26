@@ -95,6 +95,28 @@ test("F-11 OpenRouter normalizes official roots and preserves reverse-proxy pref
     assert.equal((await adapter.planListModels(input)).url, modelsBase + "/models", upstreamUrl);
   }
 });
+
+test("OpenRouter shares the resolved inference base with models and quota on each protocol", async t => {
+  const adapter = BUILTIN_BY_ID.get("openrouter")!;
+  for (const [protocol, requestPath] of [["openai-chat", "/chat/completions"], ["openai-responses", "/responses"], ["anthropic-messages", "/messages"]] as const) {
+    await t.test(protocol, async () => {
+      const official = "https://openrouter.ai", proxy = "https://proxy.example/custom";
+      const bases = [
+        [official, official + "/api/v1"], [official + "/api/", official + "/api/v1"], [official + "/api/v1", official + "/api/v1"],
+        [proxy, proxy], [proxy + "/api", proxy + "/api"], [proxy + "/v1", proxy + "/v1"],
+      ];
+      const actual = await Promise.all(bases.map(async ([url]) => {
+        const input = gateway({ adapter: "openrouter", protocol, upstreamUrl: url });
+        return [upstreamUrl(input), upstreamUrl(input, true), (await adapter.planListModels(input)).url, (await adapter.planQuotaQuery!(input))?.url];
+      }));
+      assert.deepEqual(actual, bases.map(([, base]) => {
+        const resolved = protocol === "anthropic-messages" && !base.endsWith("/v1") ? base + "/v1" : base;
+        return [resolved + requestPath, resolved + "/models", resolved + "/models", resolved + "/key"];
+      }));
+    });
+  }
+});
+
 test("OpenCode Go normalizes vendor bases and retains session, auth and legacy quota routing", async () => {
   const adapter = new OpenCodeGoAdapter();
   for (const suffix of ["/google/v1beta", "/google/v1", "/google", "/openai/v1", "/openai", "/anthropic/v1", "/anthropic", "/v1beta", "/v1"]) {

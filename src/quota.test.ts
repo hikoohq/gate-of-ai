@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setImmediate as turn, setTimeout as delay } from "node:timers/promises";
 import { classifyQuotaState, primaryQuotaWindowKey, quotaAlertDedupKey, VortexError, type HarnessModelEndpoint } from "@hikoo-core/ai-law-contracts";
-import { validateGateway, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
+import { isProviderGateway, validateGateway, type Gateway, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { BUILTIN_BY_ID } from "./adapter-presets.js";
 import { AdapterRegistry } from "./adapters.js";
 import { Gateways } from "./gateways.js";
@@ -16,7 +16,7 @@ import { PLUGIN_ID, usesOpenCodeGoQuota, type GatewayListItem, type GatewayModel
   type GatewayQuotaQueryResult, type GatewayQuotaSnapshot } from "./contract.js";
 import { apiKey, group, http, json, post, provider, routeFixtureHttps, setup, ui } from "./gateway.test.js";
 import { parseQuotaResponseHeaders } from "./quota-headers.js";
-import { parseDeepSeekQuota, parseMiniMaxQuota, parseMoonshotQuota, parseOpenRouterCredits, parseOpenRouterQuota, parseStepFunQuota } from "./quota.js";
+import { parseDeepSeekQuota, parseMiniMaxQuota, parseMoonshotQuota, parseOpenRouterCredits, parseOpenRouterQuota, parseStepFunQuota, QuotaTracker } from "./quota.js";
 import { upstreamHeaders } from "./upstream.js";
 import { BurnRateHistory, smartResetRank } from "./quota-analysis.js";
 import { oauth, protocol as subscriptionProtocol } from "./test/subscription-fixture.js";
@@ -1136,6 +1136,116 @@ test("group quota tracks only observed routes, preserves health on failures, and
   const checkedAt = (await quotas(app, ["a", "b"])).map((quota) => quota.checkedAt).sort().at(-1);
   assert.ok(checkedAt);
   assert.deepEqual([aggregate.checkedAt, (await app.get("group")).quota?.checkedAt], [checkedAt, checkedAt]);
+});
+
+test("group quota returns one representative route while keeping group state and reset information", async t => {
+  const app = await setup(t);
+  for (const id of ["first", "second"]) await app.save(id, provider(`https://${id}.example/v1`), { apiKey });
+  await app.save("group", group(["first", "second"]));
+  await app.save("single", group(["first"]));
+  const routes = new Map<string, GatewayQuotaSnapshot>();
+  const getSnapshot = QuotaTracker.prototype.getSnapshot;
+  t.mock.method(QuotaTracker.prototype, "getSnapshot", function (this: QuotaTracker, ...args: Parameters<typeof getSnapshot>) {
+    return routes.get(args[0].id) ?? getSnapshot.apply(this, args);
+  });
+  const checkedAt = "2026-12-01T00:00:00.000Z", early = "2026-12-01T01:00:00.000Z", late = "2026-12-01T02:00:00.000Z";
+  const setRoutes = (first: Partial<GatewayQuotaSnapshot>, second: Partial<GatewayQuotaSnapshot>) => {
+    for (const [id, values] of [["first", first], ["second", second]] as const) {
+      routes.set(id, { gatewayId: id, scope: "gateway", scopeId: id, source: "adapter-query", checkedAt, state: "unknown", ...values });
+    }
+  };
+  const read = async (id = "group") => (await quotas(app, [id]))[0];
+  const windows = [
+    { key: "5h", usedPercent: 20, windowMinutes: 300 }, { key: "7d", usedPercent: 30, windowMinutes: 10080 },
+    { key: "30d", usedPercent: 40, windowMinutes: 43200 },
+  ];
+  const zero = { state: "exhausted", remaining: 0, unit: "usd" } as const;
+
+  await t.test("a healthy route supplies 5h, 7d and 30d windows after the first route exhausts", async () => {
+    setRoutes(zero, { state: "ok", windows, bucketsGrouped: false, planLabel: "Fixture", paidCreditsAvailable: true, paidCreditsFallback: false,
+      burnRate: { percentPerHour: 5, confidence: "high" }, message: "provider only", consoleUrl: "https://second.example/balance" });
+    assert.deepEqual(await read(), { gatewayId: "group", scope: "gateway", scopeId: "group", checkedAt: "", source: "adapter-query",
+      state: "ok", message: "1/2 条路线额度正常（1 条已耗尽）", windows, bucketsGrouped: false, planLabel: "Fixture",
+      paidCreditsAvailable: true, paidCreditsFallback: false, burnRate: { percentPerHour: 5, confidence: "high" } });
+  });
+
+  await t.test("periodic recovery outranks a hard zero balance and retains the window source", async () => {
+    const exhaustedWindows = [{ ...windows[0], usedPercent: 100, resetsAt: late }, { ...windows[1], resetsAt: early }];
+    setRoutes({ ...zero, source: "runtime-error" }, { state: "exhausted", windows: exhaustedWindows });
+    let quota = await read();
+    assert.deepEqual([quota.state, quota.message, quota.resetsAt, quota.windows, quota.source, quota.remaining],
+      ["exhausted", "全部 2 条启用路线额度已耗尽", late, exhaustedWindows, "adapter-query", undefined]);
+    const earlierWindows = [{ ...windows[2], usedPercent: 100, resetsAt: early }];
+    setRoutes({ state: "exhausted", windows: earlierWindows }, { state: "exhausted", windows: exhaustedWindows });
+    quota = await read();
+    assert.deepEqual([quota.resetsAt, quota.windows], [early, earlierWindows]);
+  });
+
+  await t.test("a faster unstructured throttled route still supplies the group reset", async () => {
+    setRoutes({ state: "rate_limited", resetsAt: early }, { state: "rate_limited", resetsAt: late, windows });
+    const quota = await read();
+    assert.deepEqual([quota.state, quota.resetsAt, quota.windows], ["rate_limited", early, windows]);
+    setRoutes({ state: "rate_limited", resetsAt: late, windows: [{ ...windows[0], resetsAt: early }] },
+      { state: "rate_limited", resetsAt: late, windows });
+    assert.deepEqual((await read()).windows, [{ ...windows[0], resetsAt: early }]);
+  });
+
+  await t.test("fresh balances win and stale structured balances remain usable", async () => {
+    const breakdown = [{ label: "Balance", amount: 1, unit: "cny" }] as const;
+    const balance = { state: "low", remaining: 1, limit: 20, unit: "cny", balanceBreakdown: [...breakdown] } satisfies Partial<GatewayQuotaSnapshot>;
+    const stale = { state: "low", remaining: 0.5, unit: "usd", stale: true, errorKind: "transient" } as const;
+    setRoutes(stale, balance);
+    let quota = await read();
+    assert.deepEqual([quota.state, quota.remaining, quota.limit, quota.unit, quota.balanceBreakdown, quota.stale, quota.errorKind],
+      ["low", 1, 20, "cny", [...breakdown], undefined, undefined]);
+    setRoutes(stale, { ...balance, errorKind: "auth" });
+    quota = await read();
+    assert.deepEqual([quota.remaining, quota.stale, quota.errorKind], [0.5, true, undefined]);
+    setRoutes({ ...zero, source: "response-header" }, zero);
+    assert.deepEqual([(await read()).remaining, (await read("single")).remaining], [0, 0]);
+  });
+
+  await t.test("unknown and unstructured route data keep the group summary without display metrics", async () => {
+    setRoutes({ state: "ok" }, { state: "ok", remaining: Infinity });
+    assert.deepEqual(await read(), { gatewayId: "group", scope: "gateway", scopeId: "group", checkedAt: "", source: "adapter-query",
+      state: "ok", message: "2/2 条路线额度正常" });
+    setRoutes({ state: "unknown", windows }, { state: "unsupported", remaining: 0 });
+    const quota = await read();
+    assert.deepEqual([quota.state, quota.remaining, quota.windows], ["unknown", undefined, undefined]);
+  });
+});
+
+test("a changed representative window is published as a group quota event", async t => {
+  const clock = Date.parse("2026-12-01T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: clock });
+  let tracker: QuotaTracker | undefined;
+  let catalog: Map<string, Gateway> | undefined;
+  const setCatalog = QuotaTracker.prototype.setCatalog;
+  t.mock.method(QuotaTracker.prototype, "setCatalog", function (this: QuotaTracker, current: Map<string, Gateway>) {
+    tracker = this;
+    catalog = current;
+    setCatalog.call(this, current);
+  });
+  const app = await setup(t);
+  for (const id of ["first", "second"]) await app.save(id, provider(`https://${id}.example/v1`), { apiKey });
+  await app.save("group", group(["first", "second"]));
+  await quotas(app, ["group"]);
+  const first = catalog?.get("first"), second = catalog?.get("second");
+  assert.ok(tracker && first && second && isProviderGateway(first) && isProviderGateway(second));
+  const headers = (usage: number) => new Headers({
+    "anthropic-ratelimit-unified-5h-utilization": String(usage),
+    "anthropic-ratelimit-unified-5h-reset": new Date(clock + 3_600_000).toISOString(),
+  });
+  const published: GatewayQuotaSnapshot[] = [];
+  app.events.on(quotaTopic, ({ gatewayId, snapshot }) => { if (gatewayId === "group" && snapshot.state === "ok") published.push(snapshot); });
+  tracker.observeHeaders(first, headers(1), 402);
+  tracker.observeHeaders(second, headers(0.2), 200);
+  t.mock.timers.tick(10_001);
+  tracker.observeHeaders(second, headers(0.3), 200);
+  assert.deepEqual(published.map(row => [row.message, row.windows?.[0].usedPercent]), [
+    ["1/2 条路线额度正常（1 条已耗尽）", 20], ["1/2 条路线额度正常（1 条已耗尽）", 30],
+  ]);
+  assert.deepEqual(published.at(-1), (await quotas(app, ["group"]))[0]);
 });
 
 test("upstream throttling preserves queried balances and expires independently of hard quota failure", async (t) => {
