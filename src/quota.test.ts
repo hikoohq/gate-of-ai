@@ -5,7 +5,10 @@ import type { ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setImmediate as turn, setTimeout as delay } from "node:timers/promises";
-import { classifyQuotaState, primaryQuotaWindowKey, quotaAlertDedupKey, VortexError, type HarnessModelEndpoint } from "@hikoo-core/ai-law-contracts";
+import {
+  classifyQuotaState, computeQuotaLinearForecast, primaryQuotaWindowKey, quotaAlertDedupKey, QUOTA_BALANCE_SERIES_KEY, VortexError,
+  type HarnessModelEndpoint,
+} from "@hikoo-core/ai-law-contracts";
 import { isProviderGateway, validateGateway, type Gateway, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { BUILTIN_BY_ID } from "./adapter-presets.js";
 import { AdapterRegistry } from "./adapters.js";
@@ -16,7 +19,10 @@ import { PLUGIN_ID, usesOpenCodeGoQuota, type GatewayListItem, type GatewayModel
   type GatewayQuotaQueryResult, type GatewayQuotaSnapshot } from "./contract.js";
 import { apiKey, group, http, json, post, provider, routeFixtureHttps, setup, ui } from "./gateway.test.js";
 import { parseQuotaResponseHeaders } from "./quota-headers.js";
-import { parseDeepSeekQuota, parseMiniMaxQuota, parseMoonshotQuota, parseOpenRouterCredits, parseOpenRouterQuota, parseStepFunQuota, QuotaTracker } from "./quota.js";
+import {
+  parseDeepSeekQuota, parseMiniMaxQuota, parseMoonshotQuota, parseOpenCodeGoQuota, parseOpenRouterCredits,
+  parseOpenRouterQuota, parseStepFunQuota, QuotaTracker, type QuotaValues,
+} from "./quota.js";
 import { upstreamHeaders } from "./upstream.js";
 import { BurnRateHistory, smartResetRank } from "./quota-analysis.js";
 import { oauth, protocol as subscriptionProtocol } from "./test/subscription-fixture.js";
@@ -48,6 +54,117 @@ function nextQuota(app: App, id: string, match: (snapshot: GatewayQuotaSnapshot)
     app.events.on(quotaTopic, receive);
   });
 }
+
+function captureHeaderObserver(t: TestContext) {
+  let tracker: QuotaTracker | undefined;
+  let catalog: Map<string, Gateway> | undefined;
+  const setCatalog = QuotaTracker.prototype.setCatalog;
+  t.mock.method(QuotaTracker.prototype, "setCatalog", function (this: QuotaTracker, gateways: Map<string, Gateway>) {
+    tracker = this;
+    catalog = gateways;
+    setCatalog.call(this, gateways);
+  });
+  return (id: string, headers: Record<string, string>, status = 200) => {
+    const gateway = catalog?.get(id);
+    assert.ok(tracker && gateway && isProviderGateway(gateway));
+    tracker.observeHeaders(gateway, new Headers(headers), status);
+  };
+}
+
+test("gateway forecasts isolate OpenCode Go query and inference windows and restore balance history", async t => {
+  const start = Date.UTC(2026, 10, 1), minute = 60_000;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  let rolling = 10, balance = 60, queryCount = 0, balanceCount = 0;
+  let resetsAt = new Date(start + 3 * minute).toISOString();
+  const observeHeaders = captureHeaderObserver(t);
+  const upstream = QuotaTracker.prototype as unknown as { query(id: string): Promise<{ values: QuotaValues }> };
+  t.mock.method(upstream, "query", async (id: string) => {
+    if (id === "go") {
+      queryCount++;
+      return { values: parseOpenCodeGoQuota({
+        status: 200, headers: {}, body: JSON.stringify({ usage: { rolling: { percent: rolling, resetsAt } } }),
+      }) };
+    }
+    assert.equal(id, "wallet");
+    balanceCount++;
+    return { values: parseOpenRouterQuota(JSON.stringify({ limit_remaining: balance })) };
+  });
+  const app = await setup(t);
+  await app.save("go", provider("https://opencode.ai/inference/go/openai/v1", {
+    adapter: "opencode-go", authMode: undefined, authHeader: "x-api-key", authPrefix: "",
+  }), { apiKey });
+  const wallet = openRouter("https://openrouter.ai/api/v1");
+  await app.save("wallet", wallet, { apiKey });
+  const published = new Map<string, GatewayQuotaSnapshot>();
+  app.events.on(quotaTopic, ({ gatewayId, snapshot }) => published.set(gatewayId, snapshot));
+  await quotas(app, ["go", "wallet"], true);
+
+  t.mock.timers.tick(minute / 2);
+  observeHeaders("go", { "anthropic-ratelimit-unified-5h-utilization": "0.70" });
+  assert.deepEqual((await quotas(app, ["go"]))[0].sampleHistory?.["5h"].points, [{ t: start, v: 10 }]);
+
+  t.mock.timers.tick(minute / 2);
+  rolling = 20;
+  balance = 50;
+  const [periodic, absolute] = await quotas(app, ["go", "wallet"], true);
+  assert.deepEqual(periodic.sampleHistory?.["5h"].points, [{ t: start, v: 10 }, { t: start + minute, v: 20 }]);
+  assert.deepEqual(absolute.sampleHistory?.[QUOTA_BALANCE_SERIES_KEY].points, [{ t: start, v: 60 }, { t: start + minute, v: 50 }]);
+  const periodPrediction = computeQuotaLinearForecast({ series: periodic.sampleHistory?.["5h"], currentUsedPercent: rolling,
+    resetsAt, lookback: "1h", nowMs: Date.now() });
+  const balancePrediction = computeQuotaLinearForecast({ series: absolute.sampleHistory?.[QUOTA_BALANCE_SERIES_KEY],
+    currentRemaining: balance, lookback: "1h", nowMs: Date.now() });
+  assert.deepEqual([periodPrediction.rateText, periodPrediction.etaText, balancePrediction.rateText, balancePrediction.etaText],
+    ["600%/H", "8M", "$600/H", "5M"]);
+  assert.deepEqual(published.get("go")?.sampleHistory, periodic.sampleHistory);
+
+  await app.restart();
+  assert.deepEqual((await quotas(app, ["go", "wallet"])).map(row => row.sampleHistory), [periodic.sampleHistory, absolute.sampleHistory]);
+  const cached = await cacheRows(app);
+  assert.deepEqual(cached.go.headerSnapshot?.sampleHistory?.["5h"].points, [{ t: start + minute / 2, v: 70 }]);
+  if (process.platform !== "win32") assert.equal((await stat(cachePath(app))).mode & 0o777, 0o600);
+  t.mock.timers.tick(2 * minute);
+  assert.equal((await quotas(app, ["go"]))[0].windows?.[0].resetElapsed, true);
+  rolling = 0;
+  resetsAt = new Date(Date.now() + 5 * 60 * minute).toISOString();
+  const [rolled] = await quotas(app, ["go"], true);
+  assert.deepEqual(rolled.sampleHistory?.["5h"].points, [{ t: start + 3 * minute, v: 0 }]);
+  assert.equal(computeQuotaLinearForecast({ series: rolled.sampleHistory?.["5h"], currentUsedPercent: 0,
+    lookback: "1h", nowMs: Date.now() }).etaText, "--");
+
+  await app.save("wallet", wallet, { apiKey: "rotated-key" });
+  assert.equal((await quotas(app, ["wallet"]))[0].sampleHistory, undefined);
+  await app.call("gateways.delete", { id: "go" }, ui);
+  assert.deepEqual(await cacheRows(app), {});
+  assert.deepEqual([queryCount, balanceCount], [3, 2]);
+});
+
+test("response-header forecasts sample only windows measured by a successful response", async t => {
+  const start = Date.UTC(2026, 10, 1), minute = 60_000, resetsAt = new Date(start + 60 * minute).toISOString();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const observeHeaders = captureHeaderObserver(t);
+  const app = await setup(t);
+  await app.save("headers", provider("https://fixture.invalid/v1"));
+  await quotas(app, ["headers"]);
+  observeHeaders("headers", {
+    "anthropic-ratelimit-unified-5h-utilization": "0.15", "anthropic-ratelimit-unified-5h-reset": resetsAt,
+    "anthropic-ratelimit-unified-7d-utilization": "0.20", "anthropic-ratelimit-unified-7d-reset": resetsAt,
+  });
+  t.mock.timers.tick(minute);
+  observeHeaders("headers", {
+    "anthropic-ratelimit-unified-7d-utilization": "0.40", "anthropic-ratelimit-unified-7d-reset": resetsAt,
+  });
+  const [measured] = await quotas(app, ["headers"]);
+  assert.deepEqual(measured.sampleHistory?.["5h"].points, [{ t: start, v: 15 }]);
+  assert.deepEqual(measured.sampleHistory?.["7d"].points, [{ t: start, v: 20 }, { t: start + minute, v: 40 }]);
+
+  t.mock.timers.tick(minute);
+  observeHeaders("headers", {
+    "anthropic-ratelimit-unified-5h-utilization": "0.90", "anthropic-ratelimit-unified-5h-reset": resetsAt, "retry-after": "30",
+  }, 429);
+  assert.deepEqual((await quotas(app, ["headers"]))[0].sampleHistory, measured.sampleHistory);
+  await app.restart();
+  assert.deepEqual((await quotas(app, ["headers"]))[0].sampleHistory, measured.sampleHistory);
+});
 
 test("reopens private quota snapshots and retains reset cycles without restoring health", { timeout: 5000 }, async t => {
   const start = Date.parse("2026-12-01T00:00:00Z");

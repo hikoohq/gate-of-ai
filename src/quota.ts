@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  QUOTA_AUTO_REFRESH_ONLINE_MS, classifyQuotaState, isPeriodicQuotaWindow, isVortexError, projectExpiredPeriodicWindow,
+  QUOTA_AUTO_REFRESH_ONLINE_MS, QUOTA_BALANCE_SERIES_KEY, classifyQuotaState, isPeriodicQuotaWindow, isVortexError,
+  projectExpiredPeriodicWindow, quotaWindowSeriesKey,
 } from "@hikoo-core/ai-law-contracts";
 import { isProviderGateway, type Gateway, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { proxyCredentialSecrets } from "@hikoo-core/ai-tide-core/net";
@@ -16,7 +17,9 @@ import { isOpenRouterManagementGateway, type Gateways } from "./gateways.js";
 import type { HealthTracker } from "./health.js";
 import { isUnifiedQuotaRejected, isWindowActive, parseQuotaResponseHeaders, quotaNumber, SHORT_WINDOW_KEYS } from "./quota-headers.js";
 import { BurnRateHistory, smartResetRank } from "./quota-analysis.js";
-import { cleanText, mergePeriodicHeaderWindows, QuotaSnapshotStore, quotaFingerprint, quotaValuesSchema, skipsAutomaticQuota } from "./quota-store.js";
+import {
+  cleanText, mergePeriodicHeaderWindows, QuotaSnapshotStore, quotaFingerprint, quotaValuesSchema, safeQuotaWindows, skipsAutomaticQuota,
+} from "./quota-store.js";
 import { parseOpenRouterCredits, quotaBody, quotaQueryWindows, type QuotaValues } from "./quota-parsers.js";
 import { validateConsoleUrl, type ConsoleGateway } from "./provider-adapters/base.js";
 import { regionalConsoleUrl } from "./provider-adapters/declarative.js";
@@ -89,6 +92,20 @@ function snapshot(
 
 function balanceFields({ remaining, limit, unit }: GatewayQuotaSnapshot) {
   return { ...(remaining !== undefined ? { remaining } : {}), ...(limit !== undefined ? { limit } : {}), ...(unit ? { unit } : {}) };
+}
+
+function mergedSampleHistory(
+  observed: GatewayQuotaSnapshot,
+  result: GatewayQuotaSnapshot | undefined,
+  subscriptions: GatewayQuotaSnapshot["windows"],
+): GatewayQuotaSnapshot["sampleHistory"] {
+  const queryKeys = new Set(subscriptions?.map(quotaWindowSeriesKey));
+  if (result?.remaining !== undefined) queryKeys.add(QUOTA_BALANCE_SERIES_KEY);
+  const entries = [
+    ...Object.entries(observed.sampleHistory ?? {}).filter(([key]) => !queryKeys.has(key)),
+    ...Object.entries(result?.sampleHistory ?? {}).filter(([key]) => queryKeys.has(key)),
+  ];
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 function hasStructuredMetrics({ errorKind, windows, remaining, balanceBreakdown }: GatewayQuotaSnapshot): boolean {
@@ -294,33 +311,39 @@ export class QuotaTracker {
     const subscriptions = result?.source === "adapter-query" && !result.errorKind &&
       gateway && usesOpenCodeGoQuota(gateway) ? result.windows : undefined;
     const mergeWindows = (headers?: QuotaValues["windows"]) => subscriptions?.length
-      ? [...subscriptions, ...(headers ?? []).filter(window => !subscriptions.some(primary => primary.key === window.key))]
+      ? [...subscriptions, ...(headers ?? []).filter(window => !subscriptions.some(primary => quotaWindowSeriesKey(primary) === quotaWindowSeriesKey(window)))]
       : headers;
+    const sampleHistory = observed && mergedSampleHistory(observed, result, subscriptions);
     if (health.status === "exhausted") {
       const exhausted = result?.state === "exhausted" ? result : runtimeSnapshot(id, health, result);
-      const resetsAt = observed?.resetsAt ?? exhausted.resetsAt;
-      const windows = mergeWindows(observed?.windows);
-      return observed ? { ...exhausted, ...(windows && { windows }), ...(resetsAt ? { resetsAt } : {}),
-        checkedAt: observed.checkedAt > exhausted.checkedAt ? observed.checkedAt : exhausted.checkedAt } : exhausted;
+      if (!observed) return exhausted;
+      const resetsAt = observed.resetsAt ?? exhausted.resetsAt;
+      const windows = mergeWindows(observed.windows);
+      const { sampleHistory: _history, ...quota } = exhausted;
+      return { ...quota, ...(windows && { windows }), ...(resetsAt ? { resetsAt } : {}), ...(sampleHistory && { sampleHistory }),
+        checkedAt: observed.checkedAt > exhausted.checkedAt ? observed.checkedAt : exhausted.checkedAt };
     }
     if (!observed) return result;
     const rateLimited = observed.state === "rate_limited";
     const hardReset = header?.hardLimit && header.snapshot.resetsAt;
     const state: GatewayQuotaState = rateLimited ? "rate_limited" : hardReset && Date.parse(hardReset) > nowMs
       ? "exhausted" : observed.windows?.length ? classifyQuotaState(observed) : "ok";
-    const current = { ...observed, state,
+    const { sampleHistory: _headerHistory, ...observedQuota } = observed;
+    const current = { ...observedQuota, state, ...(sampleHistory && { sampleHistory }),
       ...(rateLimited ? { resetsAt: new Date(rateLimitUntil).toISOString() } : {}) };
     if (result?.source !== "adapter-query") return current;
+    const { sampleHistory: _queryHistory, ...queryQuota } = result;
     if (subscriptions?.length) {
       const windows = mergeWindows(observed.windows);
-      return { ...result, windows, state: statePriority[result.state] > statePriority[state] ? result.state : state,
+      return { ...queryQuota, windows, state: statePriority[result.state] > statePriority[state] ? result.state : state,
+        ...(sampleHistory && { sampleHistory }),
         resetsAt: current.resetsAt ?? result.resetsAt,
         checkedAt: current.checkedAt > result.checkedAt ? current.checkedAt : result.checkedAt };
     }
     const balance = balanceFields(result);
     const hasBalance = Object.keys(balance).length > 0;
     if (!rateLimited && !hasBalance && result.state === "unknown" && result.checkedAt >= observed.checkedAt) {
-      return { ...result, ...(observed.windows ? { windows: observed.windows } : {}),
+      return { ...queryQuota, ...(observed.windows ? { windows: observed.windows } : {}), ...(sampleHistory && { sampleHistory }),
         ...(!result.resetsAt && observed.resetsAt ? { resetsAt: observed.resetsAt } : {}) };
     }
     const resetsAt = current.resetsAt ?? (hasBalance ? result.resetsAt : undefined);
@@ -545,12 +568,13 @@ export class QuotaTracker {
     const windows = mergePeriodicHeaderWindows(previous?.windows, observed.windows);
     const resetsAt = observed.resetsAt ??
       (hardLimit || observed.state === "rate_limited" ? undefined : nextWindowReset(windows, nowMs));
-    this.headerResults.set(gatewayId, { snapshot: {
-      ...observed, ...(windows && { windows }), ...(resetsAt && { resetsAt }),
-    }, status, hardLimit, freshWindows: observed.windows });
     if ((status ?? 200) < 400 && !hardLimit) {
-      this.store.recordHeaders(fingerprint, observed, nowMs, secrets);
+      this.store.recordHeaders(fingerprint, observed, nowMs, status !== undefined && status >= 200 && status < 300, secrets);
     }
+    const sampleHistory = this.store.get(gatewayId)?.headerSnapshot?.sampleHistory;
+    this.headerResults.set(gatewayId, { snapshot: {
+      ...observed, ...(windows && { windows }), ...(resetsAt && { resetsAt }), ...(sampleHistory && { sampleHistory }),
+    }, status, hardLimit, freshWindows: observed.windows });
     if (status !== undefined && status >= 200 && status < 300) this.trackBurnRate(observed, nowMs);
     const next = this.providerSnapshot(gatewayId, true, nowMs, gateway);
     if (!next) return;
@@ -646,6 +670,7 @@ export class QuotaTracker {
       && previous.errorKind === next.errorKind && previous.stale === next.stale
       && (!includeTimestamp || previous.checkedAt === next.checkedAt)
       && isDeepStrictEqual(previous.balanceBreakdown, next.balanceBreakdown)
+      && isDeepStrictEqual(previous.sampleHistory, next.sampleHistory)
       && isDeepStrictEqual(previous.burnRate, next.burnRate) && isDeepStrictEqual(previous.windows, next.windows)) return false;
     this.published.set(next.gatewayId, next);
     this.events.emit("quota.changed", { gatewayId: next.gatewayId, snapshot: next });
@@ -761,8 +786,7 @@ export class QuotaTracker {
         message: safeMessage((message ?? "本次余额查询失败。") + "显示上次成功查询的余额。", secrets) });
       return true;
     }
-    const safeWindows = windows?.filter(({ key, group }) =>
-      cleanText(key, secrets) === key && (!group || cleanText(group, secrets) === group));
+    const safeWindows = safeQuotaWindows(windows, secrets);
     const deterministicErr = Boolean(values.errorKind && values.errorKind !== "transient");
     let next = snapshot(id, {
       ...values,
@@ -771,6 +795,8 @@ export class QuotaTracker {
       ...(safeWindows?.length && { windows: safeWindows }),
     }, result.runtimeError ? "runtime-error" : "adapter-query", deterministicErr ? cached?.checkedAt : undefined);
     this.store.recordQuery(fingerprint, next, secrets);
+    const sampleHistory = this.store.get(id)?.snapshot?.sampleHistory;
+    if (sampleHistory && next.source === "adapter-query" && !next.errorKind) next = { ...next, sampleHistory };
     if (next.errorKind) {
       if (next.errorKind !== "transient") this.headerResults.delete(id);
       this.results.set(id, next);
