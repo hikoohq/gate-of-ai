@@ -105,6 +105,36 @@ test("gateway usage feed is priced and read-only for Core and host", async t => 
   assert.deepEqual(await readUsageFiles(), before);
 });
 
+test("W2-23 the Gateway Feed preserves the same priced buckets across actual ledger eviction", async t => {
+  const app = await setup(t), recordId = "original-turn", groupId = "pool";
+  const midnight = shiftDays(new Date(), 0).getTime();
+  const store = new UsageStore(app.home);
+  const capture = { gatewayId: "primary", groupId, recordId, model: "gpt-5", error: false };
+  for (const [offset, providerId, protocol, inputTokens, outputTokens] of [
+    [-1100, "primary", "openai-chat", 250_000, 20_000],
+    [-300, "primary", "openai-responses", 150_000, 10_000],
+    [200, "secondary", "openai-chat", 600_000, 70_000],
+  ] as const) store.record({ ...capture, gatewayId: providerId, protocol, usage: { inputTokens, outputTokens } }, new Date(midnight + offset));
+  await store.dispose();
+  const check = async (stage: string, remaining: number, ledgerSize: number) => {
+    await app.restart();
+    const { totals } = await app.call<GatewayUsageSummary>("gateway.usage.summary", { range: "7d", recordId });
+    const feed = await app.call<GatewayUsageFeed>("gateway.usage.feed");
+    const buckets = feed.buckets.filter(row => row.recordId === recordId);
+    const actual = [totals.requests, totals.totalTokens, totals.estimatedCostUsd, buckets.length,
+      feed.recentLedger.filter(row => row.recordId === recordId).length, feed.recentLedger.length];
+    t.diagnostic(`${stage} requests/tokens/USD/buckets/live/original ring size ${JSON.stringify(actual)}`);
+    assert.deepEqual(actual, [3, 1_100_000, 2.25, 3, remaining, ledgerSize]);
+  };
+  await check("before", 3, 3);
+  const later = new UsageStore(app.home);
+  await later.load();
+  for (let i = 0; i < 3001; i++) later.record({ ...capture, recordId: "later-turns", usage: { inputTokens: 1, outputTokens: 0 } },
+    new Date(midnight + 1000 + i));
+  await later.dispose();
+  await check("after", 0, 3000);
+});
+
 test("hourly retention, heatmap, budget and exports agree after reopening usage", async t => {
   const { home } = await setup(t), store = new UsageStore(home), now = new Date(), yesterday = shiftDays(now, -1), old = shiftDays(now, -8);
   const entry = { gatewayId: "test", model: "gpt-5", error: false, usage: { inputTokens: 1_000_000, outputTokens: 0 } };

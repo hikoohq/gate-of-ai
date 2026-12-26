@@ -100,6 +100,105 @@ test("only successful group rescues count, including priority cooldown bypass", 
 });
 
 const rates = (inputPerM: number) => ({ inputPerM, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0 });
+
+test("W2-24 ledger, budget, reports and Feed keep the price recorded before gateway deletion and reuse", async t => {
+  const app = await setup(t), gatewayId = "pricing-history", model = "qwen3";
+  const local = provider("http://127.0.0.1:11434/v1", { defaultModel: model, adapter: "ollama" });
+  const remote = provider("https://fixture.example.test/v1", { defaultModel: model, authMode: "api-key" });
+  const request = async (document: ReturnType<typeof provider>) => {
+    const store = new UsageStore(app.home);
+    await store.load();
+    store.record({ gatewayId, model, error: false, pricingGateway: validateGateway(gatewayId, document),
+      usage: { inputTokens: 1_000_000, outputTokens: 0 } });
+    await store.dispose();
+    await app.restart();
+  };
+  const summary = () => app.call<GatewayUsageSummary>("gateway.usage.summary");
+  const ledger = () => app.call<GatewayUsageLedgerResult>("gateway.usage.ledger");
+  const feed = () => app.call<GatewayUsageFeed>("gateway.usage.feed", {}, { callerKind: "plugin", callerId: "vortex.core" });
+  const price = (row: { priceSource?: string; estimatedCostUsd: number | null; unpricedRequests?: number }) =>
+    [row.priceSource, row.estimatedCostUsd, row.unpricedRequests];
+  await app.save(gatewayId, local);
+  await app.call("gateway.usage.budget.save", { dailyUsd: 0.01 }, ui);
+  await request(local);
+  const checkFree = async (stage: string) => {
+    const { totals, rows, budgetStatus } = await summary();
+    const [entry] = (await ledger()).entries, { buckets, recentLedger } = await feed();
+    const actual = { totals: [totals.estimatedCostUsd, totals.requests], row: price(rows[0]!), ledger: price(entry!),
+      buckets: buckets.map(price), detail: recentLedger.map(price), budget: [budgetStatus.todayUsd, budgetStatus.alertLevel] };
+    t.diagnostic(`${stage} ${JSON.stringify(actual)}`);
+    const free = ["ollama-free", 0, 0];
+    assert.deepEqual(actual, { totals: [0, 1], row: free, ledger: free, buckets: [free], detail: [free], budget: [0, "none"] });
+    for (const format of ["json", "csv", "markdown"] as const) {
+      const { content } = await app.call<GatewayUsageReportResult>("gateway.usage.report", { format }, ui);
+      if (format === "json") assert.equal(JSON.parse(content).totals.estimatedCostUsd, 0);
+      else if (format === "markdown") assert.match(content, /^- 等效 API 费用（约 USD） 0$/m);
+      else {
+        const [heading, overall] = content.split("\r\n");
+        const column = heading!.split(",").indexOf('"等效 API 费用（约 USD）"');
+        assert.equal(overall!.split(",")[column], "0");
+      }
+    }
+    assert.ok([entry!, buckets[0]!, recentLedger[0]!].every(row => !("localFree" in row)));
+  };
+  await checkFree("before delete");
+  await app.restart();
+  await app.call("gateways.delete", { id: gatewayId }, ui);
+  await app.restart();
+  await checkFree("after delete and reload");
+
+  await app.save(gatewayId, remote, { apiKey });
+  await checkFree("after recreating same ID as paid");
+  await request(remote);
+  const paidPrices = (await feed()).buckets.map(price).sort();
+  t.diagnostic("same-ID historical buckets " + JSON.stringify(paidPrices));
+  assert.deepEqual(paidPrices, [["default", 1.2, 0], ["ollama-free", 0, 0]]);
+  await app.save(gatewayId, local);
+  await request(local);
+  assert.deepEqual((await feed()).buckets.map(price).sort(), paidPrices);
+
+  for (const unitPrice of [0, 2]) {
+    await app.call("gateway.pricing.save", { rules: [{ gatewayId, ...rates(unitPrice) }] }, ui);
+    const entries = (await ledger()).entries.map(price);
+    t.diagnostic(`custom $${unitPrice}/M ${JSON.stringify(entries)}`);
+    assert.deepEqual(entries, Array(3).fill(["custom", unitPrice, 0]));
+  }
+});
+
+test("W2-24 service distinguishes absent usage from a known request without a price", async t => {
+  const app = await setup(t);
+  const scenarios = [["missing-usage", undefined], ["unknown-model", { inputTokens: 123, outputTokens: 4 }]] as const;
+  const store = new UsageStore(app.home);
+  for (const [id, usage] of scenarios) store.record({ gatewayId: id, model: id, error: false, usage });
+  await store.dispose();
+  await app.restart();
+  for (const [id, usage] of scenarios) {
+    const { totals } = await app.call<GatewayUsageSummary>("gateway.usage.summary", { gatewayId: id });
+    const { entries: [row] } = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger", { gatewayId: id });
+    const actual = [totals.totalTokens, totals.usageKnownRequests, totals.usageUnknownRequests, row?.priceSource, row?.estimatedCostUsd, row?.unpricedRequests];
+    t.diagnostic(`${id} tokens/known/unknown/source/USD/unpriced ${JSON.stringify(actual)}`);
+    assert.deepEqual(actual, usage === undefined ? [null, 0, 1, "unpriced", null, 0] : [127, 1, 0, "unpriced", null, 1]);
+  }
+});
+
+test("W2-24 a proxied Ollama request stays free after deleting the live gateway", async t => {
+  const origin = await http(t, (_, res) => json(res, { id: "ollama-fixture", model: "qwen3", choices: [],
+    usage: { prompt_tokens: 1_000_000, completion_tokens: 0 } }));
+  const app = await setup(t), id = "local-ollama";
+  await app.call("gateway.usage.budget.save", { dailyUsd: 0.01 }, ui);
+  const { endpoint } = await app.issue(await app.save(id, provider(origin, { adapter: "ollama", defaultModel: "qwen3" })));
+  const response = await post(endpoint, { model: "qwen3", messages: [{ role: "user", content: "fixture" }] });
+  const body = await response.text();
+  assert.equal(response.status, 200, body);
+  await app.restart();
+  await app.call("gateways.delete", { id }, ui);
+  const { totals, budgetStatus } = await app.call<GatewayUsageSummary>("gateway.usage.summary", { gatewayId: id });
+  const { entries: [entry] } = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger", { gatewayId: id });
+  const actual = [totals.requests, totals.totalTokens, entry?.priceSource, entry?.estimatedCostUsd, budgetStatus.todayUsd, budgetStatus.alertLevel];
+  t.diagnostic("proxied Ollama after restart and deletion " + JSON.stringify(actual));
+  assert.deepEqual(actual, [1, 1_000_000, "ollama-free", 0, 0, "none"]);
+});
+
 test("price precedence, mapped buckets, and all three aggregation axes agree", async (t) => {
   const { home } = await setup(t);
   const bucket = { gatewayId: "remote", model: "alias", groupId: "pool", upstreamModel: "anthropic/claude-sonnet-4",

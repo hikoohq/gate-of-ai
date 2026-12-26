@@ -12,11 +12,11 @@ import type {
 import type { UsageRecordInput } from "./usage.js";
 
 export function resolveBucketPrice(
-  bucket: Pick<UsageRecordInput, "gatewayId" | "upstreamModel" | "billing"> & { model: string },
+  bucket: Pick<UsageRecordInput, "gatewayId" | "upstreamModel" | "billing" | "localFree"> & { model: string },
   rules: readonly GatewayCustomPriceRule[] | undefined,
   gateway?: Gateway,
 ) {
-  const isLocalFree = gateway && isProviderGateway(gateway) && isLocalUsageFree(gateway);
+  const isLocalFree = bucket.localFree ?? Boolean(gateway && isProviderGateway(gateway) && isLocalUsageFree(gateway));
   return resolveEffectiveModelPrice({ ...bucket, isLocalFree }, rules);
 }
 

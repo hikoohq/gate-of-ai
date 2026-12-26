@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { USAGE_RETENTION_DAYS } from "@hikoo-core/ai-law-contracts";
+import { isLocalUsageFree, USAGE_RETENTION_DAYS } from "@hikoo-core/ai-law-contracts";
+import { isProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { SerialQueue } from "@hikoo-core/ai-tide-core";
 import { redactSecrets } from "./adapter-http.js";
 import type { GatewayUsageErrorKind, GatewayUsageLedgerEntry } from "./contract.js";
@@ -14,6 +15,7 @@ export interface StoredUsageEntry extends GatewayUsageLedgerEntry {
   usageKnown?: true;
   hasCacheRead?: true;
   hasCacheWrite?: true;
+  localFree?: boolean;
 }
 
 export const entryInputTokens = (entry: GatewayUsageLedgerEntry) =>
@@ -46,6 +48,9 @@ export function createUsageEntry(
   const billing = input.accountId !== undefined ? "subscription" : input.billing;
   const protocol = input.protocol === "openai-chat" || input.protocol === "openai-responses" || input.protocol === "anthropic-messages"
     ? input.protocol : undefined;
+  const gateway = input.pricingGateway;
+  const localFree = typeof input.localFree === "boolean" ? input.localFree
+    : gateway && isProviderGateway(gateway) ? isLocalUsageFree(gateway) : undefined;
   return {
     id, ts: now.toISOString(), source: "gateway",
     gatewayId: text(input.gatewayId), groupId: text(input.groupId), targetId: text(input.targetId),
@@ -56,6 +61,7 @@ export function createUsageEntry(
     workspacePath: text(input.workspacePath, 1024), protocol,
     model: text(input.model) ?? "(unknown)", upstreamModel: text(input.upstreamModel),
     billing: billing === "subscription" || billing === "api" ? billing : undefined,
+    ...(localFree !== undefined && { localFree }),
     httpStatus, error: input.error === true, errorKind: input.error ? errorKind(httpStatus, errorCode) : undefined,
     errorCode, failoverAttempts: nonNegInt(input.failoverAttempts) || undefined, failoverSaved: input.failoverSaved || undefined,
     freshInputTokens: known ? usage.freshInputTokens ?? 0 : 0,

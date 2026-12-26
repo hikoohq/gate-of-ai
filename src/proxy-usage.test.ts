@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import type { GatewayUsageFeed, HarnessModelEndpoint } from "@hikoo-core/ai-law-contracts";
+import { parseProxyImport } from "@hikoo-core/ai-tide-core/net";
 import type { GatewayQuotaQueryResult, GatewayUsageLedgerResult, GatewayUsageSummary } from "./contract.js";
 import { apiKey, http, json, loopback, post, provider, setup, ui } from "./gateway.test.js";
 import { proxySecretKey, resolveSubscriptionRedirect, SettingsStore } from "./settings.js";
@@ -149,4 +150,30 @@ test("Subscription redirects enforce destination checks and release each respons
   });
   await assert.rejects(settings.importNetworkNodes({ url: start }), { code: "UNAVAILABLE", message: /Too many/ });
   assert.deepEqual([requested, destroyed], [6, 6]);
+});
+
+test("W2-30 Base64 JSON and YAML subscriptions reach the parser even when only TLS SOCKS5 is present", async t => {
+  const settings = new SettingsStore({
+    async callCapability<T>(_capability: string, method: string, input?: Record<string, unknown>) {
+      assert.equal(method, "network.nodes.importParse");
+      const { nodes, skippedUnsupported } = parseProxyImport(String(input?.raw));
+      return { nodes: nodes.map(({ node }) => node), skippedUnsupported } as T;
+    },
+    listCapabilities: () => [], listCapabilityProviders: () => [], emitEvent() {}, onEvent: () => () => undefined,
+  });
+  const password = "fixture-node-secret";
+  for (const key of ["proxies", "nodes", "listeners"]) {
+    const node = { type: key === "listeners" ? "socks" : "socks5", server: "proxy.example.test", port: 1080, username: "fixture", password };
+    const item = JSON.stringify({ ...node, tls: true });
+    for (const doc of [JSON.stringify({ [key]: [{ ...node, tls: true }] }), key + ":\n  - " + item, "{" + key + ": [" + item + "]}"]) {
+      const actual = await settings.importNetworkNodes({ raw: Buffer.from(doc).toString("base64") });
+      t.diagnostic(`${key} skipped ${JSON.stringify(actual.skippedUnsupported)}`);
+      assert.deepEqual(actual.nodes, []);
+      assert.deepEqual(actual.skippedUnsupported.map(row => row.reasonCode), ["KERNEL_PROTOCOL_UNSUPPORTED"]);
+      assert.doesNotMatch(JSON.stringify(actual), new RegExp(password));
+    }
+    const plain = await settings.importNetworkNodes({ raw: Buffer.from(JSON.stringify({ [key]: [{ ...node, tls: false }] })).toString("base64") });
+    assert.equal(plain.nodes.length, 1);
+    assert.deepEqual(plain.skippedUnsupported, []);
+  }
 });

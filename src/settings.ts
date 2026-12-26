@@ -221,7 +221,8 @@ export class SettingsStore {
       const encoded = text.replace(/\s+/g, "");
       if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(encoded)) {
         const decoded = Buffer.from(encoded.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
-        if (decoded.includes("://") || decoded.includes("proxies:") || /(?:^|\n)\S+:\d{1,5}:[^:\r\n]*:.+/.test(decoded)) {
+        if (decoded.includes("://") || /(?:^|[{,"'\s])(?:proxies|nodes|listeners)\s*["']?\s*:/.test(decoded) ||
+          /(?:^|\n)\S+:\d{1,5}:[^:\r\n]*:.+/.test(decoded)) {
           return parse(decoded);
         }
       }

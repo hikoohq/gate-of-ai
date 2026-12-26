@@ -35,6 +35,7 @@ export interface UsageRecordInput extends UsageAttribution {
   durationMs?: number;
   secrets?: ReadonlyArray<string | undefined>;
   pricingGateway?: Gateway;
+  localFree?: boolean;
   usage?: ExtractedUsage;
 }
 
@@ -61,6 +62,7 @@ type UsageBucket = UsageAttribution & UsageCounts & {
   upstreamModel?: string;
   billing?: UsageRecordInput["billing"];
   protocol?: UsageRecordInput["protocol"];
+  localFree?: boolean;
 };
 
 // Index hours by provider/group within each day so the existing scoped reset removes their historical heatmap counts.
@@ -214,17 +216,17 @@ function usageFacets(buckets: Iterable<UsageBucket>, labels: UsageLabels, gatewa
 function bucketKey(b: UsageBucket): string {
   return JSON.stringify([b.date, b.hour, b.gatewayId, b.groupId, b.model, b.upstreamModel, b.billing ?? "api",
     b.targetId, b.workspaceId, b.workspacePath, b.identityId, b.memberId, b.protocol, b.accountId, b.externalKeyId,
-    b.secretaryId, b.recordId]);
+    b.secretaryId, b.recordId, b.localFree]);
 }
 
 function bucketFor(entry: StoredUsageEntry): UsageBucket {
   const date = new Date(entry.ts);
   const { gatewayId, groupId, model, upstreamModel, billing, targetId, workspaceId, workspacePath, identityId, memberId, protocol,
-    accountId, accountLabel, externalKeyId, externalKeyName, secretaryId, recordId } = entry;
+    accountId, accountLabel, externalKeyId, externalKeyName, secretaryId, recordId, localFree } = entry;
   return {
     date: localDateKey(date), hour: date.getHours(), gatewayId: gatewayId ?? "", groupId, model, upstreamModel, billing,
     targetId, workspaceId, workspacePath, identityId, memberId, protocol, accountId, accountLabel, externalKeyId, externalKeyName,
-    secretaryId, recordId,
+    secretaryId, recordId, localFree,
     ...entryCounts(entry),
   };
 }
@@ -242,6 +244,7 @@ function readBucket(item: Partial<UsageBucket>): UsageBucket | undefined {
     secretaryId: optionalString(item.secretaryId), recordId: optionalString(item.recordId),
     accountId, accountLabel: optionalString(item.accountLabel),
     externalKeyId: optionalString(item.externalKeyId), externalKeyName: optionalString(item.externalKeyName),
+    localFree: typeof item.localFree === "boolean" ? item.localFree : undefined,
     protocol: item.protocol === "openai-chat" || item.protocol === "openai-responses" || item.protocol === "anthropic-messages" ? item.protocol : undefined,
     ...counts(item),
   };
@@ -316,7 +319,7 @@ function priceBucket(b: UsageBucket, context: UsageContext, gateway = context.ga
 type PricedBucket = ReturnType<typeof priceBucket>;
 
 function pricedLedgerEntry(entry: StoredUsageEntry, { priceSource, cost, unpricedRequests }: PricedBucket): GatewayUsageLedgerEntry {
-  const { usageKnown: _known, hasCacheRead: _read, hasCacheWrite: _write, ...row } = entry;
+  const { usageKnown: _known, hasCacheRead: _read, hasCacheWrite: _write, localFree: _localFree, ...row } = entry;
   return { ...row, priceSource, unpricedRequests, estimatedCostUsd: cost?.estimatedCostUsd ?? null,
     cacheSavedUsd: cost?.cacheSavedUsd ?? null };
 }
@@ -515,10 +518,11 @@ export class UsageStore {
     const oldest = localDateKey(from);
     const buckets: GatewayUsageFeed["buckets"] = [];
     let earliestGatewayBucketMs: number | undefined;
-    for (const { protocol: _protocol, ...bucket } of this.buckets.values()) {
+    for (const bucket of this.buckets.values()) {
       if (bucket.date < oldest) continue;
       const { priceSource, cost, unpricedRequests } = priceBucket(bucket, pricingContext);
-      buckets.push({ ...bucket, source: "gateway", priceSource, unpricedRequests,
+      const { protocol: _protocol, localFree: _localFree, ...publicBucket } = bucket;
+      buckets.push({ ...publicBucket, source: "gateway", priceSource, unpricedRequests,
         estimatedCostUsd: cost?.estimatedCostUsd ?? null, cacheSavedUsd: cost?.cacheSavedUsd ?? null });
       const start = dateStart(bucket.date);
       earliestGatewayBucketMs = Math.min(earliestGatewayBucketMs ?? start, start);
