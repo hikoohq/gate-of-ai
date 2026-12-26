@@ -1,5 +1,5 @@
 import type { ProviderErrorClassification, ProviderModelListParseResult } from "@hikoo-core/ai-law-contracts";
-import { extractErrorSummary } from "../../adapter-http.js";
+import { extractErrorSummary, isHardQuotaExhaustedText, parseRetryAfterMs } from "../../adapter-http.js";
 import { BaseProviderAdapter, builtinAdapterInfo, stripSlash, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
 import { normalizeRemoteModels, readOpenAiStyleCatalog } from "../catalog-parse.js";
 
@@ -35,32 +35,35 @@ export class GoogleGeminiAdapter extends BaseProviderAdapter {
   }
 
   override async classifyError(gateway: AdapterGateway, status: number, headers: Headers, bodySnippet: string): Promise<ProviderErrorClassification> {
-  const base = await super.classifyError(gateway, status, headers, bodySnippet);
-  const summary = extractErrorSummary(bodySnippet);
-  const errStatus = (summary.status ?? summary.code ?? "").toUpperCase();
-  const violations = (summary.quotaViolations ?? []).join(" ");
-  if (errStatus === "RESOURCE_EXHAUSTED") {
-  const dailyOrHard = /perday|daily|free_tier|billing|limit:\s*0/i.test(violations + " " + (summary.message ?? ""));
-  if (dailyOrHard) {
-    return { kind: "quota_exhausted", retryable: true, message: summary.message?.slice(0, 240) || "Google Gemini 每日或账户配额已耗尽。" };
-  }
-  return {
-    kind: "rate_limited",
-    retryable: true,
-    retryAfterMs: base.retryAfterMs ?? summary.retryAfterMs,
-    message: summary.message?.slice(0, 240) || "Google Gemini 触发速率限制，请稍后重试。",
-  };
-  }
-  if (errStatus === "FAILED_PRECONDITION") {
-  return {
-    kind: "client_error",
-    retryable: false,
-    message: "Google Gemini 当前区域不支持该请求（FAILED_PRECONDITION），请检查出口节点或区域设置。",
-  };
-  }
-  if (errStatus === "API_KEY_INVALID" || errStatus === "PERMISSION_DENIED" || errStatus === "UNAUTHENTICATED") {
-  return { kind: "auth_error", retryable: false, message: base.message };
-  }
-  return base;
+    const base = await super.classifyError(gateway, status, headers, bodySnippet);
+    const summary = extractErrorSummary(bodySnippet);
+    const errStatus = (summary.status ?? summary.code ?? "").toUpperCase();
+    const message = summary.message?.slice(0, 240);
+    if (errStatus === "RESOURCE_EXHAUSTED" || status === 429) {
+      const combined = [summary.code, summary.type, summary.message, ...(summary.quotaViolations ?? [])].filter(Boolean).join(" ");
+      const zeroLimit = /\blimit:\s*0\b/i.test(combined);
+      const longPeriod = /per[_-\s]*day|\bdaily\b|\brpd\b|\btpd\b|per[_-\s]*month|\bmonthly\b/i.test(combined);
+      const needsBilling = /\bbilling\s+(?:account|not\s+enabled|disabled|required|closed|delinquent)\b|\benable\s+billing\b|\bspending\s+cap\b/i.test(combined);
+      if (zeroLimit || longPeriod || needsBilling || isHardQuotaExhaustedText(combined)) {
+        return { kind: "quota_exhausted", retryable: true, message: message || "Google Gemini 每日或账户配额已耗尽。" };
+      }
+      return {
+        kind: "rate_limited",
+        retryable: true,
+        retryAfterMs: parseRetryAfterMs(headers) ?? summary.retryAfterMs ?? base.retryAfterMs,
+        message: message || "Google Gemini 触发速率限制，请稍后重试。",
+      };
+    }
+    if (errStatus === "FAILED_PRECONDITION") {
+      return {
+        kind: "client_error",
+        retryable: false,
+        message: "Google Gemini 当前区域不支持该请求（FAILED_PRECONDITION），请检查出口节点或区域设置。",
+      };
+    }
+    if (errStatus === "API_KEY_INVALID" || errStatus === "PERMISSION_DENIED" || errStatus === "UNAUTHENTICATED") {
+      return { kind: "auth_error", retryable: false, message: base.message };
+    }
+    return base;
   }
 }

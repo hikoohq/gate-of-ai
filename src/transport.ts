@@ -6,7 +6,7 @@ import { constants as zlibConstants, createBrotliDecompress, createGunzip, creat
 import { openProxyConnection, ProxyAuthenticationError, ProxyConnectError, stripIpv6Brackets, type ResolvedProxyConfig } from "@hikoo-core/ai-tide-core/net";
 
 export const CONNECT_TIMEOUT_MS = 14_800;
-const ERROR_SNIPPET_BYTE_LIMIT = 32 * 1024;
+export const ERROR_SNIPPET_BYTE_LIMIT = 32 * 1024;
 
 export interface UpstreamHttpResponse {
   status: number;

@@ -1,5 +1,5 @@
 import type { IncomingHttpHeaders, ServerResponse } from "node:http";
-import { PassThrough, type Transform } from "node:stream";
+import { PassThrough, Readable, type Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isVortexError, type GatewayRemoteModel, type ProviderErrorClassification } from "@hikoo-core/ai-law-contracts";
 import { effectiveGatewayAuth, type GatewayProtocol, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
@@ -7,23 +7,26 @@ import { proxyCredentialSecrets, type ResolvedProxyConfig } from "@hikoo-core/ai
 import {
   createSecretRedactor,
   defaultClassifyHttpError,
+  extractErrorSummary,
   includeJsonEscapes,
   redactSecrets,
   sanitizeAdapterPlan,
   sanitizeResponseHeadersForAdapter,
 } from "./adapter-http.js";
-import type { AdapterRegistry, AdapterRequestPlan, ResolvedProviderAdapter } from "./adapters.js";
+import { classifyWithAdapter, type AdapterRegistry, type AdapterRequestPlan, type ResolvedProviderAdapter } from "./adapters.js";
 import { createResponsesAffinityPeek } from "./affinity.js";
 import type { GatewayModelListResult, GatewayTestResult } from "./contract.js";
 import type { GatewayProviderClassification } from "./health.js";
 import { createSseBridgeTransform, translateJsonResponse } from "./protocol-bridge.js";
 import { object, protocolError, readUsage } from "./protocol-content.js";
-import { builtinAdapterFor } from "./provider-adapters/index.js";
+import { BUILTIN_BY_ID, builtinAdapterFor } from "./provider-adapters/index.js";
 import { resolveProviderEndpoint } from "./provider-adapters/base.js";
+import { isMiniMaxGateway, miniMaxBusinessErrorPrefix } from "./provider-adapters/providers/minimax.js";
 import { parseQuotaResponseHeaders } from "./quota-headers.js";
 import {
   blockRedirect,
   dispatchUpstreamRequest,
+  ERROR_SNIPPET_BYTE_LIMIT,
   readBoundedBody,
   UpstreamDispatchError,
   type ErrorPrefixRead,
@@ -56,7 +59,6 @@ export const MODEL_LIST_INCOMPLETE = "GATEWAY_MODEL_LIST_INCOMPLETE";
 
 const BRIDGED_JSON_BYTE_LIMIT = 64 * 1024 * 1024;
 const PROBE_BYTE_LIMIT = 64 * 1024;
-const ERROR_SNIPPET_BYTE_LIMIT = 32 * 1024;
 const MODEL_LIST_PAGE_BYTE_LIMIT = 2 * 1024 * 1024;
 const MODEL_LIST_TOTAL_BYTE_LIMIT = 4 * 1024 * 1024;
 const MODEL_LIST_MAX_PAGES = 10;
@@ -99,17 +101,60 @@ export async function classifyUpstreamError(
   return { classified, code: errorCodeFromClassification(classified) };
 }
 
+const businessErrorStatus = {
+  quota_exhausted: 402,
+  rate_limited: 429,
+  auth_error: 401,
+  upstream_error: 502,
+  client_error: 400,
+} as const;
+
+export function miniMaxErrorClassifier(
+  gateway: ProviderGateway, response: UpstreamHttpResponse, secrets: ReadonlyArray<string | undefined>,
+  resolveAdapter: () => ResolvedProviderAdapter | undefined | Promise<ResolvedProviderAdapter | undefined>,
+) {
+  if (response.status !== 200 || response.headers.get("content-type")?.toLowerCase().includes("text/event-stream")) return;
+  if (!isMiniMaxGateway(gateway)) return;
+  return async (text: string, truncated = false) => {
+    const resolved = gateway.adapter ? await resolveAdapter() : undefined;
+    const adapter = resolved && resolved.info.source !== "builtin" ? resolved : BUILTIN_BY_ID.get("minimax")!;
+    const snippet = truncated && !adapter.isExternal ? miniMaxBusinessErrorPrefix(text) ?? text : text;
+    const classified: GatewayProviderClassification = await classifyWithAdapter(adapter, gateway, response.status, response.headers, snippet, secrets);
+    if (classified.kind !== "ok") {
+      return { classified, status: businessErrorStatus[classified.kind], code: errorCodeFromClassification(classified) };
+    }
+  };
+}
+
+export function replayUpstreamPrefix(upstream: UpstreamHttpResponse, read: ErrorPrefixRead): UpstreamHttpResponse {
+  async function* chunks() {
+    if (read.prefix.length) yield read.prefix;
+    if (read.interrupted) throw upstream.body.errored ?? new UpstreamStreamInterruptedError("Upstream stream interrupted.", false);
+    if (read.rest) yield* read.rest;
+  }
+  return { ...upstream, body: Readable.from(chunks(), { objectMode: false }) };
+}
+
+export type UpstreamErrorResponse = UpstreamHttpResponse & {
+  businessError?: { protocol: GatewayProtocol; code: string; message?: string };
+};
+
 export async function relayErrorResponse(
-  upstream: UpstreamHttpResponse,
+  upstream: UpstreamErrorResponse,
   errRead: ErrorPrefixRead,
   res: ServerResponse,
   secrets?: ReadonlyArray<string | undefined>,
   clientProtocol?: GatewayProtocol,
 ): Promise<void> {
-  if (clientProtocol) {
+  const { businessError } = upstream;
+  const errorProtocol = clientProtocol ?? businessError?.protocol;
+  if (errorProtocol) {
     let detail: unknown;
     try { detail = object(JSON.parse(errRead.text))?.error; } catch { /* Upstream error may be plain text. */ }
-    const body = protocolError(clientProtocol, detail ?? { message: `Upstream request failed (${upstream.status}).` });
+    const message = `Upstream request failed (${upstream.status}).`;
+    const body = protocolError(errorProtocol, detail ?? (businessError
+      ? { code: businessError.code, message: businessError.message ?? extractErrorSummary(errRead.text).message ?? message }
+      : { message }));
     errRead.rest?.destroy();
     upstream.destroy();
     copyUpstreamHeaders({ ...upstream, decompressed: true }, res, secrets);
@@ -305,7 +350,7 @@ export async function relayModelResponse(
     return { usage: readUsage(protocol, response.usage), ...(response.error ? { errorCode: UPSTREAM_STREAM_FAILED } : {}) };
   }
 
-  const usage = createUsagePeek(protocol, contentType, firstToken);
+  const usage = createUsagePeek(protocol, contentType, firstToken, isMiniMaxGateway(gateway));
   const peeks = [usage.transform];
   if (secrets) peeks.push(createSecretRedactor(secrets));
   if (protocol === "openai-responses" && options.rememberResponseId) {
@@ -438,8 +483,8 @@ function isValidProbeApiResponse(
 
 function describeProbeHttpError(
   status: number, headers: Headers, bodySnippet: string, sentCredential: boolean,
+  classified = defaultClassifyHttpError(status, headers, bodySnippet),
 ): { code: string; message: string; authRejected?: true } {
-  const classified = defaultClassifyHttpError(status, headers, bodySnippet);
   const code = errorCodeFromClassification(classified);
   if (classified.kind === "quota_exhausted") {
     return {
@@ -599,12 +644,23 @@ export async function probeUpstream(
     if (subscription) {
       if (!await probeSubscriptionResponse(response))
         return result(false, UPSTREAM_INVALID_RESPONSE, "接口地址未返回有效的模型响应，请检查接口配置后重试。");
-    } else if (!isValidProbeApiResponse(response, await readBoundedBody(response, PROBE_BYTE_LIMIT), requireChatCompletion)) {
-      return result(
-        false,
-        UPSTREAM_INVALID_RESPONSE,
-        "接口地址返回的不是模型 API 内容（可能是普通网页）。请检查「接口地址」是否填写正确，通常需要包含 /v1 等接口路径。",
-      );
+    } else {
+      const probeBody = await readBoundedBody(response, PROBE_BYTE_LIMIT);
+      const classifyBusinessError = miniMaxErrorClassifier(gateway, response, secrets, () => modelListAdapter);
+      const prefix = probeBody.buffer.subarray(0, ERROR_SNIPPET_BYTE_LIMIT);
+      const businessError = await classifyBusinessError?.(prefix.toString("utf8"), probeBody.truncated || prefix.length < probeBody.bytes);
+      if (businessError) {
+        const fail = describeProbeHttpError(businessError.status, response.headers, probeBody.text, sentCredential, businessError.classified);
+        if (modelUsed === undefined && fail.authRejected) verificationMode = "models-auth";
+        return result(false, fail.code, fail.message, fail.authRejected);
+      }
+      if (!isValidProbeApiResponse(response, probeBody, requireChatCompletion)) {
+        return result(
+          false,
+          UPSTREAM_INVALID_RESPONSE,
+          "接口地址返回的不是模型 API 内容（可能是普通网页）。请检查「接口地址」是否填写正确，通常需要包含 /v1 等接口路径。",
+        );
+      }
     }
     if (modelUsed !== undefined) {
       authVerified = sentCredential;

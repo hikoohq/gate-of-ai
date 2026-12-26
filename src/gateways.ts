@@ -805,6 +805,7 @@ export class Gateways {
         params.model?.trim() || undefined,
         params.requireChatCompletion,
         params.protocol,
+        this.adapters,
       );
     }
     const proxyInput = {

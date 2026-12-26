@@ -111,3 +111,95 @@ test("a timeout awaiting headers after sending the body is terminal on the route
   assert.equal(mixed.httpStatus, undefined);
   assert.equal(mixed.errorCode, "GATEWAY_UPSTREAM_TIMEOUT");
 });
+
+test("M-24 a model group fails over after three same-route retries for a pre-header disconnect", { timeout: 5_000 }, async t => {
+  const hits: string[] = [];
+  const origin = await http(t, (req, res) => {
+    const route = req.url!.split("/")[1];
+    req.resume();
+    req.on("end", () => {
+      hits.push(route);
+      if (route === "primary") req.socket.destroy();
+      else json(res, { route });
+    });
+  });
+  const app = await setup(t);
+  await app.save("primary", provider(origin + "/primary"));
+  await app.save("backup", provider(origin + "/backup"));
+  const { endpoint } = await app.issue(await app.save("failover", group(["primary", "backup"])));
+  const response = await post(endpoint, { messages: [{ role: "user", content: "sent body" }] });
+  const body = await response.json();
+  t.diagnostic(JSON.stringify({ status: response.status, hits }));
+  assert.deepEqual([response.status, body, hits], [200, { route: "backup" }, ["primary", "primary", "primary", "primary", "backup"]]);
+});
+
+test("M-24 client cancellation and a partial stream never dispatch to the backup", { timeout: 5_000 }, async t => {
+  const hits: string[] = [];
+  let bodyReceived!: () => void;
+  const awaitingHeaders = new Promise<void>(resolve => { bodyReceived = resolve; });
+  let dropStream!: () => void;
+  const origin = await http(t, (req, res) => {
+    const route = req.url!.split("/")[1];
+    req.resume();
+    req.on("end", () => {
+      hits.push(route);
+      if (route === "cancel") bodyReceived();
+      else if (route === "stream") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+        dropStream = () => res.destroy();
+      } else json(res, { route });
+    });
+  });
+  const app = await setup(t);
+  for (const id of ["cancel", "stream", "backup"]) await app.save(id, provider(origin + "/" + id));
+  const { endpoint: cancel } = await app.issue(await app.save("cancel-group", group(["cancel", "backup"])));
+  const controller = new AbortController();
+  const response = fetch(cancel.baseUrl + "/chat/completions", {
+    method: "POST", headers: { authorization: "Bearer " + cancel.apiKey }, body: "{}", signal: controller.signal,
+  });
+  const aborted = assert.rejects(response, { name: "AbortError" });
+  await awaitingHeaders;
+  controller.abort();
+  await aborted;
+  const inFlight = async () => (await app.call<GatewayRuntimeStatus>("gateway.status")).inFlight;
+  for (let i = 0; i < 50 && await inFlight(); i++) await delay(10);
+  assert.equal(await inFlight(), 0);
+  assert.equal((await app.get("cancel")).health.consecutiveFailures, 0);
+
+  const { endpoint: stream } = await app.issue(await app.save("stream-group", group(["stream", "backup"])));
+  const streamed = await post(stream, { stream: true });
+  assert.equal(streamed.status, 200);
+  const reader = streamed.body!.getReader();
+  assert.match(Buffer.from((await reader.read()).value!).toString(), /partial/);
+  dropStream();
+  await assert.rejects(reader.read());
+  assert.deepEqual(hits, ["cancel", "stream"]);
+});
+
+test("M-24 a non-virtual headers timeout and previous_response_id affinity remain terminal", { timeout: 10_000 }, async t => {
+  const hits: string[] = [];
+  let drop = false;
+  const origin = await http(t, (req, res) => {
+    const route = req.url!.split("/")[1];
+    req.resume();
+    req.on("end", () => {
+      hits.push(route);
+      if (route === "timeout") return;
+      if (route === "pinned" && drop) req.socket.destroy();
+      else json(res, { id: route === "pinned" ? "resp_pinned" : "resp_backup" });
+    });
+  });
+  const app = await setup(t);
+  const protocol = "openai-responses";
+  await app.save("timeout", provider(origin + "/timeout", { protocol, timeoutMs: 5_000 }));
+  await app.save("pinned", provider(origin + "/pinned", { protocol }));
+  await app.save("backup", provider(origin + "/backup", { protocol }));
+  const { endpoint: timed } = await app.issue(await app.save("timeout-group", group(["timeout", "backup"], { protocol })));
+  const { endpoint: pinned } = await app.issue(await app.save("pinned-group", group(["pinned", "backup"], { protocol })));
+  await expectError(await post(timed, { input: "sent body" }), 504, "GATEWAY_UPSTREAM_TIMEOUT");
+  assert.deepEqual(await (await post(pinned, { input: "start" })).json(), { id: "resp_pinned" });
+  drop = true;
+  await expectError(await post(pinned, { input: "continue", previous_response_id: "resp_pinned" }), 502, "GATEWAY_UPSTREAM_UNAVAILABLE");
+  assert.deepEqual(hits, ["timeout", "pinned", "pinned", "pinned", "pinned", "pinned"]);
+});

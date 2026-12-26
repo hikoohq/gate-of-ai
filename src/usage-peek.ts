@@ -1,6 +1,7 @@
 import { Transform } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
+import { baseRespStatusCode } from "./adapter-http.js";
 import { scanResponsesFrame } from "./responses-frame.js";
 
 export interface ExtractedUsage {
@@ -17,6 +18,11 @@ const JSON_FULL_PARSE_LIMIT = 256 * 1024;
 const JSON_TAIL_WINDOW = 32 * 1024;
 const SSE_MAX_LINE_BYTES = 64 * 1024;
 const RESPONSES_MAX_SSE_LINE_BYTES = 256 * 1024;
+
+function hasBusinessError(response: Record<string, unknown>): boolean {
+  const code = baseRespStatusCode(response);
+  return code !== undefined && code !== "0";
+}
 
 export function nonNegInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
@@ -138,6 +144,7 @@ export function createUsagePeek(
   protocol: GatewayProtocol,
   contentType: string,
   onFirstToken?: (at: number) => void,
+  recognizeMiniMaxErrors = false,
 ) {
   const lower = contentType.toLowerCase();
   const isSse = lower.includes("text/event-stream");
@@ -186,6 +193,7 @@ export function createUsagePeek(
       parsed = value as Record<string, unknown>;
     } catch { return; }
 
+    if (recognizeMiniMaxErrors && hasBusinessError(parsed)) protocolError = true;
     if (firstTokenAt === undefined && hasStreamToken(protocol, parsed)) markFirstToken();
     if (protocol === "anthropic-messages") {
       if (parsed.type === "message_start" && parsed.message && typeof parsed.message === "object") {
@@ -273,7 +281,7 @@ export function createUsagePeek(
         if (!jsonOverflow && jsonChunks.length > 0) {
           try {
             const parsed = JSON.parse(Buffer.concat(jsonChunks).toString("utf8")) as Record<string, unknown>;
-            if (parsed?.error) protocolError = true;
+            if (parsed && (parsed.error || (recognizeMiniMaxErrors && hasBusinessError(parsed)))) protocolError = true;
             usage = readUsageParts(protocol, parsed?.usage);
           } catch { /* non-JSON or malformed */ }
           jsonChunks.length = 0;

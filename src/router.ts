@@ -17,8 +17,8 @@ import type { QuotaTracker } from "./quota.js";
 import {
   resolveRouteModel, routeSupportsModel, sendGroupError, writeJsonError, type GroupRouteContext, type RouteAttemptSummary,
 } from "./router-helpers.js";
-import type { ErrorPrefixRead, UpstreamHttpResponse } from "./transport.js";
-import { relayErrorResponse } from "./upstream.js";
+import type { ErrorPrefixRead } from "./transport.js";
+import { relayErrorResponse, type UpstreamErrorResponse } from "./upstream.js";
 import type { UsageRecordInput, UsageStore } from "./usage.js";
 
 export { NON_RETRYABLE_STATUSES };
@@ -27,7 +27,7 @@ export { resolveRouteModel, routeSupportsModel, type GroupRouteContext, type Rou
 const DEFAULT_COOLDOWN_MS = 60_000;
 
 interface PendingRetryableError {
-  upstream: UpstreamHttpResponse;
+  upstream: UpstreamErrorResponse;
   errRead: ErrorPrefixRead;
   code: string;
   diagBase: Omit<GatewayDiagnosticEntry, "ts" | "latencyMs">;
@@ -461,7 +461,7 @@ export class GatewayRouter {
             upstreamOrigin: result.diagBase.upstreamOrigin,
             logicalModel: result.diagBase.logicalModel, upstreamModel: result.diagBase.upstreamModel,
           };
-          if (canFailoverMore && result.canFailover) continue;
+          if (canFailoverMore && !clientSignal.aborted && result.canFailover) continue;
           break;
         } finally {
           if (acquiredProbe) this.health.releaseHalfOpenProbe(targetId);

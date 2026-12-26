@@ -10,13 +10,13 @@ import { translateRequestBody } from "./protocol-bridge.js";
 import type { QuotaTracker } from "./quota.js";
 import {
   blockRedirect, CONNECT_TIMEOUT_MS, dispatchUpstreamRequest, readErrorPrefix,
-  UpstreamDispatchError, type ErrorPrefixRead, type UpstreamHttpResponse,
+  UpstreamDispatchError, type ErrorPrefixRead,
 } from "./transport.js";
 import {
-  classifyUpstreamError, dispatchWithSubscriptionRefresh, relayModelResponse, streamFailure,
+  classifyUpstreamError, dispatchWithSubscriptionRefresh, miniMaxErrorClassifier, relayModelResponse, replayUpstreamPrefix, streamFailure,
   UPSTREAM_QUOTA_EXHAUSTED, UPSTREAM_RATE_LIMITED, UPSTREAM_REDIRECT, UPSTREAM_TIMEOUT, UPSTREAM_UNAVAILABLE,
   UpstreamStreamInterruptedError, upstreamHeaders, upstreamRequestBody, upstreamUrl,
-  type RefreshAccessToken,
+  type RefreshAccessToken, type UpstreamErrorResponse,
 } from "./upstream.js";
 import type { UsageAttribution, UsageRecordInput } from "./usage.js";
 
@@ -110,7 +110,7 @@ export type RouteAttemptResult =
     }
   | {
       kind: "http_error";
-      upstream: UpstreamHttpResponse;
+      upstream: UpstreamErrorResponse;
       errRead: ErrorPrefixRead;
       code: string;
       canSwitchRoute: boolean;
@@ -256,7 +256,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
     delete usageOutcome.httpStatus;
     delete usageOutcome.errorCode;
     try {
-      const upstream = await dispatchWithSubscriptionRefresh(
+      let upstream: UpstreamErrorResponse = await dispatchWithSubscriptionRefresh(
         (token) => {
           if (!isLeaseActive()) throw unauthorized("The local gateway token was revoked.");
           return dispatchUpstreamRequest({
@@ -290,9 +290,16 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
         return { kind: "redirect", httpStatus: upstream.status, code: UPSTREAM_REDIRECT, message: redirect, diagBase, usageOutcome };
       }
 
-      if (!upstream.ok) {
-        const errRead = await readErrorPrefix(upstream);
-        let { classified, code } = await classifyUpstreamError(
+      const classifyBusinessError = miniMaxErrorClassifier(provider, upstream, secrets, () => adapters.resolve(provider));
+      const errRead = !upstream.ok || classifyBusinessError ? await readErrorPrefix(upstream) : undefined;
+      const businessError = errRead && await classifyBusinessError?.(errRead.text, errRead.truncated);
+      if (errRead && (!upstream.ok || businessError)) {
+        if (businessError) {
+          const { status, code, classified } = businessError;
+          upstream = { ...upstream, status, ok: false, businessError: { protocol: clientProtocol, code, message: classified.message } };
+          usageOutcome.httpStatus = status;
+        }
+        let { classified, code } = businessError ?? await classifyUpstreamError(
           adapters,
           provider,
           upstream.status,
@@ -343,6 +350,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
         };
       }
 
+      if (errRead) upstream = replayUpstreamPrefix(upstream, errRead);
       if (quotaCurrent()) quota.observeHeaders(savedProvider, upstream.headers, upstream.status, secrets);
       let result: Awaited<ReturnType<typeof relayModelResponse>>;
       try {
@@ -453,8 +461,9 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
       const isProxyAuth = dispatchErr?.code === "PROXY_AUTH_FAILED";
       const errCode = dispatchErr?.code ?? (timedOut ? UPSTREAM_TIMEOUT : UPSTREAM_UNAVAILABLE);
       usageOutcome.errorCode = errCode;
+      const preHeaderDrop = dispatchErr !== undefined && !timedOut;
       const preFirstByteDrop = streamDrop !== undefined && waitForBody && !timedOut;
-      if (!isProxyAuth && (isConnect || (dispatchErr !== undefined && !timedOut) || preFirstByteDrop) && canRetrySameRoute(sameRetry)) {
+      if (!isProxyAuth && (isConnect || preHeaderDrop || preFirstByteDrop) && canRetrySameRoute(sameRetry)) {
         const stop = await waitSameRouteRetry(sameRetry);
         if (stop) return stop;
         continue;
@@ -486,7 +495,8 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
             ? "Upstream request timed out."
             : "Unable to complete the upstream request.",
         stage: isConnect ? "connect" : "response",
-        canFailover: isProxyAuth || isConnect || (Boolean(virtual) && (timedOut || preFirstByteDrop)),
+        canFailover: !res.headersSent && !clientSignal.aborted &&
+          (isProxyAuth || isConnect || preHeaderDrop || (Boolean(virtual) && (timedOut || preFirstByteDrop))),
         diagBase,
         usageOutcome,
       };

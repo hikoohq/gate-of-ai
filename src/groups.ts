@@ -9,6 +9,7 @@ import {
   type ModelGroupGateway,
   type ProviderGateway,
 } from "@hikoo-core/ai-scroll-spec";
+import type { AdapterRegistry } from "./adapters.js";
 import type { GatewayCanRunModelResult, GatewayRouteTestResult, GatewayTestResult, GatewayVirtualModel } from "./contract.js";
 import type { AuthorizedRouteTarget } from "./gateways.js";
 import { resolveRouteModel, routeSupportsModel } from "./router-helpers.js";
@@ -212,6 +213,7 @@ export async function probeModelGroup(
   explicitModel?: string,
   requireChatCompletion?: boolean,
   probeProtocol?: GatewayProtocol,
+  adapters?: Pick<AdapterRegistry, "resolve">,
 ): Promise<GatewayTestResult> {
   const started = performance.now();
   const virtual = Boolean(group.virtualModels?.length);
@@ -271,6 +273,7 @@ export async function probeModelGroup(
         selectModel(endpoint, probedModel).declaredMaxOutputTokens === undefined;
       const res = await probeUpstream(
         endpoint, auth.apiKey, model, route.model, auth.proxy, auth.refreshAccessToken, requireChatCompletion,
+        endpoint.adapter ? await adapters?.resolve(endpoint) : undefined,
       );
       return {
         ...base,

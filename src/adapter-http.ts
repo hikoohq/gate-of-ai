@@ -99,6 +99,7 @@ export function parseRetryAfterMs(headers: Headers): number | undefined {
 
 export interface ExtractedErrorSummary {
   code?: string;
+  baseRespCode?: string;
   type?: string;
   status?: string;
   message?: string;
@@ -112,13 +113,23 @@ function asCodeString(value: unknown): string | undefined {
   return undefined;
 }
 
+export function baseRespStatusCode(response: Record<string, unknown>): string | undefined {
+  const base = response.base_resp;
+  if (base && typeof base === "object" && !Array.isArray(base)) {
+    return asCodeString((base as Record<string, unknown>).status_code);
+  }
+}
+
+function boundedRetryDelayMs(value: number): number | undefined {
+  if (!Number.isFinite(value) || value < 0) return undefined;
+  return Math.max(1_000, Math.min(600_000, Math.round(value)));
+}
+
 function parseGoogleRetryDelayMs(raw: unknown): number | undefined {
   if (typeof raw !== "string") return undefined;
   const match = /^(\d+(?:\.\d+)?)s$/i.exec(raw.trim());
   if (!match) return undefined;
-  const seconds = Number(match[1]);
-  if (!Number.isFinite(seconds) || seconds < 0) return undefined;
-  return Math.max(1_000, Math.min(600_000, Math.round(seconds * 1_000)));
+  return boundedRetryDelayMs(Number(match[1]) * 1_000);
 }
 
 export function extractErrorSummary(bodySnippet: string): ExtractedErrorSummary {
@@ -164,12 +175,17 @@ export function extractErrorSummary(bodySnippet: string): ExtractedErrorSummary 
             for (const field of [v.quotaId, v.quotaMetric, v.description]) {
               if (typeof field === "string" && field.trim()) quotaViolations.push(field.trim());
             }
+            if (v.quotaValue === 0 || v.quotaValue === "0") quotaViolations.push("limit: 0");
           }
         }
       }
     }
+    const retryIn = retryAfterMs === undefined && rawMsg?.match(/\bplease retry in (\d+(?:\.\d+)?)\s*(ms|s)\b/i);
+    if (retryIn) retryAfterMs = boundedRetryDelayMs(Number(retryIn[1]) * (retryIn[2].toLowerCase() === "s" ? 1_000 : 1));
+    const baseRespCode = baseRespStatusCode(obj);
     return {
       code,
+      ...(baseRespCode !== undefined ? { baseRespCode } : {}),
       type,
       status,
       message: rawMsg,
@@ -181,7 +197,7 @@ export function extractErrorSummary(bodySnippet: string): ExtractedErrorSummary 
   }
 }
 
-function isExplicitRateLimitText(text: string): boolean {
+export function isExplicitRateLimitText(text: string): boolean {
   const lower = text.toLowerCase();
   return (
     lower.includes("rate_limit_exceeded") ||
@@ -199,7 +215,7 @@ function isExplicitRateLimitText(text: string): boolean {
   );
 }
 
-function isHardQuotaExhaustedText(text: string): boolean {
+export function isHardQuotaExhaustedText(text: string): boolean {
   const lower = text.toLowerCase();
   return (
     lower.includes("insufficient_quota") ||

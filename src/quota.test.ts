@@ -3,6 +3,7 @@ import { EventEmitter, once } from "node:events";
 import { chmod, mkdir, readFile, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { setImmediate as turn, setTimeout as delay } from "node:timers/promises";
 import {
@@ -15,9 +16,9 @@ import { BUILTIN_BY_ID } from "./adapter-presets.js";
 import { AdapterRegistry } from "./adapters.js";
 import { Gateways } from "./gateways.js";
 import { HealthTracker } from "./health.js";
-import { upstreamUrl } from "./upstream.js";
+import { miniMaxErrorClassifier, replayUpstreamPrefix, upstreamUrl } from "./upstream.js";
 import { PLUGIN_ID, usesOpenCodeGoQuota, type GatewayListItem, type GatewayModelListResult,
-  type GatewayQuotaQueryResult, type GatewayQuotaSnapshot } from "./contract.js";
+  type GatewayQuotaQueryResult, type GatewayQuotaSnapshot, type GatewayTestResult } from "./contract.js";
 import { apiKey, group, http, json, post, provider, routeFixtureHttps, setup, ui } from "./gateway.test.js";
 import { parseQuotaResponseHeaders } from "./quota-headers.js";
 import {
@@ -25,6 +26,7 @@ import {
   parseOpenRouterQuota, parseStepFunQuota, QuotaTracker, type QuotaValues,
 } from "./quota.js";
 import { upstreamHeaders } from "./upstream.js";
+import { readErrorPrefix } from "./transport.js";
 import { BurnRateHistory, smartResetRank } from "./quota-analysis.js";
 import { oauth, protocol as subscriptionProtocol } from "./test/subscription-fixture.js";
 
@@ -1967,4 +1969,302 @@ test("0.3.19-B built-in adapters plan cross-protocol models/quota, dual-region M
     error: { status: "RESOURCE_EXHAUSTED", details: [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId: "GenerateRequestsPerDay" }] }] },
   }));
   assert.equal(gemDaily.kind, "quota_exhausted");
+});
+
+test("M-23 Gemini free-tier RPM cools down and returns the primary to service", async t => {
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const hits: string[] = [];
+  const origin = await http(t, (req, res) => {
+    const route = req.url!.split("/")[1];
+    hits.push(route);
+    if (hits.length !== 1) return json(res, { route });
+    json(res, { error: {
+      code: 429, status: "RESOURCE_EXHAUSTED",
+      message: "You exceeded your current quota, please check your plan and billing details. Please retry in 7s.",
+      details: [
+        { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{
+          quotaMetric: "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+          quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier", quotaValue: "10",
+        }] },
+        { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "2.5s" },
+      ],
+    } }, 429);
+  });
+  const app = await setup(t);
+  await app.save("gemini", provider(origin + "/gemini", { adapter: "google-gemini" }));
+  await app.save("backup", provider(origin + "/backup"));
+  const { endpoint } = await app.issue(await app.save("gemini-group", group(["gemini", "backup"])));
+  assert.deepEqual(await (await post(endpoint)).json(), { route: "backup" });
+  const { health } = await app.get("gemini");
+  t.diagnostic(JSON.stringify({ status: health.status, code: health.lastErrorCode, cooldownUntil: health.cooldownUntil }));
+  assert.deepEqual([health.status, health.lastErrorCode, health.cooldownUntil], ["cooldown", "GATEWAY_RATE_LIMITED", now + 2_500]);
+  t.mock.timers.tick(2_499);
+  assert.deepEqual(await (await post(endpoint)).json(), { route: "backup" });
+  t.mock.timers.tick(1);
+  assert.deepEqual(await (await post(endpoint)).json(), { route: "gemini" });
+  assert.deepEqual([hits, (await app.get("gemini")).health.consecutiveFailures], [["gemini", "backup", "backup", "gemini"], 0]);
+});
+
+test("M-23 Gemini 429 distinguishes Retry-After, text delays, daily limits and zero limits", async () => {
+  const gateway = { id: "gemini", name: "Gemini", upstreamUrl: "https://generativelanguage.googleapis.com/v1beta/openai", protocol: "openai-chat" } as const;
+  const adapter = BUILTIN_BY_ID.get("google-gemini")!;
+  const summary = "Quota exceeded, please check your plan and billing details.";
+  const classify = (message: string, violations: unknown[], headers = {}) => adapter.classifyError(gateway, 429, new Headers(headers),
+    JSON.stringify({ error: { message, details: [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations }] } }));
+  for (const [message, headers, retryMs] of [
+    [`${summary} Please retry in 1250ms.`, {}, 1_250],
+    [`${summary} Please retry in 3.4s.`, { "retry-after": "12" }, 12_000],
+    [`${summary} Please retry in 0.12s.`, {}, 1_000],
+    [`${summary} Please retry in 900s.`, {}, 600_000],
+  ] as const) {
+    const { kind, retryAfterMs } = await classify(message, [], headers);
+    assert.deepEqual([kind, retryAfterMs], ["rate_limited", retryMs]);
+  }
+  for (const [message, violations] of [
+    [summary, [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }]],
+    [summary, [{ quotaId: "GenerateTokensPerMonthPerProject" }]],
+    [summary, [{ quotaId: "GenerateRequestsPerMinutePerProject-FreeTier", quotaValue: "0" }]],
+    [summary, [{ quotaValue: 0 }]],
+    [`${summary} Quota limit: 0.`, []],
+    ["Billing account closed.", []],
+  ] as const) {
+    assert.equal((await classify(message, [...violations])).kind, "quota_exhausted");
+  }
+});
+
+test("M-27 MiniMax HTTP 200 business result maps to the correct response and health", async t => {
+  const reply = { choices: [{ message: { role: "assistant", content: "valid" } }] };
+  const bodies: Record<string, unknown> = {
+    missing: reply,
+    zero: { ...reply, base_resp: { status_code: 0 } },
+    "string-zero": { ...reply, base_resp: { status_code: "0" } },
+    balance: { choices: null, base_resp: { status_code: 1008, status_msg: "insufficient balance" } },
+    auth: { choices: null, base_resp: { status_code: 1004, status_msg: "invalid API Key" } },
+  };
+  const origin = await http(t, (req, res) => json(res, bodies[req.url!.split("/")[1]]));
+  const app = await setup(t);
+  for (const [id, status, healthStatus, errorCode] of [
+    ["missing", 200, "healthy", undefined],
+    ["zero", 200, "healthy", undefined],
+    ["string-zero", 200, "healthy", undefined],
+    ["balance", 402, "exhausted", "GATEWAY_QUOTA_EXHAUSTED"],
+    ["auth", 401, "healthy", "GATEWAY_AUTH_ERROR"],
+  ] as const) {
+    await t.test(id, async sub => {
+      const document = provider(origin + "/" + id, { adapter: "minimax", authMode: "api-key" });
+      const { endpoint } = await app.issue(await app.save(id, document, { apiKey }));
+      const response = await post(endpoint);
+      const body = await response.json() as { error?: { message: string; code: string } };
+      const { health } = await app.get(id);
+      sub.diagnostic(JSON.stringify({ status: response.status, body, health }));
+      assert.deepEqual([response.status, health.status, health.lastErrorCode, Boolean(health.lastSuccessAt)],
+        [status, healthStatus, errorCode, status === 200]);
+      if (status === 200) assert.deepEqual(body, bodies[id]);
+      else {
+        assert.equal(body.error?.code, errorCode);
+        assert.equal(body.error?.message, id === "balance" ? "insufficient balance" : "invalid API Key");
+      }
+      const probe = await app.call<GatewayTestResult>("gateways.test", { document, id, protocol: "openai-chat" }, ui);
+      assert.deepEqual([probe.ok, probe.errorCode, probe.authRejected], [status === 200, errorCode, id === "auth" ? true : undefined]);
+    });
+  }
+});
+
+test("M-27 MiniMax classification maps business codes on the official domain and skips SSE", async () => {
+  const gateway = validateGateway("fixture", provider("https://api.minimaxi.com/v1")) as ProviderGateway;
+  const response = { status: 200, ok: true, headers: new Headers({ "content-type": "application/json" }),
+    body: Readable.from([]), decompressed: false, destroy() {} };
+  const classify = miniMaxErrorClassifier(gateway, response, [], () => undefined)!;
+  for (const [base_resp, status, code] of [
+    [undefined, undefined, undefined],
+    [{ status_code: 0 }, undefined, undefined],
+    [{ status_code: "0" }, undefined, undefined],
+    [{ status_code: 1008 }, 402, "GATEWAY_QUOTA_EXHAUSTED"],
+    [{ status_code: 1004 }, 401, "GATEWAY_AUTH_ERROR"],
+    [{ status_code: 1039 }, 429, "GATEWAY_RATE_LIMITED"],
+    [{ status_code: 1099 }, 502, "GATEWAY_UPSTREAM_HTTP_ERROR"],
+    [{ status_code: 2800 }, 400, "GATEWAY_UPSTREAM_HTTP_ERROR"],
+  ] as const) {
+    const failure = await classify(JSON.stringify({ base_resp }));
+    assert.deepEqual([failure?.status, failure?.code], [status, code]);
+  }
+  response.headers.set("content-type", "text/event-stream");
+  assert.equal(miniMaxErrorClassifier(gateway, response, [], () => undefined), undefined);
+});
+
+test("M-27 bounded prefix replay preserves bytes and propagates an interrupted read", async () => {
+  const upstream = (body: Readable) => ({ status: 200, ok: true, headers: new Headers(),
+    body, decompressed: false, destroy: () => body.destroy() });
+  const first = Buffer.alloc(40 * 1024, 65), rest = Buffer.alloc(32 * 1024, 66);
+  const large = upstream(Readable.from([first, rest]));
+  const prefix = await readErrorPrefix(large);
+  assert.deepEqual([prefix.text.length, prefix.truncated], [32 * 1024, true]);
+  const bytes: Buffer[] = [];
+  for await (const chunk of replayUpstreamPrefix(large, prefix).body) bytes.push(chunk);
+  assert.deepEqual(Buffer.concat(bytes), Buffer.concat([first, rest]));
+
+  const broken = new PassThrough();
+  const interrupted = upstream(broken);
+  const reading = readErrorPrefix(interrupted);
+  broken.write("partial");
+  broken.destroy(new Error("connection lost"));
+  const shortPrefix = await reading;
+  assert.equal(shortPrefix.interrupted, true);
+  await assert.rejects(async () => {
+    for await (const chunk of replayUpstreamPrefix(interrupted, shortPrefix).body) assert.ok(chunk);
+  }, /connection lost/);
+});
+
+test("M-27 MiniMax official domain classification is shared by inference and probe", async t => {
+  const hits: string[] = [];
+  const origin = await http(t, (req, res) => {
+    const route = req.url!.split("/")[1];
+    hits.push(route);
+    json(res, route === "backup" ? { route } : { base_resp: { status_code: 1008, status_msg: "insufficient balance" } });
+  });
+  routeFixtureHttps(t, origin);
+  const app = await setup(t, {
+    id: "custom-minimax", capabilities: { classifyError: true },
+    methods: { "providerAdapter.classifyError": () => ({ kind: "client_error", retryable: false, message: "custom rule" }) },
+  });
+  const document = provider("https://api.minimax.io/native");
+  await app.save("minimax", document);
+  await app.save("backup", provider(origin + "/backup"));
+  const { endpoint } = await app.issue(await app.save("minimax-group", group(["minimax", "backup"])));
+  const response = await post(endpoint);
+  const body = await response.json();
+  const { health } = await app.get("minimax");
+  const probe = await app.call<GatewayTestResult>("gateways.test", { document, protocol: "openai-chat" }, ui);
+  t.diagnostic(JSON.stringify({ status: response.status, body, hits, health: health.status, probe: probe.errorCode ?? "ok" }));
+  assert.deepEqual([response.status, body, hits.splice(0), health.status, probe.ok, probe.errorCode],
+    [200, { route: "backup" }, ["native", "backup", "native"], "exhausted", false, "GATEWAY_QUOTA_EXHAUSTED"]);
+
+  const custom = { ...document, adapter: "custom-minimax" };
+  const { endpoint: customEndpoint } = await app.issue(await app.save("custom", custom));
+  const rejected = await post(customEndpoint);
+  assert.equal(rejected.status, 400);
+  assert.equal((await rejected.json() as { error: { message: string } }).error.message, "custom rule");
+  const customProbe = await app.call<GatewayTestResult>("gateways.test", { document: custom, protocol: "openai-chat" }, ui);
+  assert.deepEqual([customProbe.ok, customProbe.errorCode], [false, "GATEWAY_UPSTREAM_HTTP_ERROR"]);
+});
+
+test("M-27 MiniMax preserves large success JSON and forwards SSE before a late error frame", { timeout: 5_000 }, async t => {
+  const body = { choices: [{ message: { role: "assistant", content: "x".repeat(100_000) } }], base_resp: { status_code: 0 } };
+  let endStream!: () => void;
+  const origin = await http(t, (req, res) => {
+    if (req.url!.startsWith("/large")) return json(res, body);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write('data: {"choices":[{"delta":{"content":"first"}}]}\n\n');
+    endStream = () => res.end('data: {"base_resp":{"status_code":1008}}\n\n');
+  });
+  const app = await setup(t);
+  const launch = (id: string) => app.save(id, provider(origin + "/" + id, { adapter: "minimax" })).then(item => app.issue(item));
+  const { endpoint: large } = await launch("large");
+  assert.deepEqual(await (await post(large)).json(), body);
+  const { endpoint: sse } = await launch("stream");
+  const response = await post(sse, { stream: true });
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  const first = await reader.read();
+  assert.match(Buffer.from(first.value!).toString(), /first/);
+  endStream();
+  let remaining = "";
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) remaining += Buffer.from(chunk.value).toString();
+  assert.match(remaining, /1008/);
+  const { health } = await app.get("stream");
+  assert.deepEqual([health.lastErrorCode, health.lastSuccessAt], ["GATEWAY_UPSTREAM_STREAM_FAILED", undefined]);
+});
+
+test("M-27 B-1 classifies MiniMax balance errors from a bounded JSON prefix", async t => {
+  const padding = "x".repeat(48 * 1024);
+  const balance = { base_resp: { status_code: 1008, status_msg: "insufficient balance" }, padding };
+  const incompleteBase = { base_resp: { status_code: "1008", status_msg: padding.repeat(2) } };
+  const decoy = {
+    metadata: { base_resp: { status_code: 1008 } },
+    choices: [{ message: { role: "assistant", content: '正文含 "base_resp":{"status_code":1008}。' + padding } }],
+  };
+  const lateCode = { padding, base_resp: balance.base_resp };
+  const hits: string[] = [];
+  const responses: Record<string, unknown> = { backup: { route: "backup" }, partial: incompleteBase, decoy, "late-code": lateCode };
+  const origin = await http(t, (req, res) => {
+    const route = req.url!.split("/")[1];
+    hits.push(route);
+    json(res, responses[route] ?? balance);
+  });
+  const app = await setup(t);
+  const document = (route: string) => provider(origin + "/" + route, { adapter: "minimax" });
+  const issue = async (route: string) => (await app.issue(await app.save(route, document(route)))).endpoint;
+
+  await t.test("single route returns 402 and marks the provider exhausted", async sub => {
+    const response = await post(await issue("single"));
+    const body = await response.json() as { error?: { code: string; message: string } };
+    const { health } = await app.get("single");
+    sub.diagnostic(JSON.stringify({ status: response.status, health: health.status, code: health.lastErrorCode }));
+    assert.deepEqual([response.status, body.error?.code, body.error?.message, health.status, health.lastErrorCode],
+      [402, "GATEWAY_QUOTA_EXHAUSTED", "insufficient balance", "exhausted", "GATEWAY_QUOTA_EXHAUSTED"]);
+  });
+
+  await t.test("model group switches to its backup", async sub => {
+    const offset = hits.length;
+    await app.save("primary", document("primary"));
+    await app.save("backup", provider(origin + "/backup"));
+    const { endpoint } = await app.issue(await app.save("balanced-group", group(["primary", "backup"])));
+    const response = await post(endpoint);
+    const body = await response.json() as { route?: string };
+    const { health } = await app.get("primary");
+    sub.diagnostic(JSON.stringify({ status: response.status, route: body.route, health: health.status, hits: hits.slice(offset) }));
+    assert.deepEqual([response.status, body.route, health.status, hits.slice(offset)], [200, "backup", "exhausted", ["primary", "backup"]]);
+  });
+
+  await t.test("probe and inference agree when base_resp itself is truncated", async sub => {
+    const probe = await app.call<GatewayTestResult>("gateways.test", { document: document("partial"), protocol: "openai-chat" }, ui);
+    const response = await post(await issue("partial"));
+    const body = await response.json() as { error?: { code: string } };
+    sub.diagnostic(JSON.stringify({ probeStatus: probe.httpStatus, probeOk: probe.ok, probeCode: probe.errorCode,
+      inferenceStatus: response.status, inferenceCode: body.error?.code }));
+    assert.deepEqual([probe.httpStatus, probe.ok, probe.errorCode, response.status, body.error?.code],
+      [200, false, "GATEWAY_QUOTA_EXHAUSTED", 402, "GATEWAY_QUOTA_EXHAUSTED"]);
+  });
+
+  await t.test("nested and quoted 1008 fields are ordinary response content", async () => {
+    const response = await post(await issue("decoy"));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), decoy);
+    const probe = await app.call<GatewayTestResult>("gateways.test", { document: document("decoy"), protocol: "openai-chat" }, ui);
+    const { health } = await app.get("decoy");
+    assert.deepEqual([probe.ok, probe.errorCode, health.status, health.lastErrorCode], [true, undefined, "healthy", undefined]);
+    assert.ok(health.lastSuccessAt);
+  });
+
+  await t.test("probe and inference share the business code byte budget", async sub => {
+    const probe = await app.call<GatewayTestResult>("gateways.test", { document: document("late-code"), protocol: "openai-chat" }, ui);
+    const response = await post(await issue("late-code"));
+    sub.diagnostic(JSON.stringify({ probeOk: probe.ok, probeCode: probe.errorCode, inferenceStatus: response.status }));
+    assert.deepEqual([probe.ok, probe.errorCode, response.status], [true, undefined, 200]);
+    assert.deepEqual(await response.json(), lateCode);
+  });
+});
+
+test("M-27 R-1 preserves non-MiniMax base_resp metadata in JSON and SSE", async t => {
+  const base_resp = { status_code: 1008 };
+  const reply = { choices: [{ message: { role: "assistant", content: "valid" } }], base_resp };
+  const frame = `data: ${JSON.stringify({ choices: [{ delta: { content: "valid" } }], base_resp })}\n\n`;
+  const origin = await http(t, (req, res) => {
+    if (req.url!.startsWith("/sse")) res.writeHead(200, { "content-type": "text/event-stream" }).end(frame);
+    else json(res, reply);
+  });
+  const app = await setup(t);
+  for (const route of ["json", "sse"]) {
+    await t.test(route, async sub => {
+      const { endpoint } = await app.issue(await app.save(route, provider(origin + "/" + route)));
+      const response = await post(endpoint, { stream: route === "sse" });
+      assert.equal(response.status, 200);
+      if (route === "sse") assert.equal(await response.text(), frame);
+      else assert.deepEqual(await response.json(), reply);
+      const { health } = await app.get(route);
+      sub.diagnostic(JSON.stringify({ status: response.status, health: health.status, code: health.lastErrorCode }));
+      assert.deepEqual([health.status, health.lastErrorCode, Boolean(health.lastSuccessAt)], ["healthy", undefined, true]);
+    });
+  }
 });

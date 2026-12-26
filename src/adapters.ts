@@ -432,13 +432,17 @@ export class AdapterRegistry {
     secrets: ReadonlyArray<string | undefined> = [],
   ): Promise<ProviderErrorClassification> {
     const adapter = await this.resolve(gateway) ?? BUILTIN_BY_ID.get(defaultAdapterIdForProtocol(gateway.protocol))!;
-    const safeSnippet = redactSecrets(bodySnippet, secrets);
-    const safeHeaders = adapter.isExternal
-      ? new Headers(sanitizeResponseHeadersForAdapter(headers, secrets))
-      : headers;
-    const classified = await adapter.classifyError(gateway, status, safeHeaders, safeSnippet);
-    return classified.message
-      ? { ...classified, message: redactSecrets(classified.message, secrets) }
-      : classified;
+    return classifyWithAdapter(adapter, gateway, status, headers, bodySnippet, secrets);
   }
+}
+
+export async function classifyWithAdapter(
+  adapter: ResolvedProviderAdapter, gateway: ProviderGateway, status: number, headers: Headers,
+  bodySnippet: string, secrets: ReadonlyArray<string | undefined>,
+): Promise<ProviderErrorClassification> {
+  const safeHeaders = adapter.isExternal ? new Headers(sanitizeResponseHeadersForAdapter(headers, secrets)) : headers;
+  const classified = await adapter.classifyError(gateway, status, safeHeaders, redactSecrets(bodySnippet, secrets));
+  return classified.message
+    ? { ...classified, message: redactSecrets(classified.message, secrets) }
+    : classified;
 }
