@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  QUOTA_AUTO_REFRESH_ONLINE_MS, QUOTA_BALANCE_SERIES_KEY, classifyQuotaState, isPeriodicQuotaWindow, isVortexError,
+  QUOTA_AUTO_REFRESH_ONLINE_MS, QUOTA_BALANCE_SERIES_KEY, classifyQuotaState, hasQuotaResetCycleChanged, isPeriodicQuotaWindow, isVortexError,
   projectExpiredPeriodicWindow, quotaWindowSeriesKey,
 } from "@hikoo-core/ai-law-contracts";
 import { isProviderGateway, type Gateway, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
@@ -106,6 +106,18 @@ function mergedSampleHistory(
     ...Object.entries(result?.sampleHistory ?? {}).filter(([key]) => queryKeys.has(key)),
   ];
   return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function sampleHistoryForRateLimit(
+  history: GatewayQuotaSnapshot["sampleHistory"],
+  windows: GatewayQuotaSnapshot["windows"],
+): GatewayQuotaSnapshot["sampleHistory"] {
+  if (!history || !windows?.length) return history;
+  const resetByKey = new Map(windows.map(window => [quotaWindowSeriesKey(window), window.resetsAt]));
+  const entries = Object.entries(history);
+  const compatible = entries.filter(([key, series]) => !hasQuotaResetCycleChanged(series.resetsAt, resetByKey.get(key)));
+  if (compatible.length === entries.length) return history;
+  return compatible.length ? Object.fromEntries(compatible) : undefined;
 }
 
 function hasStructuredMetrics({ errorKind, windows, remaining, balanceBreakdown }: GatewayQuotaSnapshot): boolean {
@@ -571,7 +583,8 @@ export class QuotaTracker {
     if ((status ?? 200) < 400 && !hardLimit) {
       this.store.recordHeaders(fingerprint, observed, nowMs, status !== undefined && status >= 200 && status < 300, secrets);
     }
-    const sampleHistory = this.store.get(gatewayId)?.headerSnapshot?.sampleHistory;
+    const history = this.store.get(gatewayId)?.headerSnapshot?.sampleHistory;
+    const sampleHistory = status === 429 ? sampleHistoryForRateLimit(history, observed.windows) : history;
     this.headerResults.set(gatewayId, { snapshot: {
       ...observed, ...(windows && { windows }), ...(resetsAt && { resetsAt }), ...(sampleHistory && { sampleHistory }),
     }, status, hardLimit, freshWindows: observed.windows });
@@ -579,7 +592,9 @@ export class QuotaTracker {
     const next = this.providerSnapshot(gatewayId, true, nowMs, gateway);
     if (!next) return;
     const last = this.lastHeaderPublishAt.get(gatewayId);
-    if (last !== undefined && nowMs - last < HEADER_PUBLISH_INTERVAL_MS && this.published.get(gatewayId)?.state === next.state) return;
+    const published = this.published.get(gatewayId);
+    if (last !== undefined && nowMs - last < HEADER_PUBLISH_INTERVAL_MS && published?.state === next.state &&
+      (status !== 429 || isDeepStrictEqual(published.sampleHistory, next.sampleHistory))) return;
     const burnRate = !next.stale && !next.errorKind ? this.burnRates.get(gatewayId)?.predict(nowMs) : undefined;
     if (this.publish(burnRate ? { ...next, burnRate } : next)) {
       this.lastHeaderPublishAt.set(gatewayId, nowMs);

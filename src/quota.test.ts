@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setImmediate as turn, setTimeout as delay } from "node:timers/promises";
 import {
-  classifyQuotaState, computeQuotaLinearForecast, primaryQuotaWindowKey, quotaAlertDedupKey, QUOTA_BALANCE_SERIES_KEY, VortexError,
+  classifyQuotaState, computeQuotaLinearForecast, primaryQuotaWindowKey, quotaAlertDedupKey, QUOTA_BALANCE_SERIES_KEY,
+  quotaWindowSeriesKey, VortexError,
   type HarnessModelEndpoint,
 } from "@hikoo-core/ai-law-contracts";
 import { isProviderGateway, validateGateway, type Gateway, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
@@ -164,6 +165,138 @@ test("response-header forecasts sample only windows measured by a successful res
   assert.deepEqual((await quotas(app, ["headers"]))[0].sampleHistory, measured.sampleHistory);
   await app.restart();
   assert.deepEqual((await quotas(app, ["headers"]))[0].sampleHistory, measured.sampleHistory);
+});
+
+function forecastWindow(snapshot: GatewayQuotaSnapshot, key: string) {
+  const window = snapshot.windows?.find(row => row.key === key);
+  assert.ok(window);
+  return computeQuotaLinearForecast({
+    series: snapshot.sampleHistory?.[quotaWindowSeriesKey(window)],
+    currentUsedPercent: window.usedPercent,
+    currentRemaining: window.remaining,
+    resetsAt: window.resetsAt,
+    unit: window.unit,
+    lookback: "1h",
+    nowMs: Date.now(),
+  });
+}
+
+test("429 keeps the measured ETA in the same cycle and drops an old cycle forecast", async t => {
+  const start = Date.UTC(2026, 10, 1), minute = 60_000;
+  const oldReset = new Date(start + 3 * minute).toISOString();
+  const newReset = new Date(start + 5 * 60 * minute).toISOString();
+  const weeklyReset = new Date(start + 7 * 24 * 60 * minute).toISOString();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const observeHeaders = captureHeaderObserver(t);
+  const app = await setup(t);
+  const id = "forecast-429";
+  await app.save(id, provider("https://fixture.invalid/v1"));
+  await quotas(app, [id]);
+  const published: GatewayQuotaSnapshot[] = [];
+  app.events.on(quotaTopic, ({ gatewayId, snapshot }) => { if (gatewayId === id) published.push(snapshot); });
+  const observe = (usage: string, reset: string, status = 200) => observeHeaders(id, {
+    "anthropic-ratelimit-unified-5h-utilization": usage,
+    "anthropic-ratelimit-unified-5h-reset": reset,
+    ...(status === 429 ? { "retry-after": "30" } : {
+      "anthropic-ratelimit-unified-7d-utilization": usage, "anthropic-ratelimit-unified-7d-reset": weeklyReset,
+    }),
+  }, status);
+  const read = async () => (await quotas(app, [id]))[0];
+  const forecastValues = (row: GatewayQuotaSnapshot) => {
+    const { rateText, etaText } = forecastWindow(row, "5h");
+    return [row.state, rateText, etaText];
+  };
+  observe("0.10", oldReset);
+  t.mock.timers.tick(minute);
+  observe("0.20", oldReset);
+  const measured = await read();
+  const measuredForecast = forecastWindow(measured, "5h");
+  assert.ok(measuredForecast.etaMs! > Date.parse(oldReset) - Date.now());
+
+  t.mock.timers.tick(11_000);
+  observe("0.90", oldReset, 429);
+  const sameCycle = await read();
+  assert.equal(sameCycle.windows?.find(window => window.key === "5h")?.usedPercent, 90);
+  assert.deepEqual(sameCycle.sampleHistory?.["5h"], measured.sampleHistory?.["5h"]);
+
+  t.mock.timers.tick(1000);
+  observe("0.0", newReset, 429);
+  const newCycle = await read();
+  assert.deepEqual([measured, sameCycle, newCycle].map(forecastValues), [
+    ["ok", "600%/H", "8M"], ["rate_limited", "600%/H", "8M"], ["rate_limited", "--", "--"],
+  ]);
+  assert.equal(newCycle.sampleHistory?.["5h"], undefined);
+  assert.deepEqual(newCycle.sampleHistory?.["7d"], measured.sampleHistory?.["7d"]);
+  assert.deepEqual(published.at(-1)?.sampleHistory, newCycle.sampleHistory);
+});
+
+test("OpenRouter balance forecasts use dollars across cap changes and restart on top-ups", async t => {
+  const start = Date.UTC(2026, 10, 1), minute = 60_000;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const amounts = new Map([
+    ["changed-cap", { limit_remaining: 80, limit: 100 }],
+    ["top-up", { limit_remaining: 90, limit: 100 }],
+  ]);
+  const upstream = QuotaTracker.prototype as unknown as { query(id: string): Promise<{ values: QuotaValues }> };
+  t.mock.method(upstream, "query", async (id: string) => ({
+    values: parseOpenRouterQuota(JSON.stringify(amounts.get(id))),
+  }));
+  const app = await setup(t);
+  const ids = [...amounts.keys()];
+  for (const id of ids) await app.save(id, openRouter("https://openrouter.ai/api/v1"), { apiKey });
+  await quotas(app, ids, true);
+
+  t.mock.timers.tick(minute);
+  amounts.set("changed-cap", { limit_remaining: 80, limit: 200 });
+  amounts.set("top-up", { limit_remaining: 80, limit: 100 });
+  const [changed, consumed] = await quotas(app, ids, true);
+  const forecastBalance = (row: GatewayQuotaSnapshot) => {
+    const series = row.sampleHistory?.[QUOTA_BALANCE_SERIES_KEY];
+    const { rateText, etaText } = computeQuotaLinearForecast({
+      series, currentRemaining: row.remaining, unit: row.unit, lookback: "1h", nowMs: Date.now(),
+    });
+    return [series?.kind, series?.points.map(point => point.v), rateText, etaText];
+  };
+
+  t.mock.timers.tick(minute);
+  amounts.set("top-up", { limit_remaining: 160, limit: 200 });
+  const [toppedUp] = await quotas(app, ["top-up"], true);
+  assert.deepEqual([changed, consumed, toppedUp].map(forecastBalance), [
+    ["balance", [80, 80], "$0/H", "--"],
+    ["balance", [90, 80], "$600/H", "8M"],
+    ["balance", [160], "--", "--"],
+  ]);
+  await app.restart();
+  const [restored] = await quotas(app, ["top-up"]);
+  assert.deepEqual(restored.sampleHistory, toppedUp.sampleHistory);
+});
+
+test("daily request forecasts use exact counts with and without a declared limit", async t => {
+  const start = Date.UTC(2026, 10, 1), minute = 60_000;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const observeHeaders = captureHeaderObserver(t);
+  const app = await setup(t);
+  const ids = ["daily", "capped-daily"];
+  for (const id of ids) await app.save(id, provider("https://fixture.invalid/v1"));
+  await quotas(app, ids);
+  const observe = (remaining: string) => {
+    for (const id of ids) observeHeaders(id, {
+      "x-ratelimit-remaining-requests-day": remaining,
+      ...(id === "capped-daily" && { "x-ratelimit-limit-requests-day": "10000" }),
+    });
+  };
+  observe("9000");
+  t.mock.timers.tick(minute);
+  observe("8999");
+  const measured = await quotas(app, ids);
+  const prediction = (row: GatewayQuotaSnapshot) => {
+    const { unit, ratePerHour, etaMs, etaText } = forecastWindow(row, "rpd");
+    return [row.sampleHistory?.rpd.points.map(point => point.v), unit, ratePerHour, etaMs, etaText];
+  };
+  const expected = [[9000, 8999], "requests", 60, 8999 * minute, "6.2D"];
+  assert.deepEqual(measured.map(prediction), [expected, expected]);
+  await app.restart();
+  assert.deepEqual((await quotas(app, ids)).map(prediction), [expected, expected]);
 });
 
 test("reopens private quota snapshots and retains reset cycles without restoring health", { timeout: 5000 }, async t => {
