@@ -96,23 +96,26 @@ function hasStructuredMetrics({ errorKind, windows, remaining, balanceBreakdown 
     Boolean(windows?.length || Number.isFinite(remaining) || balanceBreakdown?.length);
 }
 
-function routeRecoveryMs({ state, resetsAt, windows = [] }: GatewayQuotaSnapshot): number {
-  const exhausted = state === "exhausted" ? windows.filter(window => classifyQuotaState({ windows: [window] }) === "exhausted") : [];
-  const windowReset = nextWindowReset(exhausted.length ? exhausted : windows, -Infinity);
-  return [resetsAt, windowReset].reduce((earliest, reset) => {
-    const time = Date.parse(reset ?? "");
-    return Number.isFinite(time) ? Math.min(earliest, time) : earliest;
-  }, Infinity);
+function routeRecoveryMs({ source, resetsAt, windows }: GatewayQuotaSnapshot, nowMs: number): number {
+  const relevant = source === "adapter-query" ? quotaQueryWindows(windows) : windows;
+  // The route reset also carries the provider's 429 cooldown and Retry-After deadline.
+  const routeReset = Date.parse(resetsAt ?? "");
+  let latest = routeReset > nowMs ? routeReset : nowMs;
+  for (const window of relevant ?? []) {
+    const reset = Date.parse(window.resetsAt ?? "");
+    if (reset > nowMs && classifyQuotaState({ windows: [window] }) === "exhausted") latest = Math.max(latest, reset);
+  }
+  return latest > nowMs ? latest : Infinity;
 }
 
-function representativeRoute(routes: GatewayQuotaSnapshot[], state: GatewayQuotaState): GatewayQuotaSnapshot | undefined {
+function representativeRoute(routes: GatewayQuotaSnapshot[], state: GatewayQuotaState, nowMs: number): GatewayQuotaSnapshot | undefined {
   if (state === "unknown" || state === "unsupported") return;
   const structured = routes.filter(hasStructuredMetrics);
   const fresh = structured.filter(route => !route.stale && !route.errorKind);
   const candidates = fresh.length ? fresh : structured;
   if (state === "ok" || state === "low") return candidates[0];
   return candidates.reduce<GatewayQuotaSnapshot | undefined>((first, route) =>
-    !first || routeRecoveryMs(route) < routeRecoveryMs(first) ? route : first, undefined);
+    !first || routeRecoveryMs(route, nowMs) < routeRecoveryMs(first, nowMs) ? route : first, undefined);
 }
 
 function representativeFields(rep: GatewayQuotaSnapshot) {
@@ -328,14 +331,13 @@ export class QuotaTracker {
       checkedAt: result.stale || (rateLimited && hasBalance) ? result.checkedAt : observed.checkedAt > result.checkedAt ? observed.checkedAt : result.checkedAt };
   }
 
-  getSnapshot(gateway: QuotaGateway, catalog?: Catalog, includeHeaders = true): GatewayQuotaSnapshot {
+  getSnapshot(gateway: QuotaGateway, catalog?: Catalog, includeHeaders = true, nowMs = Date.now()): GatewayQuotaSnapshot {
     if (gateway.entryKind === "external") return snapshot(gateway.id, { state: "unknown" }, "adapter-query", "");
     if (gateway.entryKind !== "group") {
-      const now = Date.now();
-      const cached = this.providerSnapshot(gateway.id, includeHeaders, now, gateway);
+      const cached = this.providerSnapshot(gateway.id, includeHeaders, nowMs, gateway);
       const consoleUrl = cached?.consoleUrl ?? builtinConsoleUrl(this.adapters, gateway);
       if (cached) {
-        const burnRate = !cached.stale && !cached.errorKind ? this.burnRates.get(gateway.id)?.predict(now) : undefined;
+        const burnRate = !cached.stale && !cached.errorKind ? this.burnRates.get(gateway.id)?.predict(nowMs) : undefined;
         return { ...cached, ...(consoleUrl && { consoleUrl }), ...(burnRate && { burnRate }) };
       }
       const retiredConsoleUrl = siliconflowConsole(gateway);
@@ -349,11 +351,15 @@ export class QuotaTracker {
     }
 
     const routes = enabledTargets(gateway, catalog)
-      .map((target) => target && this.getSnapshot(target, undefined, includeHeaders));
+      .map((target) => target && this.getSnapshot(target, undefined, includeHeaders, nowMs));
     const single = routes.length === 1 && routes[0];
     if (single && (single.source !== "adapter-query" || this.results.has(single.gatewayId) || single.errorKind)) {
-      const { gatewayId, scope, scopeId, source, checkedAt, ...values } = single;
-      return snapshot(gateway.id, values, source, checkedAt);
+      const { gatewayId, scope, scopeId, source, checkedAt, resetsAt, ...values } = single;
+      if (single.state === "rate_limited" || single.state === "exhausted") {
+        const recovery = routeRecoveryMs(single, nowMs);
+        return snapshot(gateway.id, { ...values, ...(Number.isFinite(recovery) && { resetsAt: new Date(recovery).toISOString() }) }, source, checkedAt);
+      }
+      return snapshot(gateway.id, { ...values, ...(resetsAt && { resetsAt }) }, source, checkedAt);
     }
     const counts = { ok: 0, low: 0, rate_limited: 0, exhausted: 0, unknown: 0, unsupported: 0 };
     let checkedAt = "";
@@ -372,14 +378,12 @@ export class QuotaTracker {
     const summary = unavailable.length ? `（${unavailable.join("，")}）` : "";
     let state: GatewayQuotaState = "unknown";
     let message = total ? `${total} 条启用路线整体额度未知${summary}` : "没有启用的供应商路线";
-    let resetsAt: string | undefined;
     if (total && counts.exhausted === total) {
       state = "exhausted";
       message = `全部 ${total} 条启用路线额度已耗尽`;
     } else if (counts.rate_limited && counts.rate_limited + counts.exhausted === total) {
       state = "rate_limited";
       message = counts.rate_limited === total ? `全部 ${total} 条启用路线限流中` : `模型组暂时没有可用路线${summary}`;
-      resetsAt = routes.flatMap(route => route?.state === "rate_limited" && route.resetsAt ? [route.resetsAt] : []).sort()[0];
     } else if (counts.ok) {
       state = "ok";
       message = `${counts.ok}/${total} 条路线额度正常${summary}`;
@@ -390,17 +394,18 @@ export class QuotaTracker {
       state = "unsupported";
       message = "所有启用路线均不支持查询余额";
     }
-    const matching = routes.filter((route): route is GatewayQuotaSnapshot => route?.state === state);
-    if (state === "exhausted") {
-      const firstReset = matching.reduce((earliest, route) => Math.min(earliest, routeRecoveryMs(route)), Infinity);
-      if (Number.isFinite(firstReset)) resetsAt = new Date(firstReset).toISOString();
-    }
-    const rep = representativeRoute(matching, state);
-    const sources = matching.map(route => route.source);
+    const matching = routes.filter((route): route is GatewayQuotaSnapshot =>
+      route?.state === state || (state === "rate_limited" && route?.state === "exhausted"));
+    const rep = representativeRoute(matching, state, nowMs);
+    const sources = matching.flatMap(route => route.state === state ? [route.source] : []);
     const source = rep?.windows?.length && rep.source !== "runtime-error" ? rep.source
       : sources.includes("runtime-error") ? "runtime-error" : sources.includes("response-header") ? "response-header" : "adapter-query";
-    const finalResetsAt = resetsAt ?? rep?.resetsAt;
-    return snapshot(gateway.id, { ...(rep && representativeFields(rep)), state, message, ...(finalResetsAt && { resetsAt: finalResetsAt }) }, source, checkedAt);
+    let resetsAt = rep?.resetsAt;
+    if (state === "exhausted" || state === "rate_limited") {
+      const firstReset = matching.reduce((earliest, route) => Math.min(earliest, routeRecoveryMs(route, nowMs)), Infinity);
+      resetsAt = Number.isFinite(firstReset) ? new Date(firstReset).toISOString() : undefined;
+    }
+    return snapshot(gateway.id, { ...(rep && representativeFields(rep)), state, message, ...(resetsAt && { resetsAt }) }, source, checkedAt);
   }
 
   async getSnapshots(input: GatewayQuotaQueryInput = {}): Promise<GatewayQuotaQueryResult> {

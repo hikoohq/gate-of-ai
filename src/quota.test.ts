@@ -1139,6 +1139,7 @@ test("group quota tracks only observed routes, preserves health on failures, and
 });
 
 test("group quota returns one representative route while keeping group state and reset information", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
   const app = await setup(t);
   for (const id of ["first", "second"]) await app.save(id, provider(`https://${id}.example/v1`), { apiKey });
   await app.save("group", group(["first", "second"]));
@@ -1179,6 +1180,10 @@ test("group quota returns one representative route while keeping group state and
     setRoutes({ state: "exhausted", windows: earlierWindows }, { state: "exhausted", windows: exhaustedWindows });
     quota = await read();
     assert.deepEqual([quota.resetsAt, quota.windows], [early, earlierWindows]);
+    const elapsed = { state: "exhausted" as const, resetsAt: checkedAt, windows: [{ ...earlierWindows[0], resetsAt: checkedAt }] };
+    setRoutes(elapsed, { state: "exhausted", windows: exhaustedWindows });
+    quota = await read();
+    assert.deepEqual([quota.resetsAt, quota.windows], [late, exhaustedWindows]);
   });
 
   await t.test("a faster unstructured throttled route still supplies the group reset", async () => {
@@ -1212,6 +1217,69 @@ test("group quota returns one representative route while keeping group state and
     setRoutes({ state: "unknown", windows }, { state: "unsupported", remaining: 0 });
     const quota = await read();
     assert.deepEqual([quota.state, quota.remaining, quota.windows], ["unknown", undefined, undefined]);
+  });
+});
+
+test("group quota ranks each blocked route by its last active deadline", async t => {
+  const clock = Date.parse("2026-12-01T00:00:00Z");
+  const reset = (hours: number) => new Date(clock + hours * 3_600_000).toISOString();
+  const routes = async (t: TestContext) => {
+    t.mock.timers.enable({ apis: ["Date"], now: clock });
+    let tracker: QuotaTracker | undefined;
+    let catalog: Map<string, Gateway> | undefined;
+    const setCatalog = QuotaTracker.prototype.setCatalog;
+    t.mock.method(QuotaTracker.prototype, "setCatalog", function (this: QuotaTracker, current: Map<string, Gateway>) {
+      tracker = this;
+      catalog = current;
+      setCatalog.call(this, current);
+    });
+    const app = await setup(t);
+    for (const id of ["first", "second"]) await app.save(id, provider(`https://${id}.example/v1`));
+    await app.save("group", group(["first", "second"]));
+    await app.save("single", group(["first"]));
+    const read = async (id: string) => (await quotas(app, [id]))[0];
+    await read("group");
+    const first = catalog?.get("first"), second = catalog?.get("second");
+    assert.ok(tracker && first && second && isProviderGateway(first) && isProviderGateway(second));
+    return { app, tracker, first, second, read };
+  };
+  const headers = (short: number, long?: number, retryAfter?: string) => new Headers({
+    "anthropic-ratelimit-unified-5h-utilization": "1",
+    "anthropic-ratelimit-unified-5h-reset": reset(short),
+    ...(long !== undefined && {
+      "anthropic-ratelimit-unified-7d-utilization": "1",
+      "anthropic-ratelimit-unified-7d-reset": reset(long),
+    }),
+    ...(retryAfter !== undefined && { "retry-after": retryAfter }),
+  });
+
+  await t.test("multiple exhausted windows must all reset before a route recovers", async t => {
+    const { app, tracker, first, second, read } = await routes(t);
+    tracker.observeHeaders(first, headers(1, 6), 200);
+    tracker.observeHeaders(second, headers(2), 200);
+    const quota = await read("group");
+    assert.deepEqual([quota.state, quota.resetsAt, quota.windows?.map(window => window.resetsAt)],
+      ["exhausted", reset(2), [reset(2)]]);
+    assert.equal((await read("single")).resetsAt, reset(6));
+    t.mock.timers.tick(3_600_000);
+    assert.deepEqual((await quotas(app, ["first", "second"])).map(row => row.state), ["exhausted", "exhausted"]);
+    assert.equal((await read("group")).resetsAt, reset(2));
+    t.mock.timers.tick(3_600_000);
+    assert.deepEqual((await quotas(app, ["first", "second"])).map(row => row.state), ["exhausted", "ok"]);
+  });
+
+  await t.test("Retry-After can make the route with the first reset recover last", async t => {
+    const { tracker, first, second, read } = await routes(t);
+    tracker.observeHeaders(first, headers(1, undefined, "21600"), 429);
+    tracker.observeHeaders(second, headers(2), 429);
+    const quota = await read("group");
+    assert.deepEqual([quota.state, quota.resetsAt, quota.windows?.map(window => window.resetsAt)],
+      ["rate_limited", reset(2), [reset(2)]]);
+    assert.equal((await read("single")).resetsAt, reset(6));
+    tracker.observeHeaders(second, headers(2), 200);
+    const mixed = await read("group");
+    assert.deepEqual([mixed.state, mixed.resetsAt, mixed.windows?.map(window => window.resetsAt)],
+      ["rate_limited", reset(2), [reset(2)]]);
   });
 });
 
