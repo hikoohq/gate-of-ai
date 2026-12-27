@@ -91,64 +91,21 @@ describe("gate-of-ai Wave 1 UI behavior", () => {
     assert.equal(shiftTrackedIndexOnRemove(1, 1), null);
   });
 
-  it("M-10: typing a colliding prefix in a non-default row never hijacks defaultModel while renaming default row still follows", () => {
-    let vms = [{ id: "a" }, { id: "" }];
-    let defaultModel = "a";
-    let tracked = null;
-
-    // Non-default row 1 types "a" (temporarily collides with default row 0), then "ab"
-    const s1 = resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel, vmIdx: 1, nextId: "a", trackedDefaultIdx: tracked });
-    assert.equal(s1.shouldFollowDefault, false);
-    assert.equal(s1.nextDefaultModel, "a");
-    assert.equal(s1.nextTrackedDefaultIdx, 0);
-    vms = [{ id: "a" }, { id: "a" }];
-    tracked = s1.nextTrackedDefaultIdx;
-
-    const s2 = resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel, vmIdx: 1, nextId: "ab", trackedDefaultIdx: tracked });
-    assert.equal(s2.shouldFollowDefault, false);
-    assert.equal(s2.nextDefaultModel, "a");
-    assert.equal(s2.nextTrackedDefaultIdx, 0);
-    vms = [{ id: "a" }, { id: "ab" }];
-
-    // Original default row 0 rename still follows
-    const s3 = resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel, vmIdx: 0, nextId: "a-v2", trackedDefaultIdx: tracked });
-    assert.equal(s3.shouldFollowDefault, true);
-    assert.equal(s3.nextDefaultModel, "a-v2");
-    assert.equal(s3.nextTrackedDefaultIdx, 0);
-
-    // User explicitly clears defaultModel -> editing row 0 does not auto-pick
-    const s4 = resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel: "", vmIdx: 0, nextId: "a-v3", trackedDefaultIdx: null });
-    assert.equal(s4.shouldFollowDefault, false);
-    assert.equal(s4.nextDefaultModel, "");
-    assert.equal(s4.nextTrackedDefaultIdx, null);
+  it("M-10: non-default colliding prefix never hijacks defaultModel while default rename follows and explicit clear stays empty", () => {
+    const s1 = resolveVmDefaultOnEdit({ virtualModels: [{ id: "a" }, { id: "" }], defaultModel: "a", vmIdx: 1, nextId: "a", trackedDefaultIdx: null });
+    assert.deepEqual(s1, { shouldFollowDefault: false, nextDefaultModel: "a", nextTrackedDefaultIdx: 0 });
+    const s2 = resolveVmDefaultOnEdit({ virtualModels: [{ id: "a" }, { id: "a" }], defaultModel: "a", vmIdx: 1, nextId: "ab", trackedDefaultIdx: s1.nextTrackedDefaultIdx });
+    assert.deepEqual(s2, { shouldFollowDefault: false, nextDefaultModel: "a", nextTrackedDefaultIdx: 0 });
+    const vms = [{ id: "a" }, { id: "ab" }];
+    assert.deepEqual(resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel: "a", vmIdx: 0, nextId: "a-v2", trackedDefaultIdx: s2.nextTrackedDefaultIdx }), { shouldFollowDefault: true, nextDefaultModel: "a-v2", nextTrackedDefaultIdx: 0 });
+    assert.deepEqual(resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel: "", vmIdx: 0, nextId: "a-v3", trackedDefaultIdx: null }), { shouldFollowDefault: false, nextDefaultModel: "", nextTrackedDefaultIdx: null });
   });
 
-  it("M-10: hiding an unrelated row preserves default-row tracking even under duplicate IDs, while hiding the tracked row re-resolves", () => {
-    // Row 1 ("a") is default; row 0 ("ab") temporarily becomes "a", then unrelated row 2 ("c") is hidden.
-    const dupVms = [
-      { id: "a", exposed: true },
-      { id: "a", exposed: true },
-      { id: "c", exposed: false },
-    ];
-    const trackedAfterHideOther = resolveTrackedDefaultVmIdx(dupVms, "a", 1);
-    assert.equal(trackedAfterHideOther, 1);
-
-    const editRow0 = resolveVmDefaultOnEdit({
-      virtualModels: dupVms,
-      defaultModel: "a",
-      vmIdx: 0,
-      nextId: "ax",
-      trackedDefaultIdx: trackedAfterHideOther,
-    });
-    assert.equal(editRow0.shouldFollowDefault, false);
-    assert.equal(editRow0.nextDefaultModel, "a");
-    assert.equal(editRow0.nextTrackedDefaultIdx, 1);
-
-    // Hiding the tracked row itself shifts tracking to the remaining exposed row 0.
-    const hiddenTrackedVms = [
-      { id: "a", exposed: true },
-      { id: "a", exposed: false },
-    ];
-    assert.equal(resolveTrackedDefaultVmIdx(hiddenTrackedVms, "a", 1), 0);
+  it("M-10: hiding unrelated row preserves default-row tracking while hiding tracked row re-resolves", () => {
+    const dupVms = [{ id: "a", exposed: true }, { id: "a", exposed: true }, { id: "c", exposed: false }];
+    const tracked = resolveTrackedDefaultVmIdx(dupVms, "a", 1);
+    assert.equal(tracked, 1);
+    assert.deepEqual(resolveVmDefaultOnEdit({ virtualModels: dupVms, defaultModel: "a", vmIdx: 0, nextId: "ax", trackedDefaultIdx: tracked }), { shouldFollowDefault: false, nextDefaultModel: "a", nextTrackedDefaultIdx: 1 });
+    assert.equal(resolveTrackedDefaultVmIdx([{ id: "a", exposed: true }, { id: "a", exposed: false }], "a", 1), 0);
   });
 });
