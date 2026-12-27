@@ -7,7 +7,7 @@ import {
   type NetworkRoutingConfig, type PluginHostBridge, type UserTagsStoreFile,
 } from "@hikoo-core/ai-law-contracts";
 import {
-  assertWritableSpecVersion, checkId, configDigest, directories, effectiveGatewayAuth, gatewayDestinationDigest, getProviderNativeProtocols, isExternalGateway, isGatewayGroup,
+  assertWritableSpecVersion, checkId, collectProviderModels, configDigest, directories, effectiveGatewayAuth, gatewayDestinationDigest, getProviderNativeProtocols, isExternalGateway, isGatewayGroup,
   isProviderGateway, normalizeUserTags,
   projectProviderEndpoint, readCatalog, readMarketAdoptedIds, readResource, resolveProviderProtocolEndpoints, resolveResourceUserTags, validateGateway,
   type Gateway, type GatewayProtocol, type ModelGroupGateway, type ProviderGateway,
@@ -667,6 +667,19 @@ export class Gateways {
         const derivedProtocol = deriveGroupProtocol(gateway, byId);
         gateway.protocol = derivedProtocol;
         gateway.document = { ...gateway.document, protocol: derivedProtocol };
+      }
+      if (previousGateway && isGatewayGroup(previousGateway) && previousGateway.virtualModels?.length) {
+        const nextIds = new Set(isGatewayGroup(gateway) ? collectGroupModelIds(gateway, existingAll)
+          : isProviderGateway(gateway) ? collectProviderModels(gateway).map(model => model.id) : []);
+        const removed = collectGroupModelIds(previousGateway, existingAll).filter(model => !nextIds.has(model));
+        if (removed.length) {
+          const { resources } = await readCatalog(this.home, ["identity"]);
+          const references = resources.flatMap(row =>
+            row.kind === "identity" && row.gateway === id && row.model && removed.includes(row.model)
+              ? [{ modelId: row.model, identityId: row.id, name: row.name }] : []);
+          if (references.length) throw failedPrecondition("仍有身份使用即将下架的模型，请先修改身份绑定。",
+            { code: "GATEWAY_IN_USE", gatewayId: id, references });
+        }
       }
       if (previousGateway && isProviderGateway(previousGateway) && isGatewayGroup(gateway)) {
         const refs = findReferencingGroups(id, existingAll);

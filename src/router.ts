@@ -1,5 +1,5 @@
 import {
-  GATEWAY_DEFAULT_RETRYABLE_STATUSES, isProviderGateway,
+  GATEWAY_DEFAULT_RETRYABLE_STATUSES, isAvailableVirtualModel, isProviderGateway,
   type GatewayGroupRoute, type GatewayGroupStrategy, type GatewayProtocol, type ProviderGateway,
 } from "@hikoo-core/ai-scroll-spec";
 import { proxyCredentialSecrets } from "@hikoo-core/ai-tide-core/net";
@@ -114,7 +114,7 @@ export class GatewayRouter {
   async routeGroupRequest(ctx: GroupRouteContext): Promise<void> {
     const { group, protocol, body, leaseToken } = ctx;
     const requestedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined;
-    const virtualModels = group.virtualModels?.length ? group.virtualModels.filter((model) => model.exposed !== false) : undefined;
+    const virtualModels = group.virtualModels?.length ? group.virtualModels.filter(isAvailableVirtualModel) : undefined;
     const effectiveModel = requestedModel ?? (virtualModels
       ? defaultVirtualModel(virtualModels.map(({ id }) => id), group.defaultModel)
       : group.defaultModel);

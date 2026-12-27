@@ -1,6 +1,6 @@
 import { invalidArgument } from "@hikoo-core/ai-law-contracts";
 import {
-  collectGroupModels, getProviderNativeProtocols, isExternalGateway, isGatewayGroup, isProviderGateway,
+  collectGroupModels, getProviderNativeProtocols, isAvailableVirtualModel, isExternalGateway, isGatewayGroup, isProviderGateway,
   projectProviderEndpoint, resolveProviderModelEndpoint, resolveProviderProtocolEndpoints,
   type Gateway,
   type GatewayGroupRoute,
@@ -77,7 +77,13 @@ export function validateGroupRoutes(
   const routes = locatedRoutes(group);
   const byId = new Map(allGateways.map((g) => [g.id, g]));
   const issues: RouteIssue[] = [];
-  if (!routes.some(({ route }) => route.enabled !== false)) {
+  for (const [virtualModelIndex, model] of (group.virtualModels ?? []).entries()) {
+    if (model.exposed !== false && !isAvailableVirtualModel(model)) {
+      issues.push({ field: "routes", virtualModelIndex, reason: "NO_ENABLED_ROUTES",
+        message: `请为公开模型「${model.id}」至少启用一条供应商路线，或下架该模型。` });
+    }
+  }
+  if (!issues.length && !routes.some(({ route }) => route.enabled !== false)) {
     issues.push({ field: "routes", reason: "NO_ENABLED_ROUTES", message: "请至少启用一条供应商路线。" });
   }
   const external = (gatewayId: string) => ({
