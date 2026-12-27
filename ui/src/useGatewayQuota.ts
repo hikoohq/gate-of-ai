@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import type { GatewayProviderHealth } from "@hikoo-core/ai-law-contracts";
+import {
+  CORE_QUOTA_CHANGED_EVENT,
+  type GatewayProviderHealth,
+  type QuotaChangedEvent,
+  type UnifiedQuotaSnapshot,
+} from "@hikoo-core/ai-law-contracts";
 import { i18n } from "@hikoo-core/ai-weaver-ui";
 import {
+  hasSubscriptionMetadataChanged,
   isFreshValidQuotaSnapshot,
   isSnapshotAutoRefreshSkippable,
   resolveAutoRefreshResetsAt,
@@ -75,11 +81,35 @@ function gatewayQuotaDegradationRank(snap: GatewayQuotaSnapshot): number {
   return 0;
 }
 
+function isGatewayQuotaClearPayload(snapshot: GatewayQuotaSnapshot): boolean {
+  return (
+    snapshot.checkedAt === "" &&
+    (snapshot.state === "unknown" || snapshot.state === "unsupported") &&
+    snapshot.remaining === undefined &&
+    snapshot.limit === undefined &&
+    (!snapshot.windows || snapshot.windows.length === 0) &&
+    snapshot.errorKind === undefined &&
+    !snapshot.subscriptionExpiresAt &&
+    !snapshot.subscriptionOverride
+  );
+}
+
+function unifiedToGatewaySnapshot(
+  gatewayId: string,
+  snapshot: UnifiedQuotaSnapshot,
+): GatewayQuotaSnapshot {
+  const { scope: _scope, scopeId: _scopeId, ...rest } = snapshot;
+  return {
+    ...rest,
+    gatewayId,
+  } as GatewayQuotaSnapshot;
+}
+
 /**
  * #170: Unified per-key quota snapshot arbitration shared by
  * `quota.changed` events and manual/auto `gateways.quota.get` RPCs within the same catalog generation.
- * Strictly rejects checkedAt regressions; on equal checkedAt allows one-way degradation only
- * (non-stale deterministic error > exhausted > stale/transient > ok/low).
+ * Strictly rejects checkedAt regressions; on equal checkedAt allows one-way degradation or
+ * subscription metadata updates without degrading quota state.
  */
 function shouldAdoptGatewayQuotaSnapshot(
   current: GatewayQuotaSnapshot | undefined,
@@ -93,7 +123,11 @@ function shouldAdoptGatewayQuotaSnapshot(
     if (nextMs === prevMs) {
       const prevRank = gatewayQuotaDegradationRank(current);
       const nextRank = gatewayQuotaDegradationRank(incoming);
-      return nextRank > prevRank || (nextRank === 3 && prevRank === 3 && incoming.errorKind !== current.errorKind);
+      return (
+        nextRank > prevRank ||
+        (nextRank === 3 && prevRank === 3 && incoming.errorKind !== current.errorKind) ||
+        (nextRank >= prevRank && hasSubscriptionMetadataChanged(current, incoming))
+      );
     }
     return true;
   }
@@ -254,13 +288,58 @@ export function useGatewayQuota({
     [creatingRef, setListState, setSelected],
   );
 
-  useUiEvent<{ gatewayId?: unknown; snapshot?: GatewayQuotaSnapshot }>(
+  const clearGatewayQuota = useCallback(
+    (gatewayId: string) => {
+      latestQuotaByIdRef.current.delete(gatewayId);
+      setListState((prev) => ({
+        ...prev,
+        gateways: prev.gateways.map((gw) => (gw.id === gatewayId ? { ...gw, quota: undefined } : gw)),
+      }));
+      setSelected((prev) => {
+        if (creatingRef.current || !prev || prev.id !== gatewayId) return prev;
+        return { ...prev, quota: undefined };
+      });
+    },
+    [creatingRef, setListState, setSelected],
+  );
+
+  const applySubscriptionSnapshot = useCallback(
+    (gatewayId: string, snapshot: UnifiedQuotaSnapshot | null) => {
+      if (!gatewayId) return;
+      if (!snapshot) {
+        clearGatewayQuota(gatewayId);
+        return;
+      }
+      const next = unifiedToGatewaySnapshot(gatewayId, snapshot);
+      latestQuotaByIdRef.current.set(gatewayId, next);
+      setListState((prev) => ({
+        ...prev,
+        gateways: prev.gateways.map((gw) => (gw.id === gatewayId ? { ...gw, quota: next } : gw)),
+      }));
+      setSelected((prev) => {
+        if (creatingRef.current || !prev || prev.id !== gatewayId) return prev;
+        return { ...prev, quota: next };
+      });
+    },
+    [clearGatewayQuota, creatingRef, setListState, setSelected],
+  );
+
+  useUiEvent<{ gatewayId?: unknown; snapshot?: GatewayQuotaSnapshot | null }>(
     "hikoo.gate-of-ai.quota.changed",
     (payload) => {
       if (!payload || typeof payload !== "object") return;
       const { gatewayId, snapshot } = payload;
-      if (typeof gatewayId !== "string" || !snapshot || typeof snapshot !== "object") return;
+      if (typeof gatewayId !== "string") return;
+      if (snapshot === null) {
+        clearGatewayQuota(gatewayId);
+        return;
+      }
+      if (!snapshot || typeof snapshot !== "object") return;
       const normalized = { ...snapshot, gatewayId };
+      if (isGatewayQuotaClearPayload(normalized)) {
+        clearGatewayQuota(gatewayId);
+        return;
+      }
       const adopted = applySnapshots([normalized]);
       if (adopted.length === 0) return;
       const effective = adopted[0]!;
@@ -271,6 +350,16 @@ export function useGatewayQuota({
       }
     },
   );
+
+  useUiEvent<Partial<QuotaChangedEvent>>(CORE_QUOTA_CHANGED_EVENT, (payload) => {
+    if (!payload || payload.scope !== "gateway" || !payload.scopeId) return;
+    if (payload.snapshot === null) {
+      clearGatewayQuota(payload.scopeId);
+      return;
+    }
+    if (!payload.snapshot) return;
+    applySnapshots([unifiedToGatewaySnapshot(payload.scopeId, payload.snapshot)]);
+  });
 
   const resetQuotaUi = useCallback(() => {
     sessionGenRef.current += 1;
@@ -304,7 +393,12 @@ export function useGatewayQuota({
         if (res?.snapshots?.length) {
           const changed = res.snapshots.filter((item) => {
             const cur = gatewaysRef.current.find((g) => g.id === item.gatewayId)?.quota;
-            return !cur || cur.checkedAt !== item.checkedAt || cur.state !== item.state;
+            return (
+              !cur ||
+              cur.checkedAt !== item.checkedAt ||
+              cur.state !== item.state ||
+              hasSubscriptionMetadataChanged(cur, item)
+            );
           });
           if (changed.length > 0) {
             applySnapshots(changed, { startVersions });
@@ -570,6 +664,7 @@ export function useGatewayQuota({
     quotaRefreshing: Boolean(selected && refreshingIds.has(selected.id)),
     quotaRefreshingIds: refreshingIds,
     applySnapshots,
+    applySubscriptionSnapshot,
     markObservedIds,
     handleRefreshQuota,
     handleRefreshProviderQuota,
