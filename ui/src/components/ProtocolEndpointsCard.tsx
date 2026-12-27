@@ -36,6 +36,7 @@ import {
   savedDestinationSignature,
   savedEndpointDestinationSignature,
   setPrimaryProtocolDraft,
+  shouldShowDisabledEndpointEditor,
   toggleProtocolEndpointDraft,
   updateProtocolEndpointDraft,
   updateProtocolModelRowDraft,
@@ -196,9 +197,11 @@ export function ProtocolEndpointsCard({
   const autoIdPrefix = useId();
   const idPrefix = urlFieldIdPrefix ?? autoIdPrefix;
   const [activeProto, setActiveProto] = useState<GatewayProtocol>(draft.protocol);
+  const [openDisabledDrafts, setOpenDisabledDrafts] = useState<Partial<Record<GatewayProtocol, boolean>>>({});
 
   useEffect(() => {
     setActiveProto(draft.protocol);
+    setOpenDisabledDrafts({});
   }, [selected?.id, creating]);
 
   useEffect(() => {
@@ -338,6 +341,10 @@ export function ProtocolEndpointsCard({
                     data-proto-enable={effectiveProto}
                     onChange={(event) => {
                       const nextEnabled = event.target.checked;
+                      setOpenDisabledDrafts((prev) => ({
+                        ...prev,
+                        [effectiveProto]: !nextEnabled && Boolean(endpoint.upstreamUrl.trim()),
+                      }));
                       onDraftChange(
                         (prev) => toggleProtocolEndpointDraft(prev, effectiveProto, nextEnabled, selectedAdapter),
                         { invalidateTest: true },
@@ -382,7 +389,11 @@ export function ProtocolEndpointsCard({
           )}
 
           {!isSubscription && !endpoint.enabled ? (
-            endpoint.upstreamUrl.trim() || urlError?.protocol === effectiveProto ? (
+            shouldShowDisabledEndpointEditor({
+              upstreamUrl: endpoint.upstreamUrl,
+              hasUrlError: urlError?.protocol === effectiveProto,
+              keptOpen: Boolean(openDisabledDrafts[effectiveProto]),
+            }) ? (
               <>
                 <p className="sp-field-hint">{gt("gate.proto.disabledDraftHint")}</p>
                 <Field
@@ -409,9 +420,17 @@ export function ProtocolEndpointsCard({
                           : undefined
                       }
                       placeholder={officialPresetUrl || gt("gate.conn.url.placeholder")}
+                      onFocus={() =>
+                        setOpenDisabledDrafts((prev) =>
+                          prev[effectiveProto] ? prev : { ...prev, [effectiveProto]: true },
+                        )
+                      }
                       onBlur={() => onUrlBlur?.()}
                       onChange={(event) => {
                         const url = event.target.value;
+                        setOpenDisabledDrafts((prev) =>
+                          prev[effectiveProto] ? prev : { ...prev, [effectiveProto]: true },
+                        );
                         onClearUrlError?.();
                         onDraftChange(
                           (prev) =>
@@ -447,6 +466,7 @@ export function ProtocolEndpointsCard({
                       variant="quiet"
                       data-action={`discard-disabled-proto-${effectiveProto}`}
                       onClick={() => {
+                        setOpenDisabledDrafts((prev) => ({ ...prev, [effectiveProto]: false }));
                         onClearUrlError?.();
                         onDraftChange(
                           (prev) => discardDisabledEndpointDraft(prev, effectiveProto),

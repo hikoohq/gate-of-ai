@@ -497,11 +497,11 @@ test("UX2: validateProviderEndpointsForSave rejects bad-url/empty/non-http with 
   }
 });
 
-test("W16-M12: disabled protocol with invalid URL is caught, discardable, and backend details map to protocol without leaking raw URL", async () => {
+test("W16-M12: disabled protocol with invalid URL is caught, stays editable when cleared for refill, and is discardable", async () => {
   const {
     createDraftFromGateway,
     discardDisabledEndpointDraft,
-    parseBackendProviderEndpointUrlError,
+    shouldShowDisabledEndpointEditor,
     validateProviderEndpointsForSave,
     i18n,
   } = await loadBundle();
@@ -523,7 +523,7 @@ test("W16-M12: disabled protocol with invalid URL is caught, discardable, and ba
         upstreamUrl: "https://api.example.com/v1",
       },
     });
-    // Positive: disabled endpoint with query string is flagged on that protocol, and discarding clears it while keeping primary intact
+    // Positive: disabled endpoint with query string is flagged on that protocol, stays open when cleared to refill, and discarding clears it cleanly
     const withBadDisabled = {
       ...baseDraft,
       endpoints: {
@@ -534,6 +534,8 @@ test("W16-M12: disabled protocol with invalid URL is caught, discardable, and ba
     const err = validateProviderEndpointsForSave(withBadDisabled);
     assert.equal(err?.protocol, "openai-responses");
     assert.equal(err?.disabled, true);
+    assert.equal(shouldShowDisabledEndpointEditor({ upstreamUrl: "", hasUrlError: false, keptOpen: true }), true);
+    assert.equal(shouldShowDisabledEndpointEditor({ upstreamUrl: "", hasUrlError: false, keptOpen: false }), false);
     const cleaned = discardDisabledEndpointDraft(withBadDisabled, "openai-responses");
     assert.equal(cleaned.endpoints["openai-responses"].upstreamUrl, "");
     assert.equal(cleaned.endpoints["openai-chat"].upstreamUrl, "https://api.example.com/v1");
@@ -549,7 +551,7 @@ test("W16-M12: disabled protocol with invalid URL is caught, discardable, and ba
     };
     assert.equal(validateProviderEndpointsForSave(withValidDisabled), null);
 
-    // Boundary 2: credentials in URL rejected & backend details={field:"upstreamUrl",protocol} maps cleanly without echoing URL
+    // Boundary 2: credentials in URL rejected without echoing raw credentials
     const credDraft = {
       ...baseDraft,
       endpoints: {
@@ -560,12 +562,6 @@ test("W16-M12: disabled protocol with invalid URL is caught, discardable, and ba
     const credErr = validateProviderEndpointsForSave(credDraft);
     assert.equal(credErr?.protocol, "openai-chat");
     assert.doesNotMatch(credErr?.message ?? "", /secret/);
-    const backendMapped = parseBackendProviderEndpointUrlError(
-      { code: "INVALID_ARGUMENT", message: "bad", details: { field: "upstreamUrl", protocol: "openai-responses" } },
-      withBadDisabled,
-    );
-    assert.equal(backendMapped?.protocol, "openai-responses");
-    assert.equal(backendMapped?.disabled, true);
   } finally {
     i18n.set(prevLocale);
   }

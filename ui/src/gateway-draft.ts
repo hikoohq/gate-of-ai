@@ -645,38 +645,28 @@ function validateSingleProviderEndpointUrl(
       message: gt("gate.proto.urlRequiredErr", { proto: protoLabel }),
     };
   }
+  const makeInvalid = (message: string): ProviderEndpointUrlValidationError => ({
+    protocol: proto,
+    code: "invalid_url",
+    ...(options.disabled ? { disabled: true } : {}),
+    message,
+  });
+  const invalidMsg = options.disabled
+    ? gt("gate.proto.disabledUrlInvalidErr", { proto: protoLabel })
+    : gt("gate.proto.urlInvalidErr", { proto: protoLabel });
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
-    return {
-      protocol: proto,
-      code: "invalid_url",
-      ...(options.disabled ? { disabled: true } : {}),
-      message: options.disabled
-        ? gt("gate.proto.disabledUrlInvalidErr", { proto: protoLabel })
-        : gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
-    };
+    return makeInvalid(invalidMsg);
   }
   if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
-    return {
-      protocol: proto,
-      code: "invalid_url",
-      ...(options.disabled ? { disabled: true } : {}),
-      message: options.disabled
-        ? gt("gate.proto.disabledUrlInvalidErr", { proto: protoLabel })
-        : gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
-    };
+    return makeInvalid(invalidMsg);
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-    return {
-      protocol: proto,
-      code: "invalid_url",
-      ...(options.disabled ? { disabled: true } : {}),
-      message: options.disabled
-        ? gt("gate.proto.disabledUrlInvalidErr", { proto: protoLabel })
-        : gt("gate.proto.urlDisallowedPartsErr", { proto: protoLabel }),
-    };
+    return makeInvalid(
+      options.disabled ? invalidMsg : gt("gate.proto.urlDisallowedPartsErr", { proto: protoLabel }),
+    );
   }
   return null;
 }
@@ -741,29 +731,13 @@ export function discardDisabledEndpointDraft(draft: GatewayDraft, protocol: Gate
   };
 }
 
-/** Maps backend INVALID_ARGUMENT details={ field: "upstreamUrl", protocol } to protocol-targeted UI error without echoing raw URLs. */
-export function parseBackendProviderEndpointUrlError(
-  error: unknown,
-  draft: Pick<GatewayDraft, "entryKind" | "protocol" | "endpoints">,
-): ProviderEndpointUrlValidationError | null {
-  if (draft.entryKind === "group" || !error || typeof error !== "object") return null;
-  const details = (error as { details?: Record<string, unknown> }).details;
-  if (!details || typeof details !== "object" || details.field !== "upstreamUrl") return null;
-  const rawProto = details.protocol;
-  if (typeof rawProto !== "string" || !(GATEWAY_PROTOCOL_ORDER as readonly string[]).includes(rawProto)) {
-    return null;
-  }
-  const protocol = rawProto as GatewayProtocol;
-  const disabled = protocol !== draft.protocol && !draft.endpoints[protocol]?.enabled;
-  const protoLabel = PROTOCOL_SHORT[protocol] ?? protocol;
-  return {
-    protocol,
-    code: "invalid_url",
-    ...(disabled ? { disabled: true } : {}),
-    message: disabled
-      ? gt("gate.proto.disabledUrlInvalidErr", { proto: protoLabel })
-      : gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
-  };
+/** Keeps the disabled endpoint URL editor mounted while editing even if cleared to empty for refill. */
+export function shouldShowDisabledEndpointEditor(params: {
+  upstreamUrl: string;
+  hasUrlError: boolean;
+  keptOpen: boolean;
+}): boolean {
+  return params.keptOpen || Boolean(params.upstreamUrl.trim()) || params.hasUrlError;
 }
 
 export { formatProbeFailureSummary, formatTestResultSummary } from "./probe-summary.js";

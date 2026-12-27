@@ -93,7 +93,6 @@ export interface GatewayDetailProps {
   draft: GatewayDraft;
   dirty: boolean;
   backendGroupError?: GroupRouteValidationError | null;
-  backendEndpointUrlError?: { protocol: GatewayProtocol; message: string; seq: number } | null;
   sectionDirty: Record<GatewaySection, boolean>;
   draftChangeToken: number;
   routing: NetworkRoutingConfig;
@@ -155,7 +154,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const {
     active, secretResetTick, editorKey, creating, createExiting = false, justCreated = false, selected, allGateways, allUserTags, draft, dirty,
     backendGroupError = null,
-    backendEndpointUrlError = null,
     sectionDirty, draftChangeToken, routing,
     adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
@@ -216,17 +214,6 @@ export function GatewayDetail(props: GatewayDetailProps) {
       setEndpointUrlError(null);
     }
   }, [draft, endpointUrlError]);
-
-  useEffect(() => {
-    if (!backendEndpointUrlError) return;
-    setSubmitAttempted(true);
-    if (!creating) setSubTab("conn");
-    setEndpointUrlError((prev) => ({
-      protocol: backendEndpointUrlError.protocol,
-      message: backendEndpointUrlError.message,
-      seq: (prev?.seq ?? 0) + 1,
-    }));
-  }, [backendEndpointUrlError, creating]);
 
   const validateEndpointsOrFocus = (): boolean => {
     const urlErr = validateProviderEndpointsForSave(draft);
@@ -1112,14 +1099,13 @@ export function GatewayDetail(props: GatewayDetailProps) {
                   const proto = tabId.slice(PROTO_TAB_PREFIX.length) as GatewayProtocol;
                   const targetErr = liveEndpointUrlError ?? effectiveUrlError;
                   if (!creating) setSubTab("conn");
-                  setEndpointUrlError((prev) => ({
-                    protocol: proto,
-                    message:
-                      targetErr?.protocol === proto
-                        ? targetErr.message
-                        : gt("gate.proto.urlInvalidErr", { proto: PROTOCOL_SHORT[proto] ?? proto }),
-                    seq: (prev?.seq ?? 0) + 1,
-                  }));
+                  if (targetErr?.protocol === proto) {
+                    setEndpointUrlError((prev) => ({
+                      protocol: proto,
+                      message: targetErr.message,
+                      seq: (prev?.seq ?? 0) + 1,
+                    }));
+                  }
                   return;
                 }
                 if (!creating) setSubTab(tabId as ProviderSubTab);

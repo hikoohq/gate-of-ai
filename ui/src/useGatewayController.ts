@@ -20,7 +20,6 @@ import {
   mergeGatewayPreservingCache,
   mergeSavedGatewayWithCache,
   parseBackendGroupRouteError,
-  parseBackendProviderEndpointUrlError,
   parseKeyDestinationChangedDetails,
   readGatewayUserTags,
   reconcileDraftApiKeyDestination,
@@ -158,11 +157,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const [testResult, setTestResult] = useState<GatewayTestResultView | null>(null);
   const clearTestResult = useCallback(() => setTestResult(null), []);
   const [backendGroupError, setBackendGroupError] = useState<GroupRouteValidationError | null>(null);
-  const [backendEndpointUrlError, setBackendEndpointUrlError] = useState<{
-    protocol: GatewayProtocol;
-    message: string;
-    seq: number;
-  } | null>(null);
 
   const [refreshing, setRefreshing] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
@@ -326,7 +320,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setTesting(false); setTestingProtocol(null); setSelected(next); setCreating(!next);
     setPendingKeyReuseConfirm(null);
     replacePageDraft(nextDraft);
-    setActionNotice(null); setTestResult(null); setBackendGroupError(null); setBackendEndpointUrlError(null);
+    setActionNotice(null); setTestResult(null); setBackendGroupError(null);
     setApiKeyEditSeq(0); setProxyCredEditSeq(0);
     if (!preserveLayout) {
       setMobileView("detail");
@@ -799,7 +793,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       if (options?.bumpProxyCredSeq) setProxyCredEditSeq((n) => n + 1);
       if (options?.invalidateTest) { testGenRef.current += 1; setTesting(false); setTestingProtocol(null); setTestResult(null); }
       setBackendGroupError(null);
-      setBackendEndpointUrlError(null);
       const subLink = options?.subLink;
       const gatewayId = creatingRef.current ? "__create__" : (selectedRef.current?.id ?? "");
       const prev = draftRef.current;
@@ -1016,7 +1009,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setSaving(true);
     setActionNotice(null);
     setBackendGroupError(null);
-    setBackendEndpointUrlError(null);
     const payload = buildGatewayPayload(submittedDraft, prevSelected);
     const prevBase = !wasCreating && prevSelected
       ? createDraftFromGateway(prevSelected, prevSelected.entryKind)
@@ -1074,12 +1066,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
           return;
         }
       }
-      const epErr = parseBackendProviderEndpointUrlError(error, submittedDraft);
-      const message = epErr ? epErr.message : errorText(error);
+      const message = errorText(error);
       setBackendGroupError(parseBackendGroupRouteError(error, submittedDraft));
-      setBackendEndpointUrlError((prev) =>
-        epErr ? { protocol: epErr.protocol, message: epErr.message, seq: (prev?.seq ?? 0) + 1 } : null,
-      );
       setStatus(message, true);
       setActionNotice({ tone: "error", text: message });
     } finally {
@@ -1101,7 +1089,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setSaving(true);
     setActionNotice(null);
     setBackendGroupError(null);
-    setBackendEndpointUrlError(null);
     try {
       const saved = await bridge.invoke<GatewayListItem>("gateways.save", {
         ...pending.payload,
@@ -1306,7 +1293,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     sectionDirty, draftChangeToken,
     desktopMode, setDesktopMode, mobileView, setMobileView,
     usageRefreshSeq, setUsageRefreshSeq, secretResetTick, bumpSecretResetTick,
-    lastSync, setStatus, setActionNotice, testResult, clearTestResult, backendGroupError, backendEndpointUrlError,
+    lastSync, setStatus, setActionNotice, testResult, clearTestResult, backendGroupError,
     refreshing, loadedOnce, saving, testing, testingProtocol, mergeCandidates, quotaRefreshing, quotaRefreshingIds, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     deleteTarget, setDeleteTarget, deleting,
     pendingDiscard, setPendingDiscard, requestDiscard, confirmDiscard,
