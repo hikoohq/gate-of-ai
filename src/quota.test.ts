@@ -1394,7 +1394,7 @@ test("group quota tracks only observed routes, preserves health on failures, and
 test("gateway subscription changes publish even without a quota observation", { timeout: 5000 }, async t => {
   const scopeId = "work", scope = "gateway", value = { date: "2027-02-28", renewalMode: "once" };
   const app = await setup(t, undefined, { subscriptionAuthorized: () => false,
-    handle: (_, method) => method === "quota.subscription.list" ? { items: [{ scopeId, ...value }] } : undefined });
+    handle: (_, method) => method === "quota.subscription.list" ? { items: [{ scope, scopeId, ...value }] } : undefined });
   await app.save(scopeId, provider("https://work.example/v1"));
   const [snapshot] = await quotas(app, [scopeId]);
   assert.deepEqual([snapshot.subscriptionOverride, Date.parse(snapshot.checkedAt), snapshot.state, snapshot.source],

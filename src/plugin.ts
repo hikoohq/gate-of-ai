@@ -216,9 +216,10 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
   const quotaCacheWarning = () => context.logger.warn("额度快照缓存读写失败。");
   const quota = new QuotaTracker(gateways, adapters, health, settings, kit.events, context.cacheDir, { onPersistenceError: quotaCacheWarning });
   await quota.load();
-  const subscriptions = await callGatewayCore<{ items: Array<SubscriptionOverride & { scopeId: string }> }>(
+  const subscriptions = await callGatewayCore<{ items: Array<SubscriptionOverride & { scope: "gateway"; scopeId: string }> }>(
     context.host, "quota.subscription.list", { scope: "gateway" }).catch(() => undefined);
-  for (const { scopeId, ...value } of subscriptions?.items ?? []) await quota.setSubscription(scopeId, value, false);
+  for (const { scopeId, date, renewalMode } of subscriptions?.items ?? [])
+    await quota.setSubscription(scopeId, { date, renewalMode }, false);
   kit.events.onTopic(CORE_QUOTA_CHANGED_EVENT, payload => {
     const event = payload as QuotaChangedEvent;
     if (event?.scope === "gateway" && isValidHikooId(event.scopeId))
