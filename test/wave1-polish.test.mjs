@@ -89,4 +89,36 @@ describe("gate-of-ai Wave 1 UI behavior", () => {
     assert.equal(shiftTrackedIndexOnRemove(2, 0), 1);
     assert.equal(shiftTrackedIndexOnRemove(1, 1), null);
   });
+
+  it("M-10: typing a colliding prefix in a non-default row never hijacks defaultModel while renaming default row still follows", () => {
+    let vms = [{ id: "a" }, { id: "" }];
+    let defaultModel = "a";
+    let tracked = null;
+
+    // Non-default row 1 types "a" (temporarily collides with default row 0), then "ab"
+    const s1 = resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel, vmIdx: 1, nextId: "a", trackedDefaultIdx: tracked });
+    assert.equal(s1.shouldFollowDefault, false);
+    assert.equal(s1.nextDefaultModel, "a");
+    assert.equal(s1.nextTrackedDefaultIdx, 0);
+    vms = [{ id: "a" }, { id: "a" }];
+    tracked = s1.nextTrackedDefaultIdx;
+
+    const s2 = resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel, vmIdx: 1, nextId: "ab", trackedDefaultIdx: tracked });
+    assert.equal(s2.shouldFollowDefault, false);
+    assert.equal(s2.nextDefaultModel, "a");
+    assert.equal(s2.nextTrackedDefaultIdx, 0);
+    vms = [{ id: "a" }, { id: "ab" }];
+
+    // Original default row 0 rename still follows
+    const s3 = resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel, vmIdx: 0, nextId: "a-v2", trackedDefaultIdx: tracked });
+    assert.equal(s3.shouldFollowDefault, true);
+    assert.equal(s3.nextDefaultModel, "a-v2");
+    assert.equal(s3.nextTrackedDefaultIdx, 0);
+
+    // User explicitly clears defaultModel -> editing row 0 does not auto-pick
+    const s4 = resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel: "", vmIdx: 0, nextId: "a-v3", trackedDefaultIdx: null });
+    assert.equal(s4.shouldFollowDefault, false);
+    assert.equal(s4.nextDefaultModel, "");
+    assert.equal(s4.nextTrackedDefaultIdx, null);
+  });
 });
