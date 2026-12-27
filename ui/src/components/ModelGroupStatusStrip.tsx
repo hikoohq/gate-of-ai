@@ -2,7 +2,7 @@ import type { ComponentProps } from "react";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import { QuotaInlineBadge, StatusBadge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayRuntimeStatus } from "../../../src/contract.js";
-import { collectGroupModelIds } from "../external-config-model.js";
+import { collectGroupModelIds, resolveExportDefaultModel } from "../external-config-model.js";
 import { PROTOCOL_SHORT, resolveGroupModelNativeProtocols, type GatewayListItem } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 import { GroupExportKeysSection } from "./GroupExportKeysSection.js";
@@ -109,10 +109,7 @@ export function ModelGroupExportTabPanel({
   onStatus,
 }: ModelGroupExportTabPanelProps) {
   const groupAvailableModels = collectGroupModelIds(selected, allGateways);
-  const preferredDefault =
-    selected.defaultModel && groupAvailableModels.includes(selected.defaultModel)
-      ? selected.defaultModel
-      : (groupAvailableModels[0] ?? selected.defaultModel);
+  const preferredDefault = resolveExportDefaultModel(selected.defaultModel, groupAvailableModels);
   const defaultModelNativeProtos = resolveGroupModelNativeProtocols(selected, allGateways, preferredDefault);
   return (
     <GroupExportKeysSection

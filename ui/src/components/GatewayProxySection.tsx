@@ -17,6 +17,7 @@ import {
   formatProxyNodeSelectLabel,
   proxyNodeLabel,
   resolveMatchedEgressNode,
+  resolvePastedInputValue,
   splitProxyUrlCredentials,
   type NetworkRoutingConfig,
 } from "../network-types.js";
@@ -186,21 +187,44 @@ export function GatewayProxySection({
                 placeholder={gt("gate.proxySec.legacyUrlPh")}
                 onChange={(event) => {
                   const raw = event.target.value;
-                  const split = splitProxyUrlCredentials(raw);
-                  if (split && (split.username || split.password)) {
-                    onDraftChange(
-                      (prev) => ({
-                        ...prev,
-                        proxyUrl: split.cleanUrl,
-                        proxyUsername: split.username ?? prev.proxyUsername,
-                        proxyPassword: split.password ?? prev.proxyPassword,
-                        clearProxyAuth: false,
-                      }),
-                      { invalidateTest: true, bumpProxyCredSeq: true },
-                    );
-                    return;
-                  }
                   onDraftChange((prev) => ({ ...prev, proxyUrl: raw }), { invalidateTest: true });
+                }}
+                onPaste={(event) => {
+                  const pasted = event.clipboardData?.getData("text");
+                  if (!pasted) return;
+                  const nextRaw = resolvePastedInputValue(
+                    draft.proxyUrl,
+                    pasted,
+                    event.currentTarget.selectionStart,
+                    event.currentTarget.selectionEnd,
+                  );
+                  const split = splitProxyUrlCredentials(nextRaw);
+                  if (!split || !(split.username || split.password)) return;
+                  event.preventDefault();
+                  onDraftChange(
+                    (prev) => ({
+                      ...prev,
+                      proxyUrl: split.cleanUrl,
+                      proxyUsername: split.username ?? prev.proxyUsername,
+                      proxyPassword: split.password ?? prev.proxyPassword,
+                      clearProxyAuth: false,
+                    }),
+                    { invalidateTest: true, bumpProxyCredSeq: true },
+                  );
+                }}
+                onBlur={() => {
+                  const split = splitProxyUrlCredentials(draft.proxyUrl);
+                  if (!split || !(split.username || split.password)) return;
+                  onDraftChange(
+                    (prev) => ({
+                      ...prev,
+                      proxyUrl: split.cleanUrl,
+                      proxyUsername: split.username ?? prev.proxyUsername,
+                      proxyPassword: split.password ?? prev.proxyPassword,
+                      clearProxyAuth: false,
+                    }),
+                    { invalidateTest: true, bumpProxyCredSeq: true },
+                  );
                 }}
               />
             </Field>

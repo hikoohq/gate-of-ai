@@ -53,14 +53,16 @@ const basePreview = {
 };
 
 test("collectGroupModelIds matches backend export-group model visibility rules", () => {
-  // 1. When virtualModels are configured, only exposed virtualModels are returned (never underlying routes or orphan defaultModel).
+  // 1. When virtualModels are configured, only exposed virtualModels with an enabled provider route are returned (never underlying routes or orphan defaultModel).
   const virtualOnly = collectGroupModelIds(
     {
       protocol: "openai-chat",
       virtualModels: [
-        { id: "vm-hidden", exposed: false },
-        { id: "vm-main", exposed: true },
-        { id: "vm-chat" },
+        { id: "vm-hidden", exposed: false, routes: [{ gatewayId: "upstream-1", enabled: true }] },
+        { id: "vm-disabled", exposed: true, routes: [{ gatewayId: "upstream-1", enabled: false }] },
+        { id: "vm-no-provider", exposed: true, routes: [{ gatewayId: "missing", enabled: true }] },
+        { id: "vm-main", exposed: true, routes: [{ gatewayId: "upstream-1", enabled: true }] },
+        { id: "vm-chat", routes: [{ gatewayId: "upstream-1", enabled: true }] },
       ],
       routes: [
         { gatewayId: "upstream-1", model: "route-only-model", enabled: true },

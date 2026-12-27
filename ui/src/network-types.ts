@@ -233,6 +233,23 @@ export function parseFourPartProxyLine(
   };
 }
 
+export function resolvePastedInputValue(
+  currentValue: string,
+  pastedText: string,
+  selectionStart?: number | null,
+  selectionEnd?: number | null,
+): string {
+  const start =
+    typeof selectionStart === "number" && Number.isFinite(selectionStart)
+      ? Math.max(0, Math.min(selectionStart, currentValue.length))
+      : currentValue.length;
+  const end =
+    typeof selectionEnd === "number" && Number.isFinite(selectionEnd)
+      ? Math.max(start, Math.min(selectionEnd, currentValue.length))
+      : currentValue.length;
+  return currentValue.slice(0, start) + pastedText + currentValue.slice(end);
+}
+
 export function splitProxyUrlCredentials(
   raw: string,
   defaultFourPartProtocol: "http" | "socks5" = "http",

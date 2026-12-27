@@ -46,6 +46,7 @@ import {
   proxyNodeLabel,
   resolveEffectiveDefaultEgressMode,
   resolveNextPendingNodeAuth,
+  resolvePastedInputValue,
   splitProxyUrlCredentials,
   type FourPartProtocolOption,
   type EgressPreset,
@@ -62,7 +63,9 @@ import {
 import {
   EMPTY_NODE_DRAFT,
   allocateUniqueNodeId,
+  applyFourPartProtocolChange,
   applyNodeUrlInputChange,
+  commitNodeUrlCredentials,
   normalizeTagList,
   sameDomainPatternList,
   sameNodes,
@@ -883,8 +886,10 @@ export function ProxyTabView({
     const name = nodeEditor.name.trim() || formatProxyHostPort(host, port);
     const pastedUser = split.username ?? "";
     const pastedPass = split.password ?? "";
-    const inputUser = nodeEditor.proxyUsername || pastedUser;
-    const inputPass = nodeEditor.proxyPassword || pastedPass;
+    const hasUrlCreds = Boolean(pastedUser || pastedPass);
+    const effectiveClearProxyAuth = hasUrlCreds ? false : nodeEditor.clearProxyAuth;
+    const inputUser = hasUrlCreds ? pastedUser : nodeEditor.proxyUsername;
+    const inputPass = hasUrlCreds ? pastedPass : nodeEditor.proxyPassword;
     const hasNewAuth = Boolean(inputUser || inputPass);
 
     setNodeUrlError(null);
@@ -897,7 +902,7 @@ export function ProxyTabView({
     if (
       nodeEditor.editingId &&
       nodeEditor.hasAuth &&
-      !nodeEditor.clearProxyAuth &&
+      !effectiveClearProxyAuth &&
       hasNewAuth &&
       !(pastedUser && pastedPass) &&
       (!inputUser || !inputPass)
@@ -932,12 +937,12 @@ export function ProxyTabView({
       protocol,
       host,
       port,
-      hasAuth: nodeEditor.clearProxyAuth ? false : hasNewAuth || serverHasAuth,
+      hasAuth: effectiveClearProxyAuth ? false : hasNewAuth || serverHasAuth,
     });
     applyNodeDraft({
       nodeId,
       nextNode,
-      clearProxyAuth: nodeEditor.clearProxyAuth,
+      clearProxyAuth: effectiveClearProxyAuth,
       newAuth: hasNewAuth ? { username: finalUsername, password: finalPassword } : null,
       userTags: nodeEditor.userTags,
     });
@@ -1818,6 +1823,7 @@ export function ProxyTabView({
                   label={gt("gate.proxyTab.nodeUrlLabel")}
                   htmlFor={`${idPrefix}-node-url`}
                   required
+                  hint={gt("gate.proxyTab.nodeUrlHint")}
                   error={nodeUrlError || undefined}
                 >
                   <input
@@ -1830,6 +1836,24 @@ export function ProxyTabView({
                       const raw = e.target.value;
                       if (nodeUrlError) setNodeUrlError(null);
                       setNodeEditor((prev) => (prev ? applyNodeUrlInputChange(prev, raw) : prev));
+                    }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData?.getData("text");
+                      if (!pasted) return;
+                      const nextRaw = resolvePastedInputValue(
+                        nodeEditor.url,
+                        pasted,
+                        e.currentTarget.selectionStart,
+                        e.currentTarget.selectionEnd,
+                      );
+                      const split = splitProxyUrlCredentials(nextRaw, nodeEditor.fourPartProtocol);
+                      if (!split || !(split.username || split.password)) return;
+                      e.preventDefault();
+                      if (nodeUrlError) setNodeUrlError(null);
+                      setNodeEditor((prev) => (prev ? commitNodeUrlCredentials(prev, nextRaw) : prev));
+                    }}
+                    onBlur={() => {
+                      setNodeEditor((prev) => (prev ? commitNodeUrlCredentials(prev) : prev));
                     }}
                   />
                 </Field>
@@ -1844,20 +1868,7 @@ export function ProxyTabView({
                       options={fourPartProtoOptions}
                       value={nodeEditor.fourPartProtocol}
                       onChange={(nextProto) => {
-                        const nextProtocol = fourPartProtocolValue(nextProto);
-                        setNodeEditor((prev) => {
-                          if (!prev) return prev;
-                          const nextUrl =
-                            prev.host && prev.port
-                              ? `${nextProtocol}://${formatProxyHostPort(prev.host, Number(prev.port))}`
-                              : prev.url.replace(/^(?:https?|socks5h?):\/\//i, `${nextProtocol}://`);
-                          return {
-                            ...prev,
-                            fourPartProtocol: nextProto,
-                            protocol: nextProtocol,
-                            url: nextUrl,
-                          };
-                        });
+                        setNodeEditor((prev) => (prev ? applyFourPartProtocolChange(prev, nextProto) : prev));
                       }}
                     />
                   </div>
