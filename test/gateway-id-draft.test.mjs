@@ -33,9 +33,13 @@ const {
   errorText,
   formatProbeFailureSummary,
   formatTestResultSummary,
+  gatewayNeedsAttention,
+  gatewayTone,
   isGatewaySectionDirty,
   parseBackendGroupRouteError,
+  parseGatewayModelInUseReferences,
   suggestDerivedGroupId,
+  summarizeGroupRoutes,
   validateGroupRoutesForSave,
 } = await import(draftModuleUrl);
 
@@ -255,4 +259,58 @@ test("Wave C1 R-5: formatTestResultSummary classifies 401/403/404/429/500/invali
   assert.equal(rNoAuth.tone, "ok");
   assert.match(rNoAuth.title, /免鉴权/);
   assert.doesNotMatch(rNoAuth.title, /密钥有效|尚未验证/);
+});
+
+test("W14-D4-4: exposed virtual model without enabled route is flagged individually even when another model is healthy", () => {
+  i18n.set("zh-CN");
+  const issues = validateGroupRoutesForSave({
+    entryKind: "group",
+    routes: [],
+    virtualModels: [
+      { id: "healthy-model", exposed: true, routes: [{ gatewayId: "p1", model: "m1", enabled: true }] },
+      { id: "broken-model", exposed: true, routes: [{ gatewayId: "p1", model: "m2", enabled: false }] },
+      { id: "hidden-model", exposed: false, routes: [{ gatewayId: "p1", model: "m3", enabled: false }] },
+    ],
+  });
+  assert.deepEqual(issues.map((i) => i.fieldId), ["gate-group-vm-routes-1"]);
+  assert.equal(issues[0].virtualModelIndex, 1);
+  assert.match(issues[0].message, /broken-model/);
+
+  const provider = { id: "p1", name: "P1", entryKind: "provider", authMode: "none", apiKeyConfigured: true, subscriptionAuthorized: false };
+  const group = {
+    id: "g1",
+    name: "G1",
+    entryKind: "group",
+    virtualModels: [
+      { id: "healthy-model", exposed: true, routes: [{ gatewayId: "p1", enabled: true }] },
+      { id: "broken-model", exposed: true, routes: [{ gatewayId: "p1", enabled: false }] },
+    ],
+  };
+  const summary = summarizeGroupRoutes(group, [provider, group]);
+  assert.equal(summary.exposedWithoutRouteCount, 1);
+  assert.equal(gatewayNeedsAttention(group, [provider, group]), true);
+  assert.equal(gatewayTone(group, [provider, group]), "waiting");
+});
+
+test("W14-D4-7: GATEWAY_IN_USE model references parse and format disappearing model IDs and bound identities", () => {
+  const err = {
+    code: "FAILED_PRECONDITION",
+    details: {
+      code: "GATEWAY_IN_USE",
+      gatewayId: "g1",
+      references: [{ modelId: "old-alias", identityId: "id-coder", name: "代码龙女" }],
+    },
+  };
+  assert.deepEqual(parseGatewayModelInUseReferences(err), [
+    { modelId: "old-alias", identityId: "id-coder", name: "代码龙女" },
+  ]);
+  i18n.set("zh-CN");
+  const zh = errorText(err);
+  assert.match(zh, /old-alias/);
+  assert.match(zh, /代码龙女/);
+  i18n.set("en");
+  const en = errorText(err);
+  assert.match(en, /old-alias/);
+  assert.match(en, /代码龙女/);
+  i18n.set("zh-CN");
 });

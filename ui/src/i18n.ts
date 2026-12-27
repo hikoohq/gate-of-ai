@@ -2567,6 +2567,42 @@ export const GATE_MESSAGES = {
     "zh-CN": "虚拟模型「{name}」尚未配置启用路线，请至少添加 1 条有效路线。",
     en: 'Virtual model "{name}" has no enabled provider route. Add at least one route.',
   },
+  "gate.group.val.exposedVmNoEnabledRoute": {
+    "zh-CN": "公开虚拟模型「{name}」已无启用路线，请至少启用一条路线或取消勾选「对外暴露」下架该模型。",
+    en: 'Exposed virtual model "{name}" has no enabled routes. Enable at least one route or uncheck "Expose" to unlist it.',
+  },
+  "gate.group.val.noEnabledLegacyRoutes": {
+    "zh-CN": "当前模型组没有启用中的供应商路线，请至少启用一条路线后再保存。",
+    en: "This model group has no enabled provider routes. Enable at least one route before saving.",
+  },
+  "gate.group.vmNoEnabledRouteBadge": {
+    "zh-CN": "无启用路线",
+    en: "No active routes",
+  },
+  "gate.group.vmNoEnabledRouteHint": {
+    "zh-CN": "该公开模型已无任何启用路线，请启用至少一条路线或取消勾选「对外暴露」下架。",
+    en: 'This exposed model has no enabled routes. Enable at least one route or uncheck "Expose" to unlist it.',
+  },
+  "gate.detail.prop.groupVmMissingRoute": {
+    "zh-CN": "{count} 个公开模型无启用路线",
+    en: "{count} exposed model(s) have no active routes",
+  },
+  "gate.err.groupModelInUse": {
+    "zh-CN": "无法保存：公开模型「{models}」仍被身份「{identities}」直接绑定，请先前往「身份」为相关身份改绑其他模型后再重试。",
+    en: 'Cannot save: public model(s) "{models}" are still directly bound by identit(ies) {identities}. Rebind those identities in Identities first, then save again.',
+  },
+  "gate.group.modelInUseNoticeTitle": {
+    "zh-CN": "以下公开模型仍被身份直接绑定，请先改绑后再保存",
+    en: "Public model(s) are still directly bound by identities — rebind first",
+  },
+  "gate.group.modelInUseNoticeItem": {
+    "zh-CN": "模型 {model} → 身份「{identity}」",
+    en: 'Model {model} → Identity "{identity}"',
+  },
+  "gate.group.modelInUseRebindBtn": {
+    "zh-CN": "去改绑「{identity}」↗",
+    en: 'Rebind "{identity}" ↗',
+  },
   "gate.group.val.emptyRouteProvider": {
     "zh-CN": "第 {n} 条路线未选择供应商，请选择供应商或删除该空路线。",
     en: "Route #{n} has no provider selected. Choose a provider or remove the empty row.",
