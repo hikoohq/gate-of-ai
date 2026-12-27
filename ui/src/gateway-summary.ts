@@ -1,4 +1,5 @@
 import type { MarketProvenance } from "@hikoo-core/ai-law-contracts";
+import { i18n } from "@hikoo-core/ai-weaver-ui";
 import type {
   GatewayGroupRoute,
   GatewayGroupStrategy,
@@ -493,24 +494,29 @@ export function gateErrorOverrides(): VortexErrorOverrides {
         : "";
       return groups ? gt("gate.err.protocolInUse", { groups }) : gt("gate.err.protocolInUseGeneric");
     },
+    GATEWAY_IN_USE: (err) => {
+      const modelRefs = parseGatewayModelInUseReferences(err);
+      if (modelRefs.length > 0) {
+        const zh = i18n.get().toLowerCase().startsWith("zh");
+        const sep = zh ? "、" : ", ";
+        const models = [...new Set(modelRefs.map((r) => r.modelId))];
+        const identities = [...new Set(modelRefs.map((r) => r.name))];
+        return gt(
+          models.length === 1 && identities.length === 1 ? "gate.err.groupModelInUseOne" : "gate.err.groupModelInUseMany",
+          { models: models.join(sep), identities: identities.join(sep) },
+        );
+      }
+      const raw = err.details?.referencedBy;
+      const groups = Array.isArray(raw)
+        ? raw.filter((v): v is string => typeof v === "string" && v.trim().length > 0).join(", ")
+        : "";
+      return groups ? gt("gate.err.protocolInUse", { groups }) : gt("gate.err.protocolInUseGeneric");
+    },
     GATEWAY_KEY_DESTINATION_CHANGED: () => gt("gate.err.keyDestinationChanged"),
     GATEWAY_KEY_MISSING: () => gt("gate.err.keyMissing"),
     GATEWAY_GROUP_NO_READY_ROUTE: (err) => {
-      const modelId =
-        (typeof err.details?.modelId === "string" && err.details.modelId.trim()) ||
-        (typeof err.details?.virtualModelId === "string" && err.details.virtualModelId.trim()) ||
-        "";
+      const modelId = typeof err.details?.modelId === "string" ? err.details.modelId.trim() : "";
       if (modelId) return gt("gate.group.val.exposedVmNoEnabledRoute", { name: modelId });
-      const reasons = Array.isArray(err.details?.reasons)
-        ? err.details.reasons.filter((r): r is string => typeof r === "string")
-        : [];
-      for (const reason of reasons) {
-        const sep = reason.indexOf(":");
-        if (sep > 0 && /ROUTE|MODEL/i.test(reason.slice(0, sep))) {
-          const suffix = reason.slice(sep + 1).trim();
-          if (suffix) return gt("gate.group.val.exposedVmNoEnabledRoute", { name: suffix });
-        }
-      }
       return gt("gate.group.val.noEnabledLegacyRoutes");
     },
     GATEWAY_GROUP_INVALID: (err) => {
@@ -528,22 +534,15 @@ export function gateErrorOverrides(): VortexErrorOverrides {
       if (externalIds.length > 0) {
         return gt("gate.err.groupExternalUnsupported", { ids: externalIds.join(", ") });
       }
-      const missingRouteModel =
-        (typeof err.details?.modelId === "string" && err.details.modelId.trim()) ||
-        (typeof err.details?.virtualModelId === "string" && err.details.virtualModelId.trim()) ||
-        reasons
-          .map((r) => {
-            const sep = r.indexOf(":");
-            return sep > 0 && /NO_ENABLED_ROUTE|NO_READY_ROUTE|EMPTY_ROUTES/i.test(r.slice(0, sep))
-              ? r.slice(sep + 1).trim()
-              : "";
-          })
-          .find(Boolean) ||
-        "";
-      if (missingRouteModel) {
-        return gt("gate.group.val.exposedVmNoEnabledRoute", { name: missingRouteModel });
+      const modelId = typeof err.details?.modelId === "string" ? err.details.modelId.trim() : "";
+      if (modelId) {
+        return gt("gate.group.val.exposedVmNoEnabledRoute", { name: modelId });
       }
-      return gt("gate.err.groupInvalidGeneric");
+      if (reasons.includes("NO_ENABLED_ROUTES")) {
+        return gt("gate.group.val.noEnabledLegacyRoutes");
+      }
+      const rawMessage = typeof err.message === "string" ? err.message.trim() : "";
+      return rawMessage || gt("gate.err.groupInvalidGeneric");
     },
   };
 }

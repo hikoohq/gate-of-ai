@@ -290,6 +290,20 @@ test("W14-D4-4: exposed virtual model without enabled route is flagged individua
   assert.equal(summary.exposedWithoutRouteCount, 1);
   assert.equal(gatewayNeedsAttention(group, [provider, group]), true);
   assert.equal(gatewayTone(group, [provider, group]), "waiting");
+
+  const saveErr = errorText({
+    code: "INVALID_ARGUMENT",
+    message: "请为公开模型「broken-model」至少启用一条供应商路线，或下架该模型。",
+    details: { code: "GATEWAY_GROUP_INVALID", field: "routes", virtualModelIndex: 1, modelId: "broken-model", reasons: ["NO_ENABLED_ROUTES"] },
+  });
+  assert.match(saveErr, /broken-model.*对外展示/);
+  const otherRouteErr = errorText({
+    code: "INVALID_ARGUMENT",
+    message: "未找到目标供应商「gone-gw」，请重新选择。",
+    details: { code: "GATEWAY_GROUP_INVALID", field: "gatewayId", virtualModelIndex: 0, routeIndex: 1, reasons: ["ROUTE_TARGET_NOT_FOUND:gone-gw"] },
+  });
+  assert.match(otherRouteErr, /未找到目标供应商「gone-gw」/);
+  assert.doesNotMatch(otherRouteErr, /公开虚拟模型/);
 });
 
 test("W14-D4-7: GATEWAY_IN_USE model references parse and format disappearing model IDs and bound identities", () => {
@@ -297,6 +311,7 @@ test("W14-D4-7: GATEWAY_IN_USE model references parse and format disappearing mo
     code: "FAILED_PRECONDITION",
     details: {
       code: "GATEWAY_IN_USE",
+      ref: "GT-1082",
       gatewayId: "g1",
       references: [{ modelId: "old-alias", identityId: "id-coder", name: "代码龙女" }],
     },
@@ -306,11 +321,11 @@ test("W14-D4-7: GATEWAY_IN_USE model references parse and format disappearing mo
   ]);
   i18n.set("zh-CN");
   const zh = errorText(err);
-  assert.match(zh, /old-alias/);
-  assert.match(zh, /代码龙女/);
+  assert.match(zh, /old-alias.*代码龙女/);
+  assert.doesNotMatch(zh, /GT-1082/);
   i18n.set("en");
   const en = errorText(err);
-  assert.match(en, /old-alias/);
-  assert.match(en, /代码龙女/);
+  assert.match(en, /public model "old-alias" is still directly bound by identity 代码龙女/);
+  assert.doesNotMatch(en, /GT-1082|identit\(ies\)/);
   i18n.set("zh-CN");
 });

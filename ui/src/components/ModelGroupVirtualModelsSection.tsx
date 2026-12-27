@@ -330,7 +330,7 @@ export function ModelGroupVirtualModelsSection(props: ModelGroupVirtualModelsSec
                           <span className="gate-vm-strat">{stratLabel}</span>
                           {exposedMissingRoute && <StatusBadge tone="error" plain>{gt("gate.group.vmNoEnabledRouteBadge")}</StatusBadge>}
                           {vmMixedProtos && <StatusBadge tone="idle" plain>{gt("gate.diag.bridgedTag")}</StatusBadge>}
-                          <span className="gate-vm-summary">{summarizeVmRoutes(vm, byId)}</span>
+                          {!exposedMissingRoute && <span className="gate-vm-summary">{summarizeVmRoutes(vm, byId)}</span>}
                         </button>
                         <div className="gate-route-btns">
                           <Button size="small" variant="quiet" onClick={() => onToggleVm(vmIdx, !isOpen)}>{isOpen ? gt("gate.common.collapse") : gt("gate.common.expand")}</Button>
