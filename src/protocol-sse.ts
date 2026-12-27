@@ -16,7 +16,7 @@ class ModelStream {
   private readonly partIndices = new Map<string, number>();
   private readonly toolIndices = new Map<number, number>();
   private readonly toolsWithArgs = new Set<number>();
-  private readonly chatTools = new Map<string, { id?: string; name?: string; args: string; signature?: string }>();
+  private readonly chatTools = new Map<string, { id: string; signature?: string }>();
   private reasoningContent?: string;
   private usageParts?: ExtractedUsage;
   private started = false;
@@ -152,9 +152,8 @@ class ModelStream {
   private complete(): void {
     if (this.ended) return;
     this.begin();
-    this.openChatTools(true);
     for (const call of this.chatTools.values()) {
-      if (call.id) this.captureTool?.(call.id, { thoughtSignature: call.signature, reasoningContent: this.reasoningContent });
+      this.captureTool?.(call.id, { thoughtSignature: call.signature, reasoningContent: this.reasoningContent });
     }
     for (const [key, index] of this.partIndices) {
       if (this.output.parts[index].type === "tool" && !this.toolsWithArgs.has(index)) this.args(key, "{}");
@@ -229,16 +228,6 @@ class ModelStream {
     }
   }
 
-  private openChatTools(final: boolean): void {
-    for (const [key, call] of this.chatTools) {
-      if (this.partIndices.has(key)) continue;
-      // Both downstream protocols publish the ID on the opening event. Wait for late IDs in index order.
-      if (!final && (!call.id || !call.name)) break;
-      this.openTool(key, toolPart(call.id, call.name, call.args));
-      call.args = "";
-    }
-  }
-
   private acceptChat(payload: JsonObject): void {
     this.usage(payload.usage);
     this.begin(payload);
@@ -252,15 +241,16 @@ class ModelStream {
       const key = "tool:" + (call.index ?? offset);
       const fn = object(call.function);
       const args = string(fn?.arguments) ?? "";
-      if (!this.chatTools.has(key)) this.chatTools.set(key, { args: "" });
-      const tool = this.chatTools.get(key)!;
-      if (typeof call.id === "string" && call.id.trim()) tool.id ??= call.id;
-      if (typeof fn?.name === "string" && fn.name) tool.name ??= fn.name;
-      tool.signature ??= thoughtSignature(call);
-      if (this.partIndices.has(key)) this.args(key, args);
-      else tool.args += args;
+      const tool = this.chatTools.get(key);
+      if (tool) {
+        tool.signature ??= thoughtSignature(call);
+        this.args(key, args);
+      } else {
+        const part = toolPart(call.id, fn?.name, args);
+        this.chatTools.set(key, { id: part.id, signature: thoughtSignature(call) });
+        this.openTool(key, part);
+      }
     });
-    if (delta?.tool_calls) this.openChatTools(false);
     this.output.finish = string(choice?.finish_reason) ?? this.output.finish;
   }
 

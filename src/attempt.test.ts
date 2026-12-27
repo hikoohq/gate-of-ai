@@ -241,13 +241,114 @@ for (const [protocol, partial, terminals] of [
   });
 }
 
-test("W5-25 unsupported reasoning effort returns 400 before dispatch and billing", async t => {
-  let hits = 0;
-  const origin = await http(t, (_req, res) => { hits++; json(res, {}); });
+test("W5-25 Messages omits unsupported effort and diagnoses the source field and destination", async t => {
+  const sent: string[] = [];
+  const origin = await http(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    sent.push(raw);
+    json(res, { content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" });
+  });
   const app = await setup(t);
   const route = await app.save("messages", provider(origin, { protocol: "anthropic-messages" }));
-  const { endpoint } = await app.issue(route, undefined, "openai-chat");
-  await expectError(await post(endpoint, { reasoning_effort: "high" }), 400, "INVALID_ARGUMENT");
-  assert.equal(hits, 0);
-  assert.equal((await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger")).totalMatched, 0);
+  for (const from of ["openai-chat", "openai-responses"] as const) {
+    const { endpoint } = await app.issue(route, undefined, from);
+    for (const effort of ["high", null]) {
+      const reply = await post(endpoint, from === "openai-chat" ? { reasoning_effort: effort } : { reasoning: { effort } });
+      assert.equal(reply.status, 200);
+      assert.match(await reply.text(), /ok/);
+      assert.doesNotMatch(sent.at(-1)!, /reasoning|effort/);
+    }
+  }
+  const { diagnostics } = await app.call<GatewayRuntimeStatus>("gateway.status");
+  assert.deepEqual(diagnostics.map(d => [d.omittedField, d.upstreamProtocol]), [
+    ["reasoning_effort", "anthropic-messages"], [undefined, "anthropic-messages"],
+    ["reasoning.effort", "anthropic-messages"], [undefined, "anthropic-messages"],
+  ]);
+  assert.equal(sent.length, 4);
+  assert.equal((await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger")).totalMatched, 4);
+});
+
+for (const protocol of ["openai-chat", "anthropic-messages"] as const) {
+  test("W5-22/23 valid large SSE events retain 5/3 usage, health and response bytes for " + protocol, async t => {
+    let wire = "";
+    const origin = await http(t, (_req, res) => res.writeHead(200, { "content-type": "text/event-stream" }).end(wire));
+    const app = await setup(t);
+    const route = await app.save("large", provider(origin, { protocol, authMode: "api-key" }), { apiKey });
+    const { endpoint } = await app.issue(route);
+    const chat = protocol === "openai-chat";
+    for (const multi of [false, true]) {
+      const delta = multi ? { reasoning_content: "思".repeat(11250), content: "文".repeat(11250) } : { content: "文".repeat(22500) };
+      const event = chat
+        ? { choices: [{ index: 0, delta, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 3 } }
+        : { type: "message_delta", delta: { ...delta, stop_reason: "end_turn" }, usage: { input_tokens: 5, output_tokens: 3 } };
+      let frame = "data: " + JSON.stringify(event) + "\n\n";
+      if (multi) frame = frame.replace(',"content"', ',\ndata: "content"').replace(',"usage"', ',\ndata: "usage"');
+      if (chat) assert.equal(Buffer.byteLength(frame), multi ? 67666 : 67629);
+      for (const tail of ["", chat ? "data: [DONE]\n\n" : 'data: {"type":"message_stop"}\n\n']) {
+        wire = frame + tail;
+        const reply = chat ? await post(endpoint, { stream: true }) : await fetch(endpoint.baseUrl + "/v1/messages", {
+          method: "POST", headers: { "x-api-key": endpoint.apiKey }, body: JSON.stringify({ messages: [], stream: true }),
+        });
+        assert.equal(reply.status, 200);
+        assert.equal(await reply.text(), wire);
+        const { health } = await app.get("large");
+        assert.deepEqual([health.status, health.consecutiveFailures, health.lastErrorCode], ["healthy", 0, undefined]);
+      }
+    }
+    const { entries } = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger");
+    assert.equal(entries.length, 4);
+    for (const entry of entries) assert.deepEqual([entry.freshInputTokens, entry.visibleOutputTokens, entry.error], [5, 3, false]);
+  });
+}
+
+test("W5-22 Chat requires each requested candidate to finish unless DONE is present", async t => {
+  let wire = "";
+  const origin = await http(t, (_req, res) => res.writeHead(200, { "content-type": "text/event-stream" }).end(wire));
+  const app = await setup(t);
+  const { endpoint } = await app.issue(await app.save("variants", provider(origin)));
+  const done = (index: number) => ({ index, finish_reason: "stop" });
+  const frame = (...choices: unknown[]) => "data: " + JSON.stringify({ choices }) + "\n\n";
+  const first = frame(done(0), { index: 1, delta: { content: "still writing" }, finish_reason: null });
+  for (const [frames, failures] of [[first, 1], [frame(done(0)) + frame(done(0)), 2],
+    [first + frame(done(1)), 0], [first + "data: [DONE]\n\n", 0]] as const) {
+    wire = frames;
+    const reply = await post(endpoint, { stream: true, n: 2 });
+    assert.equal(reply.status, 200);
+    assert.equal(await reply.text(), wire);
+    const { health } = await app.get("variants");
+    assert.equal(health.consecutiveFailures, failures);
+    if (failures) assert.equal(health.lastErrorCode, "GATEWAY_UPSTREAM_STREAM_FAILED");
+  }
+  const { diagnostics } = await app.call<GatewayRuntimeStatus>("gateway.status");
+  assert.equal(diagnostics.filter(d => d.errorCode === "GATEWAY_UPSTREAM_STREAM_FAILED").length, 2);
+  const { entries } = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger");
+  assert.equal(entries.length, 4);
+  assert.equal(entries.filter(e => e.error && e.errorCode === "GATEWAY_UPSTREAM_STREAM_FAILED").length, 2);
+});
+
+test("W5-22 candidate accounting follows the translated request and retains the cross-protocol Chat limit", async t => {
+  const seen: string[] = [];
+  const origin = await http(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    seen.push(raw);
+    const delta = { content: "文".repeat(22500) };
+    const event = { choices: [{ index: 0, delta, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 3 } };
+    res.writeHead(200, { "content-type": "text/event-stream" }).end("data: " + JSON.stringify(event) + "\n\n");
+  });
+  const app = await setup(t);
+  const chat = await app.save("mapped", provider(origin));
+  const { endpoint } = await app.issue(chat, undefined, "openai-responses");
+  const reply = await post(endpoint, { input: "text", n: 2, stream: true });
+  assert.equal(reply.status, 200);
+  assert.match(await reply.text(), /response.completed/);
+  assert.equal(JSON.parse(seen[0]).n, undefined);
+  assert.equal((await app.get("mapped")).health.consecutiveFailures, 0);
+  const { entries: [entry] } = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger");
+  assert.deepEqual([entry.error, entry.freshInputTokens, entry.visibleOutputTokens], [false, 5, 3]);
+  const responses = await app.save("other", provider(origin, { protocol: "openai-responses" }));
+  const reverse = await app.issue(responses, undefined, "openai-chat");
+  await expectError(await post(reverse.endpoint, { n: 2, stream: true }), 400, "INVALID_ARGUMENT");
+  assert.equal(seen.length, 1);
 });

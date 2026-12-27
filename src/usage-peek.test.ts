@@ -89,3 +89,47 @@ test("W5-22/23 explicit SSE errors win over terminal markers for every protocol"
     assert.equal(peek.hasProtocolError(), true);
   }
 });
+
+for (const protocol of ["openai-chat", "anthropic-messages"] as const) {
+  test("W5-22/23 oversized " + protocol + " excludes forged usage and gives explicit errors priority", async () => {
+    const chat = protocol === "openai-chat";
+    const text = ('"usage":{"input_tokens":99,"output_tokens":10} \\中').repeat(10000);
+    const fake = { usage: { input_tokens: 66, output_tokens: 77 } };
+    for (const mode of ["real", "fake", "error"]) {
+      const usage = mode === "fake" ? undefined : { input_tokens: 5, output_tokens: 3 };
+      const error = mode === "error" ? { message: "failed" } : undefined;
+      const event = chat
+        ? { choices: [{ delta: { content: text, ...fake }, finish_reason: "stop" }], usage, error }
+        : { type: "message_delta", delta: { text, ...fake, stop_reason: "end_turn" }, usage, error };
+      const bytes = Buffer.from("data: " + JSON.stringify(event) + "\r\n\r\n");
+      const chunks: Buffer[] = [];
+      for (let i = 0; i < bytes.length; i += 4093) chunks.push(bytes.subarray(i, i + 4093));
+      const peek = createUsagePeek(protocol, "text/event-stream");
+      await pipeline(Readable.from(chunks), peek.transform, new Writable({ write(_c, _e, cb) { cb(); } }));
+      assert.equal(peek.hasTerminalEvent(), true);
+      assert.equal(peek.hasProtocolError(), mode === "error");
+      if (mode === "real") assert.deepEqual([peek.getUsage()?.inputTokens, peek.getUsage()?.outputTokens], [5, 3]);
+      if (mode === "fake") assert.equal(peek.getUsage(), undefined);
+    }
+  });
+}
+
+test("W5-22/23 large content marks the first token once and preserves candidate indices across events", async () => {
+  const huge = "文".repeat(100_000);
+  const frame = (body: unknown) => "data: " + JSON.stringify(body) + "\n\n";
+  for (const protocol of ["openai-chat", "anthropic-messages"] as const) {
+    let first = 0;
+    const peek = createUsagePeek(protocol, "text/event-stream", () => { first++; });
+    const data = protocol === "openai-chat" ? [
+      { choices: [{ index: 1, delta: { content: huge }, finish_reason: "stop" }, { index: 0, delta: { content: "a" } }] },
+      { choices: [{ index: 0, delta: { content: huge }, finish_reason: "stop" }] },
+      { error: huge },
+    ] : [
+      { type: "content_block_delta", delta: { text: huge } },
+      { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      { error: huge },
+    ];
+    await pipeline(Readable.from(data.map(frame)), peek.transform, new Writable({ write(_c, _e, cb) { cb(); } }));
+    assert.deepEqual([first, peek.hasTerminalEvent(), peek.hasProtocolError()], [1, true, true]);
+  }
+});

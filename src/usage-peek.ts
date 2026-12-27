@@ -1,7 +1,7 @@
 import { Transform } from "node:stream";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import { baseRespStatusCode } from "./adapter-http.js";
-import { scanResponsesFrame } from "./responses-frame.js";
+import { scanUsageFrame } from "./responses-frame.js";
 import { createSseEvents } from "./sse-events.js";
 
 export interface ExtractedUsage {
@@ -145,6 +145,7 @@ export function createUsagePeek(
   contentType: string,
   onFirstToken?: (at: number) => void,
   recognizeMiniMaxErrors = false,
+  expectedChoices = 1,
 ) {
   const lower = contentType.toLowerCase();
   const isSse = lower.includes("text/event-stream");
@@ -155,6 +156,9 @@ export function createUsagePeek(
   let anthropicOutputReported = false;
   let protocolError = false;
   let sawTerminal = false;
+  // Bound unsolicited indices independently of frame size. Do not allocate an array from request.n.
+  const choiceBudget = Math.max(1024, expectedChoices);
+  const finishedChoices = new Set<number>();
   const terminalEvent = /^(?:response\.(?:completed|incomplete|failed)|error)$/;
   const handleResponsesEvent = (type: unknown, rawUsage: unknown) => {
     if (typeof type !== "string" || !terminalEvent.test(type)) return;
@@ -174,13 +178,7 @@ export function createUsagePeek(
     onFirstToken?.(firstTokenAt);
   };
 
-  function handleEvent(event: string, data: string) {
-    if (protocol === "openai-chat" && data.trim() === "[DONE]") {
-      sawTerminal = true;
-      return;
-    }
-    let parsed: Record<string, unknown> | undefined;
-    try { parsed = asRecord(JSON.parse(data)); } catch { /* Ignore malformed payloads. */ }
+  function handleEvent(event: string, parsed?: Record<string, unknown>) {
     if (!parsed) {
       if (event === "error") protocolError = true;
       return;
@@ -202,33 +200,41 @@ export function createUsagePeek(
     } else if (protocol === "openai-responses") {
       handleResponsesEvent(type, asRecord(parsed.response)?.usage);
     } else {
-      if (Array.isArray(parsed.choices) && parsed.choices.some(choice => {
-        const reason = asRecord(choice)?.finish_reason;
-        return typeof reason === "string" && reason.trim();
-      })) sawTerminal = true;
+      if (Array.isArray(parsed.choices)) parsed.choices.forEach((value, position) => {
+        const choice = asRecord(value);
+        const index = typeof choice?.index === "number" && Number.isSafeInteger(choice.index) && choice.index >= 0
+          ? choice.index : position;
+        expectedChoices = Math.max(expectedChoices, index + 1);
+        if (index < choiceBudget && typeof choice?.finish_reason === "string" && choice.finish_reason.trim())
+          finishedChoices.add(index);
+      });
       usage = mergeUsage(usage, readUsageParts(protocol, parsed.usage));
     }
   }
 
   let data = "", bytes = 0;
-  let overflow: ReturnType<typeof scanResponsesFrame> | undefined;
+  let overflow: ReturnType<typeof scanUsageFrame> | undefined;
   const events = createSseEvents(segment => {
     bytes += Buffer.byteLength(segment);
     if (bytes <= maxEventBytes) {
       data += segment;
-    } else if (protocol === "openai-responses") {
+    } else {
       if (!overflow) {
-        overflow = scanResponsesFrame();
+        overflow = scanUsageFrame(choiceBudget);
         overflow.feed(data);
         data = "";
       }
       overflow.feed(segment);
     }
   }, event => {
-    if (bytes <= maxEventBytes) handleEvent(event, data);
-    else {
-      const result = overflow?.result();
-      if (result) handleResponsesEvent(result.type ?? event, result.usage);
+    if (!overflow && protocol === "openai-chat" && data.trim() === "[DONE]") {
+      sawTerminal = true;
+    } else {
+      let parsed = overflow?.result();
+      if (!overflow) {
+        try { parsed = asRecord(JSON.parse(data)); } catch { /* Ignore malformed payloads. */ }
+      }
+      handleEvent(event, parsed);
     }
     data = "";
     bytes = 0;
@@ -277,7 +283,7 @@ export function createUsagePeek(
   return {
     transform,
     hasProtocolError: () => protocolError,
-    hasTerminalEvent: () => sawTerminal,
+    hasTerminalEvent: () => sawTerminal || (protocol === "openai-chat" && finishedChoices.size === expectedChoices),
     getUsage(): ExtractedUsage | undefined {
       if (protocol === "anthropic-messages" && isSse && (!anthropicOutputReported || protocolError)) return;
       const normalized = normalizeTokenUsage(usage);

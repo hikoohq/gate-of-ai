@@ -262,6 +262,7 @@ export async function relayModelResponse(
     rememberBridgedResponseId?: (id: string) => void;
     clientProtocol?: GatewayProtocol; logicalModel?: string; waitForBody?: boolean;
     captureTool?: CaptureToolContext;
+    expectedChoices?: number;
     startedAt: number; onTtft?: (ms: number) => void;
   },
 ): Promise<{ usage?: ExtractedUsage; errorCode?: string; ttftMs?: number }> {
@@ -352,7 +353,7 @@ export async function relayModelResponse(
     return { usage: readUsage(protocol, response.usage), ...(response.error ? { errorCode: UPSTREAM_STREAM_FAILED } : {}) };
   }
 
-  const usage = createUsagePeek(protocol, contentType, firstToken, isMiniMaxGateway(gateway));
+  const usage = createUsagePeek(protocol, contentType, firstToken, isMiniMaxGateway(gateway), options.expectedChoices);
   const peeks = [usage.transform];
   if (secrets) peeks.push(createSecretRedactor(secrets));
   if (protocol === "openai-responses" && options.rememberResponseId) {

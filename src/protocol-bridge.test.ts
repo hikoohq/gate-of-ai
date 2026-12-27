@@ -182,7 +182,7 @@ test("W5-24 both OpenAI protocols preserve optional strict and parallel flags on
   assert.ok(!("parallel_tool_calls" in messages) && !("strict" in messages.tools[0]));
 });
 
-test("W5-25 reasoning effort round trips or reports a precise local error", () => {
+test("W5-25 reasoning effort preserves non-empty strings and omits unrepresentable fields", () => {
   const gateway: ProviderGateway = { kind: "gateway", id: "plan", name: "Plan", tags: [], document: {},
     authMode: "subscription", protocol: responses, upstreamUrl: "https://example.test" };
   for (const effort of ["low", "high", "xhigh", "future", undefined, null]) {
@@ -196,10 +196,12 @@ test("W5-25 reasoning effort round trips or reports a precise local error", () =
   for (const from of [chat, responses]) {
     const body = (effort: unknown) => from === chat ? { reasoning_effort: effort } : { reasoning: { effort } };
     const to = from === chat ? responses : chat;
-    for (const invalid of [" ", 1, {}]) assert.throws(() => translateRequestBody(from, to, body(invalid)),
-      { code: "INVALID_ARGUMENT", message: new RegExp("reasoning[._]effort.*" + to) });
-    assert.throws(() => translateRequestBody(from, anthropic, body("high")),
-      { code: "INVALID_ARGUMENT", message: /reasoning[._]effort.*anthropic-messages/ });
+    for (const effort of [" ", 1, {}, null, undefined]) {
+      const result = wire(translateRequestBody(from, to, body(effort)));
+      assert.equal(result.reasoning_effort ?? result.reasoning, undefined);
+    }
+    const omitted = wire(translateRequestBody(from, anthropic, body("high")));
+    assert.ok(!("reasoning_effort" in omitted) && !("reasoning" in omitted));
     const same = body(" ");
     assert.equal(translateRequestBody(from, from, same), same);
   }
@@ -225,5 +227,23 @@ test("W5-20/21 DeepSeek adapter preserves max_tokens and never exposes private c
   for (const protocol of [responses, anthropic]) {
     const output = translateJsonResponse(chat, protocol, { choices: [{ message, finish_reason: "tool_calls" }] });
     assert.doesNotMatch(JSON.stringify(output), /private thought|opaque/);
+  }
+});
+
+test("W5-20/21 opens a tool on the first delta and captures its published ID even if the upstream ID arrives late", async () => {
+  for (const to of [responses, anthropic]) {
+    const captured: string[] = [];
+    const stream = createSseBridgeTransform(chat, to, undefined, id => captured.push(id));
+    let text = "";
+    stream.on("data", chunk => { text += chunk; });
+    const delta = (call: unknown) => "data: " + JSON.stringify({ choices: [{ delta: { tool_calls: [call] } }] }) + "\n\n";
+    stream.write(delta({ index: 0, function: { arguments: '{"x":' } }));
+    const id = text.match(/"(?:call_id|id)":"(call_[^"]+)"/)?.[1];
+    assert.ok(id);
+    assert.match(text, /function_call_arguments\.delta|input_json_delta/);
+    stream.end(delta({ index: 0, id: "late", function: { name: "fn", arguments: "1}" } }) + "data: [DONE]\n\n");
+    await new Promise<void>(resolve => stream.once("end", resolve));
+    assert.deepEqual(captured, [id]);
+    assert.ok(!text.includes('"late"'));
   }
 });

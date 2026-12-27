@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isVortexError, unauthorized } from "@hikoo-core/ai-law-contracts";
-import type { GatewayProtocol, ProviderGateway } from "@hikoo-core/ai-scroll-spec";
+import { gatewayDestinationDigest, type GatewayProtocol, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import type { ResolvedProxyConfig } from "@hikoo-core/ai-tide-core/net";
 import { redactSecrets } from "./adapter-http.js";
 import type { AdapterRegistry } from "./adapters.js";
@@ -199,12 +199,14 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
   };
 
   const history = bridged && provider.protocol === "openai-chat"
-    ? input.toolHistory.forAttempt(input.sessionScope, req.headers[OPENCODE_SESSION_HEADER], provider.id, input.upstreamModel)
+    ? input.toolHistory.forAttempt(input.sessionScope, req.headers[OPENCODE_SESSION_HEADER], provider.id,
+        gatewayDestinationDigest(provider), input.upstreamModel)
     : undefined;
   let request: Record<string, unknown>;
   try {
     request = bridged
-      ? translateRequestBody(clientProtocol, provider.protocol, body, input.upstreamModel, declaredMaxOutput, history?.read)
+      ? translateRequestBody(clientProtocol, provider.protocol, body, input.upstreamModel, declaredMaxOutput, history?.read,
+          field => { diagBase.omittedField = field; })
       : body;
   } catch (error) {
     const local = isVortexError(error) ? error : undefined;
@@ -365,6 +367,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
           secrets,
           waitForBody,
           captureTool: history?.capture,
+          expectedChoices: typeof request.n === "number" && Number.isSafeInteger(request.n) && request.n > 1 ? request.n : 1,
           startedAt,
           onTtft: (ms) => { usageOutcome.ttftMs = ms; },
           ...(bridged
