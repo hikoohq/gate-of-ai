@@ -2031,7 +2031,6 @@ export const GATE_MESSAGES = {
   "gate.localAdapter.regions.labelPh": { "zh-CN": "区域名称（如 国内）", en: "Label (e.g. US East)" },
   "gate.localAdapter.regions.urlPh": { "zh-CN": "https://cn.gateway.internal/v1", en: "https://us.gateway.internal/v1" },
   "gate.localAdapter.regions.protoUrlsLabel": { "zh-CN": "区域协议专属地址", en: "Regional Protocol URLs" },
-  "gate.localAdapter.regions.protoUrlsToggle": { "zh-CN": "按协议覆盖该区地址（可选）", en: "Per-protocol URL overrides (optional)" },
   "gate.localAdapter.regions.protoUrlsToggleCount": { "zh-CN": "该区协议专属地址（{count}）", en: "Regional protocol URLs ({count})" },
   "gate.localAdapter.regions.protoUrlPh": { "zh-CN": "留空沿用该区默认地址", en: "Leave blank to use region default URL" },
   "gate.localAdapter.regions.protoUrlAria": { "zh-CN": "{region} · {proto} 专属地址", en: "{region} · {proto} URL" },

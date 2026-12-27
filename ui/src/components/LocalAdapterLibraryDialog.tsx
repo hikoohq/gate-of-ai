@@ -297,6 +297,14 @@ export function deriveDraftFromBuiltin(
   };
 }
 
+export function shouldShowRegionProtocolOverrides(
+  region: Pick<RegionRow, "protocolUpstreamUrls">,
+  supportedProtocols: readonly GatewayProtocol[],
+  isExpanded = false,
+): boolean {
+  return isExpanded || countNonEmptyProtocolUrls(region.protocolUpstreamUrls, supportedProtocols) > 0;
+}
+
 export function toggleLocalAdapterDraftProtocol(
   prev: LocalAdapterFormDraft,
   proto: GatewayProtocol,
@@ -306,15 +314,7 @@ export function toggleLocalAdapterDraftProtocol(
   const nextProtos = has
     ? prev.supportedProtocols.filter((p) => p !== proto)
     : GATEWAY_PROTOCOL_ORDER.filter((p) => prev.supportedProtocols.includes(p) || p === proto);
-  return {
-    ...prev,
-    supportedProtocols: nextProtos,
-    protocolUpstreamUrls: pickSupportedProtocolUrls(prev.protocolUpstreamUrls, nextProtos),
-    regionalEndpoints: prev.regionalEndpoints.map((r) => ({
-      ...r,
-      protocolUpstreamUrls: pickSupportedProtocolUrls(r.protocolUpstreamUrls, nextProtos),
-    })),
-  };
+  return { ...prev, supportedProtocols: nextProtos };
 }
 
 export function buildDocumentFromDraft(draft: LocalAdapterFormDraft): LocalAdapterDocument {
@@ -1112,8 +1112,12 @@ export function LocalAdapterLibraryDialog({
                           region.protocolUpstreamUrls,
                           draft.supportedProtocols,
                         );
-                        const showRegionProtoSection = draft.supportedProtocols.length > 1 || regionProtoCount > 0;
                         const regionProtoOpen = Boolean(expandedRegionProtos[region.rowKey]);
+                        const showRegionProtoSection = shouldShowRegionProtocolOverrides(
+                          region,
+                          draft.supportedProtocols,
+                          regionProtoOpen,
+                        );
                         const regionDisplayName = region.label.trim() || region.id.trim() || `#${idx + 1}`;
                         return (
                           <div key={region.rowKey} className="gate-lad-region-item" data-invalid={regionErr ? "true" : undefined}>
@@ -1195,7 +1199,7 @@ export function LocalAdapterLibraryDialog({
                                   <span>
                                     {regionProtoCount > 0
                                       ? gt("gate.localAdapter.regions.protoUrlsToggleCount", { count: regionProtoCount })
-                                      : gt("gate.localAdapter.regions.protoUrlsToggle")}
+                                      : gt("gate.localAdapter.regions.protoUrlsLabel")}
                                   </span>
                                 </button>
                                 {regionProtoOpen && (
