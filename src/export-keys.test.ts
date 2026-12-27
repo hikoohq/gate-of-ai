@@ -181,6 +181,39 @@ test("disabled export Key survives restarts, rejects without recording use, and 
   assert.equal((await models(await base(), apiKey)).status, 200);
 });
 
+test("R5 W4-23 single-key revocation distinguishes durable revocation from a cleanup failure", async t => {
+  const { app, base, create, reveal, list } = await team(t);
+  const { groupId, keyId } = await create(), ref = { groupId, keyId }, token = await reveal(ref);
+  const revoke = () => app.call("gateways.exportKeys.revoke", ref, ui);
+  const fault = "delete:" + `plugins/${PLUGIN_ID}/export-key:${keyId}`;
+  app.rejectedSecrets.add(fault);
+  assert.deepEqual(await revoke(), { revoked: true, cleanupFailed: true });
+  for (const restart of [false, true]) {
+    if (restart) await app.restart();
+    assert.equal((await models(await base(), token)).status, 401);
+    assert.deepEqual(await list(), []);
+    await assert.rejects(reveal(ref), { code: "NOT_FOUND" });
+    await assert.rejects(app.call("gateways.exportKeys.update", { ...ref, enabled: true }, ui), { code: "NOT_FOUND" });
+  }
+  app.rejectedSecrets.delete(fault);
+  assert.deepEqual(await revoke(), { revoked: true });
+  assert.equal(app.secrets.size, 0);
+  assert.deepEqual(await revoke(), { revoked: true });
+});
+
+test("R5 W4-23 failed first persistence cannot report durable revocation", async t => {
+  const { app, create } = await team(t);
+  const { groupId, keyId } = await create();
+  const file = join(app.home, "export-keys.json");
+  await rename(file, file + ".saved");
+  await mkdir(file);
+  try { await assert.rejects(app.call("gateways.exportKeys.revoke", { groupId, keyId }, ui)); }
+  finally {
+    await rmdir(file);
+    await rename(file + ".saved", file);
+  }
+});
+
 test("revoked or deleted group keys stay rejected after restart, including partial Vault cleanup", async t => {
   const { app, base, create, reveal, list } = await team(t);
   const { keyId, groupId } = await create(), ref = { keyId, groupId }, old = await reveal(ref);
@@ -450,6 +483,28 @@ test("W4-25 waiting probe ids are independent and timeouts publish no completion
   const timeout = { connected: false, timedOut: true, keyId };
   assert.deepEqual(await Promise.all([watch("a"), watch("b")]), [timeout, timeout]);
   assert.equal(finished.mock.callCount(), 0);
+});
+
+test("R5 W4-25 a hidden default selects the exposed fallback for the probe and the actual request", async t => {
+  const { app, base, create, reveal } = await team(t);
+  const saved = await app.save("team", group([], { virtualModels: virtualRoutes.slice(1), defaultModel: "hidden" }));
+  assert.equal(saved.defaultModel, "hidden");
+  const { groupId, keyId } = await create(), token = await reveal({ groupId, keyId });
+  const url = await base();
+  const results: ExportKeyProbeResult[] = [];
+  app.events.on(finishedTopic, (row: ExportKeyProbeResult) => results.push(row));
+  for (const [modelId, body, status] of [["usable", {}, 200], ["hidden", { model: "hidden" }, 404]] as const) {
+    const [arrival, response] = await Promise.all([
+      app.call<ExportKeyProbeResult>("gateways.exportKeys.probe",
+        { groupId, keyId, modelId, probeId: modelId, protocol: "openai-chat", timeoutMs: 1500 }, ui),
+      fetch(url + "/v1/chat/completions", { method: "POST", headers: auth(token), body: JSON.stringify(body) }),
+    ]);
+    assert.equal(response.status, status);
+    await response.json();
+    assert.deepEqual([arrival.probeId, arrival.model, arrival.phase], [modelId, modelId, "responding"]);
+    assert.deepEqual(results.splice(0).map(row => [row.probeId, row.model, row.phase, row.status, row.connected]),
+      [[modelId, modelId, "completed", status, status === 200]]);
+  }
 });
 
 test("W4-25 concurrent probes match the logical default independently and never expose query data", async t => {

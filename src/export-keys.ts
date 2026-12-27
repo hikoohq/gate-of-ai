@@ -263,8 +263,13 @@ export class ExportKeys {
         // An empty suffix persists an irreversible revocation until Vault cleanup succeeds.
         try { await this.save(this.entries.map(row => removing(row) ? { ...row, suffix: "", enabled: false } : row)); }
         catch (error) { await Promise.allSettled(rows.map(row => this.setSecret(row.keyId))); throw error; }
-        for (const row of rows) await this.setSecret(row.keyId);
-        await this.save(this.entries.filter(row => !removing(row)));
+        try {
+          for (const row of rows) await this.setSecret(row.keyId);
+          await this.save(this.entries.filter(row => !removing(row)));
+        } catch (error) {
+          if (!keyId) throw error;
+          return { revoked: true as const, cleanupFailed: true as const };
+        }
         for (const row of rows) this.revoked.delete(row.keyId);
       }
       return { revoked: true as const };
