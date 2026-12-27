@@ -55,7 +55,7 @@ export function scanResponsesFrame() {
         continue;
       }
 
-      const whitespace = char === " " || char === "\t" || char === "\r";
+      const whitespace = char === " " || char === "\t" || char === "\r" || char === "\n";
       if (primitive) {
         if (!whitespace && char !== "," && char !== "}") continue;
         primitive = false;

@@ -13,6 +13,7 @@ import type { GatewayDiagnosticEntry } from "./contract.js";
 import type { Gateways } from "./gateways.js";
 import { defaultVirtualModel, projectGroupRoute } from "./groups.js";
 import type { HealthTracker } from "./health.js";
+import type { ToolHistory } from "./protocol-tool-history.js";
 import type { QuotaTracker } from "./quota.js";
 import {
   resolveRouteModel, routeSupportsModel, sendGroupError, writeJsonError, type GroupRouteContext, type RouteAttemptSummary,
@@ -54,6 +55,7 @@ export class GatewayRouter {
     private readonly health: HealthTracker,
     private readonly usage: UsageStore,
     private readonly quota: Pick<QuotaTracker, "observeHeaders" | "onInferenceSuccess" | "setCatalog" | "smartResetRank">,
+    private readonly toolHistory: ToolHistory,
     options?: { sameRouteRetryDelayMs?: number },
   ) {
     this.sameRouteRetryDelayMs = options?.sameRouteRetryDelayMs ?? SAME_ROUTE_RETRY_DELAY_MS;
@@ -359,6 +361,8 @@ export class GatewayRouter {
           const resolvedModel = resolveRouteModel(group, route, provider, virtual ? effectiveModel : requestedModel, virtual);
           const result = await executeRouteAttempt({
             provider,
+            toolHistory: this.toolHistory,
+            sessionScope: ctx.attribution.externalKeyId ?? leaseToken,
             savedProvider: gateway,
             clientProtocol: protocol,
             search,

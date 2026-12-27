@@ -203,3 +203,51 @@ test("M-24 a non-virtual headers timeout and previous_response_id affinity remai
   await expectError(await post(pinned, { input: "continue", previous_response_id: "resp_pinned" }), 502, "GATEWAY_UPSTREAM_UNAVAILABLE");
   assert.deepEqual(hits, ["timeout", "pinned", "pinned", "pinned", "pinned", "pinned"]);
 });
+
+for (const [protocol, partial, terminals] of [
+  ["openai-chat", '{"choices":[{"delta":{"content":"partial"}}]}', ["[DONE]", '{"choices":[{"finish_reason":"stop"}]}']],
+  ["openai-responses", '{"type":"response.output_text.delta","delta":"partial"}',
+    ['{"type":"response.completed"}', '{"type":"response.incomplete"}']],
+  ["anthropic-messages", '{"type":"content_block_delta","delta":{"text":"partial"}}',
+    ['{"type":"message_stop"}', '{"type":"message_delta","delta":{"stop_reason":"end_turn"}}']],
+] as const) {
+  test("W5-22 same-protocol API streams require a semantic end in " + protocol, async t => {
+    let hits = 0, wire = "";
+    const origin = await http(t, (_req, res) => {
+      hits++;
+      res.writeHead(200, { "content-type": "text/event-stream" }).end(wire);
+    });
+    const app = await setup(t);
+    const route = await app.save("native", provider(origin, { protocol, authMode: "api-key" }), { apiKey });
+    const { endpoint } = await app.issue(route);
+    const send = async (tail: string) => {
+      wire = ": ping\n\ndata: " + partial + "\n\n" + tail;
+      const reply = protocol === "anthropic-messages"
+        ? await fetch(endpoint.baseUrl + "/v1/messages", { method: "POST", headers: { "x-api-key": endpoint.apiKey },
+            body: JSON.stringify({ messages: [], stream: true }) })
+        : await post(endpoint, { stream: true });
+      assert.equal(reply.status, 200);
+      assert.equal(await reply.text(), wire);
+      return (await app.get("native")).health;
+    };
+    for (const n of [1, 2]) {
+      const health = await send("");
+      assert.deepEqual([health.consecutiveFailures, health.lastErrorCode], [n, "GATEWAY_UPSTREAM_STREAM_FAILED"]);
+    }
+    for (const end of terminals) assert.equal((await send("data: " + end + "\n\n")).consecutiveFailures, 0);
+    assert.equal(hits, 4);
+    const status = await app.call<GatewayRuntimeStatus>("gateway.status");
+    assert.equal(status.diagnostics.filter(d => d.errorCode === "GATEWAY_UPSTREAM_STREAM_FAILED").length, 2);
+  });
+}
+
+test("W5-25 unsupported reasoning effort returns 400 before dispatch and billing", async t => {
+  let hits = 0;
+  const origin = await http(t, (_req, res) => { hits++; json(res, {}); });
+  const app = await setup(t);
+  const route = await app.save("messages", provider(origin, { protocol: "anthropic-messages" }));
+  const { endpoint } = await app.issue(route, undefined, "openai-chat");
+  await expectError(await post(endpoint, { reasoning_effort: "high" }), 400, "INVALID_ARGUMENT");
+  assert.equal(hits, 0);
+  assert.equal((await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger")).totalMatched, 0);
+});

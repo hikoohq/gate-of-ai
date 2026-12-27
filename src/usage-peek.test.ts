@@ -52,3 +52,40 @@ test("oversized Responses frames read only response.usage and the root event typ
     }
   }
 });
+
+test("W5-23 peek joins data per event, prefers payload type, and preserves bytes and first token", async () => {
+  for (const newline of ["\n", "\r\n", "\r"]) {
+    for (const length of [1, 300 * 1024]) {
+      let first = 0;
+      const peek = createUsagePeek("openai-responses", "text/event-stream", () => { first++; });
+      const bytes = Buffer.from([
+        "\uFEFFevent: response.output_text.delta", 'data: {"delta":', 'data: "中文"}', "",
+        'data: {"type":"response.output_text.delta","delta":"again"}', "",
+        "event: response.failed", ": comment", 'data: {"type": "response.completed",',
+        'data: "response": {"output":[{"usage":{"input_tokens":999},"text":"' + "x".repeat(length) + '"}],',
+        'data: "usage": {"input_tokens": 5,', 'data: "output_tokens":3}}}',
+      ].join(newline));
+      const chunks: Buffer[] = [];
+      for (let i = 0; i < bytes.length;) {
+        const next = i + (i < 100 ? 1 : 4093);
+        chunks.push(bytes.subarray(i, next));
+        i = next;
+      }
+      const received: Buffer[] = [];
+      await pipeline(Readable.from(chunks), peek.transform, new Writable({ write(chunk, _enc, done) { received.push(chunk); done(); } }));
+      assert.deepEqual(Buffer.concat(received), bytes);
+      assert.deepEqual([first, peek.hasTerminalEvent(), peek.hasProtocolError(), peek.getUsage()?.inputTokens,
+        peek.getUsage()?.outputTokens], [1, true, false, 5, 3]);
+    }
+  }
+});
+
+test("W5-22/23 explicit SSE errors win over terminal markers for every protocol", async () => {
+  for (const [protocol, end] of [["openai-chat", "[DONE]"], ["openai-responses", '{"type":"response.completed"}'],
+    ["anthropic-messages", '{"type":"message_stop"}']] as const) {
+    const peek = createUsagePeek(protocol, "text/event-stream");
+    const wire = 'event: error\ndata: {"message":\ndata: "failed"}\n\ndata: ' + end + '\n\n';
+    await pipeline(Readable.from([wire]), peek.transform, new Writable({ write(_c, _e, done) { done(); } }));
+    assert.equal(peek.hasProtocolError(), true);
+  }
+});

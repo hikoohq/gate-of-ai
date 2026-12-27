@@ -7,6 +7,7 @@ import type { AdapterRegistry } from "./adapters.js";
 import { OPENCODE_SESSION_HEADER, type GatewayDiagnosticEntry } from "./contract.js";
 import type { HealthTracker } from "./health.js";
 import { translateRequestBody } from "./protocol-bridge.js";
+import type { ToolHistory } from "./protocol-tool-history.js";
 import type { QuotaTracker } from "./quota.js";
 import {
   blockRedirect, CONNECT_TIMEOUT_MS, dispatchUpstreamRequest, readErrorPrefix,
@@ -57,6 +58,8 @@ function clientOmittedMaxTokens(protocol: GatewayProtocol, body: Record<string, 
 }
 
 export interface RouteAttemptInput {
+  toolHistory: ToolHistory;
+  sessionScope: string;
   provider: ProviderGateway;
   savedProvider: ProviderGateway;
   clientProtocol: GatewayProtocol;
@@ -195,10 +198,13 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
     pricingGateway: provider,
   };
 
+  const history = bridged && provider.protocol === "openai-chat"
+    ? input.toolHistory.forAttempt(input.sessionScope, req.headers[OPENCODE_SESSION_HEADER], provider.id, input.upstreamModel)
+    : undefined;
   let request: Record<string, unknown>;
   try {
     request = bridged
-      ? translateRequestBody(clientProtocol, provider.protocol, body, input.upstreamModel, declaredMaxOutput)
+      ? translateRequestBody(clientProtocol, provider.protocol, body, input.upstreamModel, declaredMaxOutput, history?.read)
       : body;
   } catch (error) {
     const local = isVortexError(error) ? error : undefined;
@@ -358,6 +364,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
           stream: body.stream === true,
           secrets,
           waitForBody,
+          captureTool: history?.capture,
           startedAt,
           onTtft: (ms) => { usageOutcome.ttftMs = ms; },
           ...(bridged
@@ -412,7 +419,10 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
         if (quotaCurrent()) health.recordFailure(provider.id, streamFailure, res.statusCode, errorCode, cooldownMs);
       } else if (quotaCurrent()) {
         health.recordSuccess(provider.id);
-        if (!clientSignal.aborted) quota.onInferenceSuccess(savedProvider, quotaGeneration);
+        if (!clientSignal.aborted) {
+          if (history && isLeaseActive()) history.commit();
+          quota.onInferenceSuccess(savedProvider, quotaGeneration);
+        }
       }
       Object.assign(usageOutcome, { error: Boolean(errorCode), errorCode, httpStatus: res.statusCode, usage });
       return {

@@ -248,3 +248,27 @@ test("oversized Responses terminal frames record the provider usage in the ledge
   assert.deepEqual([entry.error, entry.totalTokens, entry.cacheReadTokens, entry.freshInputTokens,
     entry.reasoningTokens, entry.visibleOutputTokens], [false, 30, 5, 13, 7, 5]);
 });
+
+test("W5-22 usage-only Chat stream retains counts and records missing terminal as an error", async t => {
+  const frame = 'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}\n\n';
+  const origin = await http(t, (_, res) => res.writeHead(200, { "content-type": "text/event-stream" }).end(frame));
+  const app = await setup(t);
+  const { endpoint } = await app.issue(await app.save("native", provider(origin, { authMode: "api-key" }), { apiKey }));
+  assert.equal(await (await post(endpoint, { stream: true })).text(), frame);
+  const { entries: [entry] } = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger", {}, ui);
+  assert.deepEqual([entry.error, entry.errorCode, entry.totalTokens], [true, "GATEWAY_UPSTREAM_STREAM_FAILED", 8]);
+});
+
+test("W5-23 multiline subscription completions charge once per request without cooldown", async t => {
+  const frame = 'event: response.completed\r\ndata: {"response":\r\ndata: {"usage":{"input_tokens":5,"output_tokens":3}}}';
+  const origin = await http(t, (_, res) => res.writeHead(200, { "content-type": "text/event-stream" }).end(frame));
+  const app = await oauth(t, origin);
+  app.grants.set("subscription", "first");
+  const route = await app.save("subscription", provider(origin, { protocol, authMode: "subscription", subscriptionTarget: "first" }));
+  const { endpoint } = await app.issue(route);
+  for (let i = 0; i < 3; i++) assert.equal(await (await post(endpoint, { stream: true })).text(), frame);
+  const { entries } = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger", {}, ui);
+  assert.deepEqual(entries.map(e => [e.error, e.totalTokens]), [[false, 8], [false, 8], [false, 8]]);
+  const { health } = await app.get("subscription");
+  assert.deepEqual([health.status, health.consecutiveFailures], ["healthy", 0]);
+});

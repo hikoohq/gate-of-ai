@@ -2260,7 +2260,7 @@ test("M-27 B-1 classifies MiniMax balance errors from a bounded JSON prefix", as
 test("M-27 R-1 preserves non-MiniMax base_resp metadata in JSON and SSE", async t => {
   const base_resp = { status_code: 1008 };
   const reply = { choices: [{ message: { role: "assistant", content: "valid" } }], base_resp };
-  const frame = `data: ${JSON.stringify({ choices: [{ delta: { content: "valid" } }], base_resp })}\n\n`;
+  const frame = `data: ${JSON.stringify({ choices: [{ delta: { content: "valid" } }], base_resp })}\n\ndata: [DONE]\n\n`;
   const origin = await http(t, (req, res) => {
     if (req.url!.startsWith("/sse")) res.writeHead(200, { "content-type": "text/event-stream" }).end(frame);
     else json(res, reply);
@@ -2278,4 +2278,18 @@ test("M-27 R-1 preserves non-MiniMax base_resp metadata in JSON and SSE", async 
       assert.deepEqual([health.status, health.lastErrorCode, Boolean(health.lastSuccessAt)], ["healthy", undefined, true]);
     });
   }
+});
+
+test("W5-22 non-MiniMax base_resp metadata cannot complete a Chat stream without a terminal frame", async t => {
+  const base_resp = { status_code: 1008 };
+  const frame = `data: ${JSON.stringify({ choices: [{ delta: { content: "valid" } }], base_resp })}\n\n`;
+  const origin = await http(t, (_req, res) => res.writeHead(200, { "content-type": "text/event-stream" }).end(frame));
+  const app = await setup(t);
+  const { endpoint } = await app.issue(await app.save("sse", provider(origin + "/sse")));
+  const response = await post(endpoint, { stream: true });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), frame);
+  const { health } = await app.get("sse");
+  assert.deepEqual([health.lastErrorCode, health.consecutiveFailures, Boolean(health.lastSuccessAt)],
+    ["GATEWAY_UPSTREAM_STREAM_FAILED", 1, false]);
 });

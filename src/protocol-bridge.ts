@@ -5,6 +5,7 @@ import {
   anthropicOutput, argumentsObject, chatTool, finishReason, object, protocolError, readUsage,
   renderUsage, responseMessagePartText, responsesOutput, rows, string, textOf, toolPart, type JsonObject, type ModelOutput,
 } from "./protocol-content.js";
+import { thoughtSignature, type CaptureToolContext, type ReadToolContext } from "./protocol-tool-history.js";
 
 export { createSseBridgeTransform } from "./protocol-sse.js";
 
@@ -127,8 +128,9 @@ function bridgeTools(from: GatewayProtocol, to: GatewayProtocol, raw: unknown): 
     const { name, description } = fn;
     const parameters = anthropic ? fn.input_schema : fn.parameters;
     if (to === "anthropic-messages") return { name, description, input_schema: parameters ?? { type: "object" } };
-    if (to === "openai-responses") return { type: "function", name, description, parameters };
-    return { type: "function", function: { name, description, parameters } };
+    const definition = { name, description, parameters, ...(!anthropic && typeof fn.strict === "boolean" && { strict: fn.strict }) };
+    if (to === "openai-responses") return { type: "function", ...definition };
+    return { type: "function", function: definition };
   });
 }
 
@@ -157,7 +159,7 @@ function asChat(from: GatewayProtocol, body: JsonObject): JsonObject {
   };
 }
 
-function chatRequestMessages(messages: JsonObject[]): JsonObject[] {
+function chatRequestMessages(messages: JsonObject[], readTool?: ReadToolContext): JsonObject[] {
   const output: JsonObject[] = [];
   let images: JsonObject[] = [];
   const appendImages = () => {
@@ -181,6 +183,14 @@ function chatRequestMessages(messages: JsonObject[]): JsonObject[] {
     if ((role === "system" || role === "assistant" || role === "tool") && Array.isArray(content) &&
         content.every((part) => object(part)?.type === "text")) {
       content = textOf(content);
+    }
+    if (readTool && role === "assistant") {
+      for (const call of rows(message.tool_calls)) {
+        const context = typeof call.id === "string" ? readTool(call.id) : undefined;
+        if (context?.thoughtSignature !== undefined)
+          call.extra_content = { google: { thought_signature: context.thoughtSignature } };
+        if (context?.reasoningContent !== undefined) message.reasoning_content ??= context.reasoningContent;
+      }
     }
     output.push({ ...message, role, content });
   }
@@ -246,18 +256,28 @@ function fromChatChoice(to: GatewayProtocol, value: unknown): unknown {
 
 export function translateRequestBody(
   from: GatewayProtocol, to: GatewayProtocol, body: JsonObject, upstreamModel?: string, declaredMaxOutputTokens?: number,
+  readTool?: ReadToolContext,
 ): JsonObject {
   const model = upstreamModel ?? body.model;
   if (from === to) return model === body.model ? body : { ...body, model };
   if ([body.response_format, object(body.text)?.format].some((format) => format != null && object(format)?.type !== "text")) {
     throw invalidArgument("Only plain text output can be requested across gateway protocols.");
   }
+  const effort = from === "openai-chat" ? body.reasoning_effort
+    : from === "openai-responses" ? object(body.reasoning)?.effort : undefined;
+  if (effort != null && (typeof effort !== "string" || !effort.trim() || to === "anthropic-messages")) {
+    const field = from === "openai-chat" ? "reasoning_effort" : "reasoning.effort";
+    throw invalidArgument(`Cannot represent ${field} in ${to}. Use a supported non-empty effort or omit it.`);
+  }
+  const parallel = from !== "anthropic-messages" && typeof body.parallel_tool_calls === "boolean"
+    ? { parallel_tool_calls: body.parallel_tool_calls } : {};
   const chat = asChat(from, body);
   const maxTokens = chat.max_completion_tokens ?? chat.max_tokens;
   const tools = body.tools === undefined ? undefined : bridgeTools(from, to, body.tools);
   if (to === "openai-chat") {
     return {
-      ...chat, model, messages: chatRequestMessages(rows(chat.messages)), tools,
+      ...chat, model, messages: chatRequestMessages(rows(chat.messages), readTool), tools, ...parallel,
+      ...(effort != null && { reasoning_effort: effort }),
       max_completion_tokens: maxTokens ?? declaredMaxOutputTokens ?? defaultMaxOutputTokens,
       ...(chat.stream === true ? { stream_options: { include_usage: true } } : {}),
     };
@@ -268,13 +288,14 @@ export function translateRequestBody(
     tool_choice: fromChatChoice(to, chat.tool_choice), temperature: chat.temperature, top_p: chat.top_p, stream: chat.stream,
   };
   return to === "openai-responses"
-    ? { ...common, store: false, max_output_tokens: maxTokens }
+    ? { ...common, store: false, max_output_tokens: maxTokens, ...parallel, ...(effort != null && { reasoning: { effort } }) }
     : { ...common, max_tokens: maxTokens ?? declaredMaxOutputTokens ?? defaultMaxOutputTokens,
         stop_sequences: typeof chat.stop === "string" ? [chat.stop] : chat.stop };
 }
 
 export function translateJsonResponse(
   from: GatewayProtocol, to: GatewayProtocol, json: JsonObject, logicalModel?: string,
+  captureTool?: CaptureToolContext,
 ): JsonObject {
   if (from === to) return json;
   if (json.error) return protocolError(to, json.error);
@@ -289,7 +310,10 @@ export function translateJsonResponse(
     const text = string(message?.content) ?? string(message?.refusal);
     if (text) output.parts.push({ type: "text", text });
     for (const call of rows(message?.tool_calls)) {
-      output.parts.push(toolPart(call.id, object(call.function)?.name, object(call.function)?.arguments));
+      const part = toolPart(call.id, object(call.function)?.name, object(call.function)?.arguments);
+      output.parts.push(part);
+      if (typeof call.id === "string" && call.id.trim())
+        captureTool?.(call.id, { thoughtSignature: thoughtSignature(call), reasoningContent: string(message?.reasoning_content) });
     }
     output.finish = string(choice?.finish_reason);
   } else if (from === "openai-responses") {
