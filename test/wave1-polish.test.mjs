@@ -5,6 +5,7 @@ import {
   parseBoundedUnitPrice,
   parseCustomRoutePatterns,
   parseOptionalPositiveBudget,
+  resolveTrackedDefaultVmIdx,
   resolveVmDefaultOnEdit,
   shiftTrackedIndexOnMove,
   shiftTrackedIndexOnRemove,
@@ -120,5 +121,34 @@ describe("gate-of-ai Wave 1 UI behavior", () => {
     assert.equal(s4.shouldFollowDefault, false);
     assert.equal(s4.nextDefaultModel, "");
     assert.equal(s4.nextTrackedDefaultIdx, null);
+  });
+
+  it("M-10: hiding an unrelated row preserves default-row tracking even under duplicate IDs, while hiding the tracked row re-resolves", () => {
+    // Row 1 ("a") is default; row 0 ("ab") temporarily becomes "a", then unrelated row 2 ("c") is hidden.
+    const dupVms = [
+      { id: "a", exposed: true },
+      { id: "a", exposed: true },
+      { id: "c", exposed: false },
+    ];
+    const trackedAfterHideOther = resolveTrackedDefaultVmIdx(dupVms, "a", 1);
+    assert.equal(trackedAfterHideOther, 1);
+
+    const editRow0 = resolveVmDefaultOnEdit({
+      virtualModels: dupVms,
+      defaultModel: "a",
+      vmIdx: 0,
+      nextId: "ax",
+      trackedDefaultIdx: trackedAfterHideOther,
+    });
+    assert.equal(editRow0.shouldFollowDefault, false);
+    assert.equal(editRow0.nextDefaultModel, "a");
+    assert.equal(editRow0.nextTrackedDefaultIdx, 1);
+
+    // Hiding the tracked row itself shifts tracking to the remaining exposed row 0.
+    const hiddenTrackedVms = [
+      { id: "a", exposed: true },
+      { id: "a", exposed: false },
+    ];
+    assert.equal(resolveTrackedDefaultVmIdx(hiddenTrackedVms, "a", 1), 0);
   });
 });

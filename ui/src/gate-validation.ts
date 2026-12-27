@@ -74,6 +74,7 @@ export function resolveTrackedDefaultVmIdx(
     trackedDefaultIdx !== null &&
     trackedDefaultIdx >= 0 &&
     trackedDefaultIdx < virtualModels.length &&
+    virtualModels[trackedDefaultIdx].exposed !== false &&
     virtualModels[trackedDefaultIdx].id.trim() === curDefault
   ) {
     return trackedDefaultIdx;
