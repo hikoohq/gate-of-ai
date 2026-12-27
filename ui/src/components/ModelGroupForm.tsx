@@ -282,7 +282,7 @@ export function ModelGroupForm({
       trackedDefaultVmIdxRef.current = follow.nextTrackedDefaultIdx;
       if (patch.exposed === false) {
         const reconciled = reconcileGroupDefault(follow.nextDefaultModel, nextVirtualModels);
-        trackedDefaultVmIdxRef.current = resolveTrackedDefaultVmIdx(nextVirtualModels, reconciled, null);
+        trackedDefaultVmIdxRef.current = resolveTrackedDefaultVmIdx(nextVirtualModels, reconciled, follow.nextTrackedDefaultIdx);
         return { ...prev, virtualModels: nextVirtualModels, defaultModel: reconciled };
       }
       return { ...prev, virtualModels: nextVirtualModels, ...(follow.shouldFollowDefault ? { defaultModel: follow.nextDefaultModel } : {}) };
