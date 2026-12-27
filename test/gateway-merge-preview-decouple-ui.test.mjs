@@ -139,6 +139,8 @@ async function loadGatewayHarness() {
           "export const getGatewayNativeProtocolsUi = () => [];",
           "export const formatGatewayProtocolsShort = () => '';",
           "export const isFreshValidQuotaSnapshot = (s, prev) => { if (!s || s.stale || s.errorKind || s.state === 'unsupported') return false; const nextMs = Date.parse(s.checkedAt ?? ''); if (!Number.isFinite(nextMs)) return false; const prevMs = prev ? Date.parse(prev) : NaN; return !Number.isFinite(prevMs) || nextMs > prevMs; };",
+          "export const isUnobservedQuotaTimestamp = (v) => { if (!v) return false; if (v === '1970-01-01T00:00:00.000Z') return true; const ts = Date.parse(v); return Number.isFinite(ts) && ts <= 0; };",
+          "export const hasSubscriptionMetadataChanged = (prev, next) => { if ((prev?.subscriptionExpiresAt ?? '') !== (next?.subscriptionExpiresAt ?? '')) return true; if ((prev?.planLabel ?? '') !== (next?.planLabel ?? '')) return true; const po = prev?.subscriptionOverride; const no = next?.subscriptionOverride; if (Boolean(po) !== Boolean(no)) return true; return Boolean(po && no && (po.date !== no.date || po.renewalMode !== no.renewalMode)); };",
           "export const isSnapshotAutoRefreshSkippable = () => false;",
           "export const resolveAutoRefreshResetsAt = () => null;",
           "export const sound = { play() {} };",

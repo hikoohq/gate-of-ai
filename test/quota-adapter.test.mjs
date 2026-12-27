@@ -734,6 +734,8 @@ test("F1/F6/F10: useGatewayQuota blocks stale in-flight overwrites, preserves mi
           "export function useUiEvent(name, handler) { __events.set(name, handler); }",
           "export function useAutoQuotaRefresh() { return { markRefreshed() {} }; }",
           "export function isFreshValidQuotaSnapshot(s, prev) { if (!s || s.stale || s.errorKind || s.state === 'unsupported') return false; const nextMs = Date.parse(s.checkedAt ?? ''); if (!Number.isFinite(nextMs)) return false; const prevMs = prev ? Date.parse(prev) : NaN; return !Number.isFinite(prevMs) || nextMs > prevMs; }",
+          "export function isUnobservedQuotaTimestamp(v) { if (!v) return false; if (v === '1970-01-01T00:00:00.000Z') return true; const ts = Date.parse(v); return Number.isFinite(ts) && ts <= 0; }",
+          "export function hasSubscriptionMetadataChanged(prev, next) { if ((prev?.subscriptionExpiresAt ?? '') !== (next?.subscriptionExpiresAt ?? '')) return true; if ((prev?.planLabel ?? '') !== (next?.planLabel ?? '')) return true; const po = prev?.subscriptionOverride; const no = next?.subscriptionOverride; if (Boolean(po) !== Boolean(no)) return true; return Boolean(po && no && (po.date !== no.date || po.renewalMode !== no.renewalMode)); }",
           "export function isSnapshotAutoRefreshSkippable(s) { return Boolean(s && (s.state === 'unsupported' || s.errorKind === 'auth' || s.errorKind === 'retired')); }",
           "export function resolveAutoRefreshResetsAt() { return null; }",
           "export function formatVortexError(e) { return e instanceof Error ? e.message : String(e); }",
