@@ -18,6 +18,16 @@ test("gateway draft RPCs return a validation error without echoing the rejected 
   }
 });
 
+test("W16-M12 gateway save locates an invalid disabled endpoint without echoing its URL", async t => {
+  const app = await setup(t);
+  const endpoint = { enabled: false, upstreamUrl: "https://example.invalid/v1?private=1" };
+  const draft = { ...provider("https://example.invalid"), endpoints: { "anthropic-messages": endpoint } };
+  await assert.rejects(app.save("draft", draft), { code: "INVALID_ARGUMENT",
+    details: { field: "upstreamUrl", protocol: "anthropic-messages" }, message: /^(?!.*private)/ });
+  endpoint.upstreamUrl = "https://example.invalid/v1";
+  assert.equal((await app.save("draft", draft)).id, "draft");
+});
+
 test("model groups identify missing routes, suppliers and explicit route models", async t => {
   const app = await setup(t);
   for (const [document, fields] of [
