@@ -24,7 +24,6 @@ export function upsertExportKey(
 }
 
 export function applyExportKeysListSuccess(
-  _state: ExportKeysListState,
   keys: readonly GatewayExportKey[],
 ): ExportKeysListState {
   return { keys: [...keys], loaded: true, loadError: null };
@@ -44,26 +43,24 @@ export function applyExportKeyCreated(
   return { ...state, keys: upsertExportKey(state.keys, created) };
 }
 
-export function applyExportKeyUpdated(
-  state: ExportKeysListState,
-  updated: GatewayExportKey,
-): ExportKeysListState {
-  return { ...state, keys: upsertExportKey(state.keys, updated) };
-}
-
-export function applyExportKeyRevoked(
-  state: ExportKeysListState,
-  keyId: string,
-): ExportKeysListState {
-  return { ...state, keys: state.keys.filter((item) => item.keyId !== keyId) };
-}
-
 export function resolveExportKeysViewMode(
   state: ExportKeysListState,
   loading: boolean,
 ): ExportKeysViewMode {
   if (state.keys.length > 0) return "ready";
   if (state.loadError !== null && !state.loaded) return "load-error";
-  if (loading && !state.loaded) return "loading";
+  if (!state.loaded || loading) return "loading";
+  return "empty";
+}
+
+export type ExternalConfigKeySlotState = "ready" | "loading" | "load-error" | "empty";
+
+export function resolveExternalConfigKeySlotState(input: {
+  readonly keysViewMode: ExportKeysViewMode;
+  readonly enabledKeyCount: number;
+}): ExternalConfigKeySlotState {
+  if (input.enabledKeyCount > 0) return "ready";
+  if (input.keysViewMode === "loading") return "loading";
+  if (input.keysViewMode === "load-error") return "load-error";
   return "empty";
 }

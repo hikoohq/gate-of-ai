@@ -16,6 +16,7 @@ import {
   type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayExportKey } from "../../../src/contract.js";
+import { resolveExternalConfigKeySlotState, type ExportKeysViewMode } from "../export-keys-state.js";
 import { errorText, gateErrorOverrides } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 import {
@@ -58,6 +59,10 @@ export interface ExternalConfigDialogProps {
   routeNativeProtocols?: readonly GatewayProtocol[];
   baseUrl?: string;
   keys: readonly GatewayExportKey[];
+  keysViewMode?: ExportKeysViewMode;
+  keysLoading?: boolean;
+  keysLoadError?: unknown;
+  onReloadKeys?: () => void | Promise<void>;
   availableModels: readonly string[];
   onClose: () => void;
   onCreateDefaultKey: () => Promise<GatewayExportKey | null>;
@@ -101,6 +106,10 @@ export function ExternalConfigDialog({
   routeNativeProtocols,
   baseUrl = "http://127.0.0.1:18321",
   keys,
+  keysViewMode,
+  keysLoading = false,
+  keysLoadError = null,
+  onReloadKeys,
   availableModels,
   onClose,
   onCreateDefaultKey,
@@ -115,6 +124,12 @@ export function ExternalConfigDialog({
     routeNativeProtocols?.[0] ?? groupProtocol ?? "openai-chat";
 
   const enabledKeys = useMemo(() => keys.filter((k) => k.enabled), [keys]);
+  const effectiveKeysViewMode: ExportKeysViewMode =
+    keysViewMode ?? (keys.length > 0 ? "ready" : "empty");
+  const keySlotState = resolveExternalConfigKeySlotState({
+    keysViewMode: effectiveKeysViewMode,
+    enabledKeyCount: enabledKeys.length,
+  });
   const [tier, setTier] = useState<ExternalConfigTier>("L2");
   const [l3Target, setL3Target] = useState<ExternalConfigL3Target>("qoder");
   const [l3AdapterTarget, setL3AdapterTarget] = useState<ExternalConfigL3AdapterTargetId>("qoder-cn-cli");
@@ -464,12 +479,13 @@ export function ExternalConfigDialog({
         protocol,
         modelId,
         keyId,
+        keysViewMode: effectiveKeysViewMode,
         preview,
         previewLoading,
         previewError,
       });
     },
-    [client, groupProtocol, keyId, locale, modelId, preview, previewError, previewLoading, protocol],
+    [client, effectiveKeysViewMode, groupProtocol, keyId, locale, modelId, preview, previewError, previewLoading, protocol],
   );
 
   const previewJson = useMemo(
@@ -518,7 +534,7 @@ export function ExternalConfigDialog({
   );
 
   const handleQuickCreateKey = async () => {
-    if (busy) return;
+    if (busy || keySlotState !== "empty") return;
     setCreatingKey(true);
     try {
       const created = await onCreateDefaultKey();
@@ -816,6 +832,61 @@ export function ExternalConfigDialog({
     );
   };
 
+  const renderKeySlotControl = (selectId: string, emptyText: string, onAfterChange?: () => void) => {
+    if (keySlotState === "ready") {
+      return (
+        <Select
+          id={selectId}
+          ariaLabel={gt("gate.extcfg.keyLabel")}
+          size="small"
+          disabled={busy}
+          options={keyOptions}
+          value={keyId}
+          onChange={(val) => {
+            setKeyId(val);
+            resetProbeState();
+            onAfterChange?.();
+          }}
+        />
+      );
+    }
+    if (keySlotState === "loading") {
+      return (
+        <div className="gate-extcfg-nokey-row">
+          <span className="gate-extcfg-muted" role="status">{gt("gate.export.loadingKeys")}</span>
+        </div>
+      );
+    }
+    if (keySlotState === "load-error") {
+      return (
+        <div className="gate-extcfg-nokey-row">
+          <span className="gate-extcfg-muted" role="alert">
+            {keysLoadError ? `${gt("gate.export.loadErrorTitle")} — ${errorText(keysLoadError)}` : gt("gate.export.loadErrorTitle")}
+          </span>
+          {onReloadKeys && (
+            <Button
+              size="small"
+              data-action="retry-export-keys"
+              busy={keysLoading}
+              disabled={busy || keysLoading}
+              onClick={() => void onReloadKeys()}
+            >
+              {gt("gate.export.refreshListBtn")}
+            </Button>
+          )}
+        </div>
+      );
+    }
+    return (
+      <div className="gate-extcfg-nokey-row">
+        <span className="gate-extcfg-muted">{emptyText}</span>
+        <Button size="small" variant="primary" busy={creatingKey} disabled={busy} onClick={() => void handleQuickCreateKey()}>
+          {gt("gate.extcfg.quickCreateKey")}
+        </Button>
+      </div>
+    );
+  };
+
   return (
     <LightDialog
       open={open}
@@ -890,27 +961,7 @@ export function ExternalConfigDialog({
 
             <div className="gate-extcfg-form-grid">
               <Field label={gt("gate.extcfg.keyLabel")} htmlFor={`${idPrefix}-key`} required>
-                {enabledKeys.length > 0 ? (
-                  <Select
-                    id={`${idPrefix}-key`}
-                    ariaLabel={gt("gate.extcfg.keyLabel")}
-                    size="small"
-                    disabled={busy}
-                    options={keyOptions}
-                    value={keyId}
-                    onChange={(val) => {
-                      setKeyId(val);
-                      resetProbeState();
-                    }}
-                  />
-                ) : (
-                  <div className="gate-extcfg-nokey-row">
-                    <span className="gate-extcfg-muted">{gt("gate.extcfg.noKeyMsg")}</span>
-                    <Button size="small" variant="primary" busy={creatingKey} disabled={busy} onClick={() => void handleQuickCreateKey()}>
-                      {gt("gate.extcfg.quickCreateKey")}
-                    </Button>
-                  </div>
-                )}
+                {renderKeySlotControl(`${idPrefix}-key`, gt("gate.extcfg.noKeyMsg"))}
               </Field>
 
               <Field
@@ -1175,28 +1226,7 @@ export function ExternalConfigDialog({
                 />
               </Field>
               <Field label={gt("gate.extcfg.keyLabel")} htmlFor={`${idPrefix}-l3-key`}>
-                {enabledKeys.length > 0 ? (
-                  <Select
-                    id={`${idPrefix}-l3-key`}
-                    ariaLabel={gt("gate.extcfg.keyLabel")}
-                    size="small"
-                    disabled={busy}
-                    options={keyOptions}
-                    value={keyId}
-                    onChange={(val) => {
-                      setKeyId(val);
-                      resetProbeState();
-                      resetL3State();
-                    }}
-                  />
-                ) : (
-                  <div className="gate-extcfg-nokey-row">
-                    <span className="gate-extcfg-muted">{gt("gate.extcfg.noKeyShort")}</span>
-                    <Button size="small" variant="primary" busy={creatingKey} disabled={busy} onClick={() => void handleQuickCreateKey()}>
-                      {gt("gate.extcfg.quickCreateKey")}
-                    </Button>
-                  </div>
-                )}
+                {renderKeySlotControl(`${idPrefix}-l3-key`, gt("gate.extcfg.noKeyShort"), resetL3State)}
               </Field>
               <Field label={gt("gate.extcfg.protoLabel")}>
                 <PaperSegmented

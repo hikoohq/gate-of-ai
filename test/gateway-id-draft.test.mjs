@@ -10,7 +10,7 @@ const { outputFiles } = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL("../ui/src", import.meta.url)),
     loader: "ts",
-    contents: `export * from "./gateway-draft.ts"; export * from "./export-keys-state.ts";`,
+    contents: `export * from "./gateway-draft.ts"; export * from "./export-keys-state.ts"; export * from "./external-config-model.ts";`,
   },
   bundle: true,
   format: "esm",
@@ -41,10 +41,12 @@ const {
   errorText,
   formatProbeFailureSummary,
   formatTestResultSummary,
+  isGatewaySaveMutationLocked,
   isGatewaySectionDirty,
   parseBackendGroupRouteError,
-  reconcileGatewayDraftAfterSave,
   resolveExportKeysViewMode,
+  resolveExternalConfigGuard,
+  resolveExternalConfigKeySlotState,
   suggestDerivedGroupId,
   validateGroupRoutesForSave,
 } = await import(draftModuleUrl);
@@ -267,52 +269,46 @@ test("Wave C1 R-5: formatTestResultSummary classifies 401/403/404/429/500/invali
   assert.doesNotMatch(rNoAuth.title, /密钥有效|尚未验证/);
 });
 
-test("W7-06: export keys state separates initial load error from empty and preserves newly created key on refresh failure", () => {
-  const initErr = applyExportKeysListError(createInitialExportKeysState(), "vault unavailable");
+test("W7-06: export keys state and external config guard block create while loading or failed and recover on retry", () => {
+  const initial = createInitialExportKeysState();
+  assert.equal(resolveExportKeysViewMode(initial, true), "loading");
+  assert.equal(resolveExternalConfigKeySlotState({ keysViewMode: "loading", enabledKeyCount: 0 }), "loading");
+  const loadingGuard = resolveExternalConfigGuard({
+    client: "workbuddy", protocol: "openai-chat", modelId: "gpt-5", keyId: "", keysViewMode: "loading",
+    preview: null, previewLoading: false, previewError: "",
+  });
+  assert.equal(loadingGuard.canWrite, false);
+  assert.doesNotMatch(loadingGuard.blockerText ?? "", /一键生成|Create Default Key/);
+
+  const initErr = applyExportKeysListError(initial, "vault unavailable");
   assert.equal(resolveExportKeysViewMode(initErr, false), "load-error");
-  assert.equal(initErr.loaded, false);
+  assert.equal(resolveExternalConfigKeySlotState({ keysViewMode: "load-error", enabledKeyCount: 0 }), "load-error");
+  const errGuard = resolveExternalConfigGuard({
+    client: "workbuddy", protocol: "openai-chat", modelId: "gpt-5", keyId: "", keysViewMode: "load-error",
+    preview: null, previewLoading: false, previewError: "",
+  });
+  assert.equal(errGuard.blockerTone, "error");
+  assert.doesNotMatch(errGuard.blockerText ?? "", /一键生成|Create Default Key/);
 
   const key1 = { keyId: "ek-1", name: "Default", enabled: true, createdAt: "2026-12-27T00:00:00Z" };
   const afterCreate = applyExportKeyCreated(initErr, key1);
   assert.equal(resolveExportKeysViewMode(afterCreate, false), "ready");
-  assert.equal(afterCreate.keys.length, 1);
+  assert.equal(resolveExportKeysViewMode(applyExportKeysListError(afterCreate, "timeout"), false), "ready");
 
-  const afterRefreshFail = applyExportKeysListError(afterCreate, "timeout");
-  assert.equal(resolveExportKeysViewMode(afterRefreshFail, false), "ready");
-  assert.equal(afterRefreshFail.keys.length, 1);
-  assert.equal(afterRefreshFail.loadError, "timeout");
-
-  const recovered = applyExportKeysListSuccess(afterRefreshFail, []);
-  assert.equal(resolveExportKeysViewMode(recovered, false), "empty");
-  assert.equal(recovered.loadError, null);
+  const retryReady = applyExportKeysListSuccess([key1]);
+  assert.equal(resolveExportKeysViewMode(retryReady, false), "ready");
+  assert.equal(resolveExternalConfigKeySlotState({ keysViewMode: "ready", enabledKeyCount: 1 }), "ready");
+  assert.equal(resolveExportKeysViewMode(applyExportKeysListSuccess([]), false), "empty");
 });
 
-test("W7-19: reconcileGatewayDraftAfterSave preserves post-submit edits while adopting normalized untouched fields", () => {
-  const submitted = {
-    ...createDraftFromGateway(undefined, "provider"),
-    id: "gw-1",
-    name: "Gateway v1",
-    upstreamUrl: "https://api.example.com/v1",
-    apiKey: "sk-initial",
-    proxyMode: "direct",
-  };
-  const nextBase = {
-    ...submitted,
-    upstreamUrl: "https://api.example.com/v1/",
-    apiKey: "",
-  };
-  const current = {
-    ...submitted,
-    name: "Gateway v2",
-    apiKey: "sk-typed-in-flight",
-  };
-  const res = reconcileGatewayDraftAfterSave(current, submitted, nextBase);
-  assert.equal(res.hasPostSubmitEdits, true);
-  assert.equal(res.draft.name, "Gateway v2");
-  assert.equal(res.draft.apiKey, "sk-typed-in-flight");
-  assert.equal(res.draft.upstreamUrl, "https://api.example.com/v1/");
+test("W7-19: gateway save lock blocks mutations on active saving scope without locking switched gateways", () => {
+  const editScope = { creating: false, createSeq: 1, editorGen: 4, gatewayId: "gw-1" };
+  assert.equal(isGatewaySaveMutationLocked(editScope, editScope), true);
+  assert.equal(isGatewaySaveMutationLocked(editScope, { ...editScope, editorGen: 5, gatewayId: "gw-2" }), false);
+  assert.equal(isGatewaySaveMutationLocked(null, editScope), false);
 
-  const cleanRes = reconcileGatewayDraftAfterSave(submitted, submitted, nextBase);
-  assert.equal(cleanRes.hasPostSubmitEdits, false);
-  assert.equal(cleanRes.draft.apiKey, "");
+  const createScope = { creating: true, createSeq: 2, editorGen: 6, gatewayId: undefined };
+  assert.equal(isGatewaySaveMutationLocked(createScope, createScope), true);
+  assert.equal(isGatewaySaveMutationLocked(createScope, { ...createScope, createSeq: 3 }), false);
+  assert.equal(isGatewaySaveMutationLocked(createScope, { creating: false, createSeq: 2, editorGen: 6, gatewayId: "gw-1" }), false);
 });

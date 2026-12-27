@@ -16,6 +16,7 @@ import {
   errorText,
   gatewayNeedsAttention,
   isGatewayDraftEqual,
+  isGatewaySaveMutationLocked,
   isGatewaySectionDirty,
   mergeGatewayPreservingCache,
   mergeSavedGatewayWithCache,
@@ -23,7 +24,6 @@ import {
   parseKeyDestinationChangedDetails,
   readGatewayUserTags,
   reconcileDraftApiKeyDestination,
-  reconcileGatewayDraftAfterSave,
   resolveSubscriptionLinkTransition,
   type AutoPresetMeta,
   type GatewayDraft,
@@ -32,6 +32,7 @@ import {
   type GatewayMergeCandidateGroup,
   type GatewayMergeCommitResult,
   type GatewayMergePreviewResponse,
+  type GatewaySaveLockScope,
   type GatewaySection,
   type GatewaysListResponse,
   type GroupRouteValidationError,
@@ -68,7 +69,6 @@ export interface PendingKeyReuseConfirm {
   editorGen: number;
   details: GatewayKeyDestinationChangedDetails;
   payload: ReturnType<typeof buildGatewayPayload>;
-  submittedDraft: GatewayDraft;
   userTags?: string[];
   prevSelected: GatewayListItem;
 }
@@ -220,6 +220,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
 
   const editorGenRef = useRef(0);
   const createSeqRef = useRef(0);
+  const savingScopeRef = useRef<GatewaySaveLockScope | null>(null);
   const exitTimerRef = useRef<number | null>(null);
   const testGenRef = useRef(0);
   const presetMetaRef = useRef<AutoPresetMeta>(createInitialAutoPresetMeta());
@@ -296,11 +297,25 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     selected, creating, editorGen, creatingRef, dirtyRef, setListState, setSelected, setStatus, setActionNotice,
   });
 
+  const getCurrentSaveScope = useCallback(
+    (): GatewaySaveLockScope => ({
+      creating: creatingRef.current,
+      createSeq: createSeqRef.current,
+      editorGen: editorGenRef.current,
+      gatewayId: selectedRef.current?.id,
+    }),
+    [],
+  );
+
+  const isActiveEditorSaveLocked = useCallback(
+    () => isGatewaySaveMutationLocked(savingScopeRef.current, getCurrentSaveScope()),
+    [getCurrentSaveScope],
+  );
+
   const openEditor = useCallback((
     next?: GatewayListItem,
     defaultEntryKind: GatewayListItem["entryKind"] = "provider",
     preserveLayout = false,
-    initialDraftOverride?: GatewayDraft,
   ) => {
     if (exitTimerRef.current !== null) {
       window.clearTimeout(exitTimerRef.current);
@@ -329,12 +344,9 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     presetMetaRef.current = createInitialAutoPresetMeta();
     subLinkSnapshotRef.current = null;
     const nextDraft = createDraftFromGateway(next, defaultEntryKind);
-    const hasOverride = Boolean(next && initialDraftOverride && !isGatewayDraftEqual(initialDraftOverride, nextDraft));
-    pendingDerivedDraftRef.current = hasOverride && next && initialDraftOverride
-      ? { entityKey: `edit:${next.id}:${nextGen}`, draft: initialDraftOverride }
-      : null;
-    dirtyRef.current = hasOverride;
-    draftRef.current = hasOverride && initialDraftOverride ? initialDraftOverride : nextDraft;
+    pendingDerivedDraftRef.current = null;
+    dirtyRef.current = false;
+    draftRef.current = nextDraft;
     if (!next) setCreateBaseline(nextDraft);
     setTesting(false); setTestingProtocol(null); setSelected(next); setCreating(!next);
     setPendingKeyReuseConfirm(null);
@@ -388,7 +400,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   }, [resetQuotaUi, resetSubscriptionUi, setActionNotice]);
 
   const handleResetDraft = useCallback(() => {
-    if (creatingRef.current || !selectedRef.current) return;
+    if (isActiveEditorSaveLocked() || creatingRef.current || !selectedRef.current) return;
     const base = createDraftFromGateway(selectedRef.current, selectedRef.current.entryKind);
     subLinkSnapshotRef.current = null;
     presetMetaRef.current = createInitialAutoPresetMeta();
@@ -399,7 +411,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setSecretResetTick((n) => n + 1);
     setPendingKeyReuseConfirm(null);
     setActionNotice(null);
-  }, [resetPageDraft, setActionNotice]);
+  }, [isActiveEditorSaveLocked, resetPageDraft, setActionNotice]);
 
   const clearSelection = useCallback(() => {
     if (exitTimerRef.current !== null) {
@@ -803,6 +815,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         subLink?: "enter" | "leave";
       },
     ) => {
+      if (isActiveEditorSaveLocked()) return;
       const prevPresetMeta: AutoPresetMeta = {
         ...presetMetaRef.current,
         generatedHeaderValues: { ...presetMetaRef.current.generatedHeaderValues },
@@ -838,11 +851,12 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         setSecretResetTick((n) => n + 1);
       }
     },
-    [setPageDraft],
+    [isActiveEditorSaveLocked, setPageDraft],
   );
 
   const applyAdapterToDraft = useCallback(
     (nextAdapterId: string, preset: ProviderAdapterInfo | undefined, mode: "select" | "preset") => {
+      if (isActiveEditorSaveLocked()) return;
       testGenRef.current += 1;
       setTesting(false);
       setTestResult(null);
@@ -879,7 +893,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         setSecretResetTick((n) => n + 1);
       }
     },
-    [setPageDraft],
+    [isActiveEditorSaveLocked, setPageDraft],
   );
 
   const handleAdapterChange = useCallback(
@@ -983,7 +997,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     (
       saved: GatewayListItem,
       prevSelected: GatewayListItem,
-      submittedDraft: GatewayDraft,
       stillActive: () => boolean,
     ) => {
       setSecretResetTick((n) => n + 1);
@@ -1003,31 +1016,24 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         subLinkSnapshotRef.current = null;
       }
       const nextBase = createDraftFromGateway(savedWithCache, savedWithCache.entryKind);
-      const { draft: mergedDraft, hasPostSubmitEdits } = reconcileGatewayDraftAfterSave(
-        draftRef.current,
-        submittedDraft,
-        nextBase,
-      );
       setSelected(savedWithCache);
-      draftRef.current = mergedDraft;
-      dirtyRef.current = hasPostSubmitEdits;
+      draftRef.current = nextBase;
+      dirtyRef.current = false;
       replacePageDraft(nextBase);
-      if (hasPostSubmitEdits) {
-        setPageDraft(mergedDraft);
-      }
       setActionNotice({ tone: "ok", text: gt("gate.ctrl.savedNotice", { label }) });
       setStatus(gt("gate.ctrl.savedStatus", { label }));
       void refresh(true);
     },
-    [notifyMatchingPendingIdentities, refresh, replacePageDraft, setActionNotice, setPageDraft, setStatus],
+    [notifyMatchingPendingIdentities, refresh, replacePageDraft, setActionNotice, setStatus],
   );
 
   const handleSave = useCallback(async (options?: { onCreated?: (saved: GatewayListItem) => void }) => {
-    if (!bridge || saving || createExitingRef.current) return;
+    if (!bridge || saving || savingScopeRef.current || createExitingRef.current) return;
     if (!creatingRef.current && selectedRef.current?.entryKind === "external") return;
-    const saveGen = editorGenRef.current;
-    const wasCreating = creatingRef.current;
-    const createSeq = createSeqRef.current;
+    const lockScope = getCurrentSaveScope();
+    const saveGen = lockScope.editorGen;
+    const wasCreating = lockScope.creating;
+    const createSeq = lockScope.createSeq;
     const prevSelected = selectedRef.current;
     const submittedDraft = draftRef.current;
     const stillActive = () =>
@@ -1035,6 +1041,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         ? createSeq === createSeqRef.current && creatingRef.current
         : !creatingRef.current && saveGen === editorGenRef.current && selectedRef.current?.id === prevSelected?.id;
 
+    savingScopeRef.current = lockScope;
     setSaving(true);
     setActionNotice(null);
     setBackendGroupError(null);
@@ -1069,21 +1076,15 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
           return;
         }
         const savedItem = listStateRef.current.gateways.find((g) => g.id === saved.id) ?? saved;
-        const nextBase = createDraftFromGateway(savedItem, savedItem.entryKind);
-        const { draft: mergedDraft, hasPostSubmitEdits } = reconcileGatewayDraftAfterSave(
-          draftRef.current,
-          submittedDraft,
-          nextBase,
-        );
         options?.onCreated?.(savedItem);
-        openEditor(savedItem, savedItem.entryKind, false, hasPostSubmitEdits ? mergedDraft : undefined);
+        openEditor(savedItem, savedItem.entryKind, false);
         if (!options?.onCreated) {
           setActionNotice({ tone: "ok", text: gt("gate.ctrl.savedNotice", { label }) });
         }
         setStatus(gt("gate.ctrl.savedStatus", { label }));
         void notifyMatchingPendingIdentities(savedItem, undefined, listStateRef.current.gateways);
       } else if (prevSelected) {
-        applyEditSaveSuccess(saved, prevSelected, submittedDraft, stillActive);
+        applyEditSaveSuccess(saved, prevSelected, stillActive);
       }
     } catch (error) {
       if (!stillActive()) return;
@@ -1095,7 +1096,6 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
             editorGen: saveGen,
             details,
             payload,
-            submittedDraft,
             ...(userTags !== undefined ? { userTags } : {}),
             prevSelected,
           });
@@ -1107,13 +1107,14 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       setStatus(message, true);
       setActionNotice({ tone: "error", text: message });
     } finally {
+      if (savingScopeRef.current === lockScope) savingScopeRef.current = null;
       setSaving(false);
     }
-  }, [applyEditSaveSuccess, bridge, notifyMatchingPendingIdentities, openEditor, refresh, saving, setActionNotice, setStatus]);
+  }, [applyEditSaveSuccess, bridge, getCurrentSaveScope, notifyMatchingPendingIdentities, openEditor, refresh, saving, setActionNotice, setStatus]);
 
   const handleConfirmKeyReuse = useCallback(async () => {
     const pending = pendingKeyReuseConfirm;
-    if (!bridge || !pending || saving) return;
+    if (!bridge || !pending || saving || savingScopeRef.current) return;
     const stillActive = () =>
       !creatingRef.current &&
       pending.editorGen === editorGenRef.current &&
@@ -1122,6 +1123,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       setPendingKeyReuseConfirm(null);
       return;
     }
+    const lockScope = getCurrentSaveScope();
+    savingScopeRef.current = lockScope;
     setSaving(true);
     setActionNotice(null);
     setBackendGroupError(null);
@@ -1133,7 +1136,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         ...(pending.userTags !== undefined ? { userTags: pending.userTags } : {}),
       } satisfies SaveGatewayInput);
       setPendingKeyReuseConfirm(null);
-      applyEditSaveSuccess(saved, pending.prevSelected, pending.submittedDraft, stillActive);
+      applyEditSaveSuccess(saved, pending.prevSelected, stillActive);
     } catch (error) {
       setPendingKeyReuseConfirm(null);
       if (!stillActive()) return;
@@ -1141,9 +1144,10 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       setStatus(message, true);
       setActionNotice({ tone: "error", text: message });
     } finally {
+      if (savingScopeRef.current === lockScope) savingScopeRef.current = null;
       setSaving(false);
     }
-  }, [applyEditSaveSuccess, bridge, pendingKeyReuseConfirm, saving, setActionNotice, setStatus]);
+  }, [applyEditSaveSuccess, bridge, getCurrentSaveScope, pendingKeyReuseConfirm, saving, setActionNotice, setStatus]);
 
   const handleCancelKeyReuse = useCallback(() => {
     if (saving) return;

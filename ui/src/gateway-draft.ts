@@ -2539,100 +2539,27 @@ export function isGatewayDraftEqual(a: GatewayDraft, b: GatewayDraft): boolean {
   return sections.every((s) => isGatewaySectionEqual(s, a, b));
 }
 
-function sameDraftField(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") return false;
-  return JSON.stringify(a) === JSON.stringify(b);
+export interface GatewaySaveLockScope {
+  readonly creating: boolean;
+  readonly createSeq: number;
+  readonly editorGen: number;
+  readonly gatewayId: string | undefined;
 }
 
-const RECONCILE_DIRECT_FIELDS: ReadonlyArray<keyof GatewayDraft> = [
-  "name",
-  "description",
-  "draftUserTags",
-  "adapter",
-  "protocol",
-  "upstreamUrl",
-  "timeoutMs",
-  "authHeader",
-  "authPrefix",
-  "authPrefixNone",
-  "proxyMode",
-  "proxyNodeId",
-  "proxyUrl",
-  "hadExplicitDefaultProxy",
-  "headers",
-  "defaultModel",
-  "models",
-  "endpoints",
-  "strategy",
-  "routes",
-  "virtualModels",
-  "failoverCooldownMs",
-  "failoverMaxAttempts",
-  "failoverRetryableStatuses",
-];
-
-/**
- * Reconciles `currentDraft` (which may include edits typed while save/refresh was in flight)
- * against `submittedDraft` and the freshly saved server snapshot `nextBase`.
- * Untouched fields adopt `nextBase` (including normalized/server-assigned values and cleared secrets);
- * fields changed after submit keep `currentDraft` so user edits are never clobbered or falsely marked saved.
- */
-export function reconcileGatewayDraftAfterSave(
-  currentDraft: GatewayDraft,
-  submittedDraft: GatewayDraft,
-  nextBase: GatewayDraft,
-): { draft: GatewayDraft; hasPostSubmitEdits: boolean } {
-  const merged: GatewayDraft = { ...nextBase };
-  const mutable = merged as unknown as Record<string, unknown>;
-  const curRec = currentDraft as unknown as Record<string, unknown>;
-  const subRec = submittedDraft as unknown as Record<string, unknown>;
-
-  for (const key of RECONCILE_DIRECT_FIELDS) {
-    if (!sameDraftField(curRec[key], subRec[key])) {
-      mutable[key] = curRec[key];
-    }
+/** Returns true while an in-flight save/refresh owns the currently active editor scope. */
+export function isGatewaySaveMutationLocked(
+  savingScope: GatewaySaveLockScope | null,
+  currentScope: GatewaySaveLockScope,
+): boolean {
+  if (!savingScope) return false;
+  if (savingScope.creating) {
+    return currentScope.creating && savingScope.createSeq === currentScope.createSeq;
   }
-
-  if (
-    currentDraft.authMode !== submittedDraft.authMode ||
-    currentDraft.subscriptionTarget !== submittedDraft.subscriptionTarget
-  ) {
-    merged.authMode = currentDraft.authMode;
-    merged.subscriptionTarget = currentDraft.subscriptionTarget;
-  }
-
-  if (
-    currentDraft.apiKey !== submittedDraft.apiKey ||
-    currentDraft.clearApiKey !== submittedDraft.clearApiKey
-  ) {
-    merged.apiKey = currentDraft.apiKey;
-    merged.apiKeyDestination = currentDraft.apiKeyDestination;
-    merged.clearApiKey = currentDraft.clearApiKey;
-  }
-
-  if (
-    currentDraft.managementKey !== submittedDraft.managementKey ||
-    currentDraft.clearManagementKey !== submittedDraft.clearManagementKey
-  ) {
-    merged.managementKey = currentDraft.managementKey;
-    merged.clearManagementKey = currentDraft.clearManagementKey;
-  }
-
-  if (
-    currentDraft.proxyUsername !== submittedDraft.proxyUsername ||
-    currentDraft.proxyPassword !== submittedDraft.proxyPassword ||
-    currentDraft.clearProxyAuth !== submittedDraft.clearProxyAuth
-  ) {
-    merged.proxyUsername = currentDraft.proxyUsername;
-    merged.proxyPassword = currentDraft.proxyPassword;
-    merged.clearProxyAuth = currentDraft.clearProxyAuth;
-  }
-
-  return {
-    draft: merged,
-    hasPostSubmitEdits: !isGatewayDraftEqual(merged, nextBase),
-  };
+  return (
+    !currentScope.creating &&
+    savingScope.editorGen === currentScope.editorGen &&
+    savingScope.gatewayId === currentScope.gatewayId
+  );
 }
 
 export function computeGatewaySectionDirty(
