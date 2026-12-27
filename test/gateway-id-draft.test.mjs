@@ -7,7 +7,11 @@ import { formatVortexError } from "@hikoo-core/ai-weaver-ui/react";
 import { build } from "esbuild";
 
 const { outputFiles } = await build({
-  entryPoints: [fileURLToPath(new URL("../ui/src/gateway-draft.ts", import.meta.url))],
+  stdin: {
+    resolveDir: fileURLToPath(new URL("../ui/src", import.meta.url)),
+    loader: "ts",
+    contents: `export * from "./gateway-draft.ts"; export * from "./export-keys-state.ts";`,
+  },
   bundle: true,
   format: "esm",
   platform: "node",
@@ -25,16 +29,22 @@ const draftModuleUrl = `data:text/javascript;base64,${Buffer.from(outputFiles[0]
 const {
   GROUP_SECTIONS,
   PROVIDER_SECTIONS,
+  applyExportKeyCreated,
+  applyExportKeysListError,
+  applyExportKeysListSuccess,
   applySubscriptionTargetToDraft,
   buildUniquePresetGatewayId,
   copyGatewaySection,
   createDraftFromGateway,
   createInitialAutoPresetMeta,
+  createInitialExportKeysState,
   errorText,
   formatProbeFailureSummary,
   formatTestResultSummary,
   isGatewaySectionDirty,
   parseBackendGroupRouteError,
+  reconcileGatewayDraftAfterSave,
+  resolveExportKeysViewMode,
   suggestDerivedGroupId,
   validateGroupRoutesForSave,
 } = await import(draftModuleUrl);
@@ -255,4 +265,54 @@ test("Wave C1 R-5: formatTestResultSummary classifies 401/403/404/429/500/invali
   assert.equal(rNoAuth.tone, "ok");
   assert.match(rNoAuth.title, /免鉴权/);
   assert.doesNotMatch(rNoAuth.title, /密钥有效|尚未验证/);
+});
+
+test("W7-06: export keys state separates initial load error from empty and preserves newly created key on refresh failure", () => {
+  const initErr = applyExportKeysListError(createInitialExportKeysState(), "vault unavailable");
+  assert.equal(resolveExportKeysViewMode(initErr, false), "load-error");
+  assert.equal(initErr.loaded, false);
+
+  const key1 = { keyId: "ek-1", name: "Default", enabled: true, createdAt: "2026-12-27T00:00:00Z" };
+  const afterCreate = applyExportKeyCreated(initErr, key1);
+  assert.equal(resolveExportKeysViewMode(afterCreate, false), "ready");
+  assert.equal(afterCreate.keys.length, 1);
+
+  const afterRefreshFail = applyExportKeysListError(afterCreate, "timeout");
+  assert.equal(resolveExportKeysViewMode(afterRefreshFail, false), "ready");
+  assert.equal(afterRefreshFail.keys.length, 1);
+  assert.equal(afterRefreshFail.loadError, "timeout");
+
+  const recovered = applyExportKeysListSuccess(afterRefreshFail, []);
+  assert.equal(resolveExportKeysViewMode(recovered, false), "empty");
+  assert.equal(recovered.loadError, null);
+});
+
+test("W7-19: reconcileGatewayDraftAfterSave preserves post-submit edits while adopting normalized untouched fields", () => {
+  const submitted = {
+    ...createDraftFromGateway(undefined, "provider"),
+    id: "gw-1",
+    name: "Gateway v1",
+    upstreamUrl: "https://api.example.com/v1",
+    apiKey: "sk-initial",
+    proxyMode: "direct",
+  };
+  const nextBase = {
+    ...submitted,
+    upstreamUrl: "https://api.example.com/v1/",
+    apiKey: "",
+  };
+  const current = {
+    ...submitted,
+    name: "Gateway v2",
+    apiKey: "sk-typed-in-flight",
+  };
+  const res = reconcileGatewayDraftAfterSave(current, submitted, nextBase);
+  assert.equal(res.hasPostSubmitEdits, true);
+  assert.equal(res.draft.name, "Gateway v2");
+  assert.equal(res.draft.apiKey, "sk-typed-in-flight");
+  assert.equal(res.draft.upstreamUrl, "https://api.example.com/v1/");
+
+  const cleanRes = reconcileGatewayDraftAfterSave(submitted, submitted, nextBase);
+  assert.equal(cleanRes.hasPostSubmitEdits, false);
+  assert.equal(cleanRes.draft.apiKey, "");
 });
