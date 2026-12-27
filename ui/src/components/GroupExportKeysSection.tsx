@@ -49,6 +49,8 @@ export function GroupExportKeysSection({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [revealed, setRevealed] = useState<Record<string, string>>({});
+  const [uncertainRevokedIds, setUncertainRevokedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [cleanupWarning, setCleanupWarning] = useState<string | null>(null);
   const [snippetKind, setSnippetKind] = useState<SnippetKind>("claude");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{ kind: "rotate" | "revoke"; key: GatewayExportKey } | null>(null);
@@ -61,7 +63,13 @@ export function GroupExportKeysSection({
 
   useEffect(() => {
     scopeRef.current += 1;
-    setKeys([]); setRevealed({}); setConfirmAction(null); setExternalConfigOpen(false); setBusyId(null);
+    setKeys([]);
+    setRevealed({});
+    setUncertainRevokedIds(new Set());
+    setCleanupWarning(null);
+    setConfirmAction(null);
+    setExternalConfigOpen(false);
+    setBusyId(null);
     return () => { scopeRef.current += 1; };
   }, [groupId, active]);
 
@@ -74,6 +82,17 @@ export function GroupExportKeysSection({
       if (scopeRef.current !== seq) return;
       const nextKeys = res?.keys ?? [];
       setKeys(nextKeys);
+      setUncertainRevokedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const present = new Set(nextKeys.map((row) => row.keyId));
+        let changed = false;
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (present.has(id)) next.add(id);
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
       setRevealed((prev) => {
         const byId = new Map(nextKeys.map((row) => [row.keyId, row]));
         let changed = false;
@@ -160,6 +179,7 @@ export function GroupExportKeysSection({
       });
     }
     setKeys((prev) => prev.map((k) => (k.keyId === item.keyId ? updated : k)));
+    setCopiedId((cur) => (cur === "snippet" || cur === `key:${item.keyId}` ? null : cur));
     onStatus(
       updated.enabled
         ? gt("gate.export.enabledStatus", { name: updated.name })
@@ -174,22 +194,88 @@ export function GroupExportKeysSection({
       if (kind === "rotate") {
         const rotated = await bridge!.invoke<GatewayExportKey>("gateways.exportKeys.rotate", { groupId, keyId: key.keyId });
         if (scopeRef.current !== seq) return;
-        setRevealed((prev) => { const n = { ...prev }; delete n[key.keyId]; return n; });
+        setRevealed((prev) => {
+          if (!Object.hasOwn(prev, key.keyId)) return prev;
+          const n = { ...prev };
+          delete n[key.keyId];
+          return n;
+        });
         setKeys((prev) => prev.map((k) => (k.keyId === key.keyId ? rotated : k)));
+        setCopiedId((cur) => (cur === "snippet" || cur === `key:${key.keyId}` ? null : cur));
         onStatus(gt("gate.export.rotatedStatus", { name: key.name }));
-      } else {
-        await bridge!.invoke("gateways.exportKeys.revoke", { groupId, keyId: key.keyId });
-        if (scopeRef.current !== seq) return;
-        setRevealed((prev) => { const n = { ...prev }; delete n[key.keyId]; return n; });
-        setKeys((prev) => prev.filter((k) => k.keyId !== key.keyId));
-        onStatus(gt("gate.export.revokedStatus", { name: key.name }));
+        setConfirmAction(null);
+        return;
       }
-      setConfirmAction(null);
+
+      // Immediately purge cached plaintext before revoke so failed or uncertain outcomes
+      // can never leak old plaintext into snippets or key-bearing copy actions.
+      setRevealed((prev) => {
+        if (!Object.hasOwn(prev, key.keyId)) return prev;
+        const n = { ...prev };
+        delete n[key.keyId];
+        return n;
+      });
+      try {
+        const res = await bridge!.invoke<{ revoked?: boolean; cleanupFailed?: boolean }>(
+          "gateways.exportKeys.revoke",
+          { groupId, keyId: key.keyId },
+        );
+        if (scopeRef.current !== seq) return;
+        if (res && res.revoked === false) {
+          throw new Error(gt("gate.export.revokeUncertainErr"));
+        }
+        setKeys((prev) => prev.filter((k) => k.keyId !== key.keyId));
+        setCopiedId((cur) => (cur === "snippet" || cur === `key:${key.keyId}` ? null : cur));
+        setUncertainRevokedIds((prev) => {
+          if (!prev.has(key.keyId)) return prev;
+          const next = new Set(prev);
+          next.delete(key.keyId);
+          return next;
+        });
+        setConfirmAction(null);
+        if (res?.cleanupFailed) {
+          const msg = gt("gate.export.revokedCleanupFailedStatus", { name: key.name });
+          setCleanupWarning(msg);
+          onStatus(msg, true);
+          toast.push({ tone: "warn", text: msg });
+        } else {
+          setCleanupWarning(null);
+          onStatus(gt("gate.export.revokedStatus", { name: key.name }));
+        }
+      } catch (err) {
+        if (scopeRef.current !== seq) return;
+        setRevealed((prev) => {
+          if (!Object.hasOwn(prev, key.keyId)) return prev;
+          const n = { ...prev };
+          delete n[key.keyId];
+          return n;
+        });
+        setUncertainRevokedIds((prev) => {
+          if (prev.has(key.keyId)) return prev;
+          const next = new Set(prev);
+          next.add(key.keyId);
+          return next;
+        });
+        setCopiedId((cur) => (cur === "snippet" || cur === `key:${key.keyId}` ? null : cur));
+        setConfirmAction(null);
+        const msg = errorText(err);
+        onStatus(msg, true);
+        toast.push({ tone: "error", text: msg });
+        await loadKeys();
+      }
     });
   };
 
-  const firstActiveKey = useMemo(() => keys.find((k) => k.enabled) ?? null, [keys]);
-  const hasDisabledOnlyKeys = keys.length > 0 && !firstActiveKey;
+  const confirmedKeys = useMemo(
+    () => keys.filter((k) => !uncertainRevokedIds.has(k.keyId)),
+    [keys, uncertainRevokedIds],
+  );
+  const firstActiveKey = useMemo(() => confirmedKeys.find((k) => k.enabled) ?? null, [confirmedKeys]);
+  const hasUncertainRevokedKeys = useMemo(
+    () => keys.some((k) => uncertainRevokedIds.has(k.keyId)),
+    [keys, uncertainRevokedIds],
+  );
+  const hasDisabledOnlyKeys = confirmedKeys.length > 0 && !firstActiveKey;
   const activePlaintext = firstActiveKey ? (revealed[firstActiveKey.keyId] ?? "") : "";
   const effectiveDefaultModel = useMemo(
     () => resolveExportDefaultModel(defaultModel, availableModels),
@@ -260,17 +346,24 @@ export function GroupExportKeysSection({
             </>
           )}
         </div>
+        {cleanupWarning && <Notice tone="warn" text={cleanupWarning} />}
         {keys.length > 0 && (
           <div className="gate-export-list">
             {keys.map((item) => {
-              const plain = revealed[item.keyId];
+              const isUncertain = uncertainRevokedIds.has(item.keyId);
+              const rowDisabled = !item.enabled || isUncertain;
+              const plain = isUncertain ? undefined : revealed[item.keyId];
               return (
-                <div key={item.keyId} className={`gate-export-item${item.enabled ? "" : " is-disabled"}`}>
+                <div key={item.keyId} className={`gate-export-item${rowDisabled ? " is-disabled" : ""}`}>
                   <div className="gate-export-item-main">
                     <div className="gate-export-item-head">
                       <strong className="gate-export-item-name">{item.name}</strong>
-                      <StatusBadge tone={item.enabled ? "ok" : "idle"} plain>
-                        {item.enabled ? gt("gate.common.enabled") : gt("gate.common.disabled")}
+                      <StatusBadge tone={isUncertain ? "waiting" : item.enabled ? "ok" : "idle"} plain>
+                        {isUncertain
+                          ? gt("gate.export.revokeUncertainBadge")
+                          : item.enabled
+                            ? gt("gate.common.enabled")
+                            : gt("gate.common.disabled")}
                       </StatusBadge>
                       <span className="gate-export-item-meta">
                         {item.lastUsedAt
@@ -281,7 +374,21 @@ export function GroupExportKeysSection({
                     <code className="gate-export-code">{plain ?? `${item.prefix}…${item.suffix}`}</code>
                   </div>
                   <div className="gate-export-item-actions">
-                    <Button size="small" variant="quiet" busy={busyId === `reveal:${item.keyId}`} onClick={() => plain ? setRevealed((p) => { const n = { ...p }; delete n[item.keyId]; return n; }) : void revealKey(item.keyId)}>
+                    <Button
+                      size="small"
+                      variant="quiet"
+                      busy={busyId === `reveal:${item.keyId}`}
+                      disabled={isUncertain}
+                      title={isUncertain ? gt("gate.export.uncertainKeyActionTip") : undefined}
+                      onClick={() => {
+                        if (isUncertain) return;
+                        if (plain) {
+                          setRevealed((p) => { const n = { ...p }; delete n[item.keyId]; return n; });
+                        } else {
+                          void revealKey(item.keyId);
+                        }
+                      }}
+                    >
                       {plain ? gt("gate.common.hide") : gt("gate.export.viewBtn")}
                     </Button>
                     <Button
@@ -289,20 +396,37 @@ export function GroupExportKeysSection({
                       variant="quiet"
                       className="gate-copy-btn"
                       data-action="copy-export-key"
-                      disabled={!item.enabled || Boolean(busyId)}
-                      title={!item.enabled ? gt("gate.export.disabledKeyCopyTip") : undefined}
+                      disabled={rowDisabled || Boolean(busyId)}
+                      title={
+                        isUncertain
+                          ? gt("gate.export.uncertainKeyActionTip")
+                          : !item.enabled
+                            ? gt("gate.export.disabledKeyCopyTip")
+                            : undefined
+                      }
                       onClick={async () => {
-                        if (!item.enabled || busyId) return;
+                        if (rowDisabled) return;
                         const s = await revealKey(item.keyId);
                         if (s) await copyText(`key:${item.keyId}`, s, gt("gate.export.keyLabel", { name: item.name }));
                       }}
                     >
                       {copiedId === `key:${item.keyId}` ? gt("gate.common.copied") : gt("gate.export.copyKeyBtn")}
                     </Button>
-                    <Button size="small" variant="quiet" busy={busyId === `toggle:${item.keyId}`} onClick={() => void handleToggleEnabled(item)}>
+                    <Button
+                      size="small"
+                      variant="quiet"
+                      busy={busyId === `toggle:${item.keyId}`}
+                      disabled={isUncertain}
+                      onClick={() => { if (!isUncertain) void handleToggleEnabled(item); }}
+                    >
                       {item.enabled ? gt("gate.export.disableBtn") : gt("gate.export.enableBtn")}
                     </Button>
-                    <Button size="small" variant="quiet" onClick={() => setConfirmAction({ kind: "rotate", key: item })}>
+                    <Button
+                      size="small"
+                      variant="quiet"
+                      disabled={isUncertain}
+                      onClick={() => { if (!isUncertain) setConfirmAction({ kind: "rotate", key: item }); }}
+                    >
                       {gt("gate.export.rotateBtn")}
                     </Button>
                     <Button size="small" variant="danger" onClick={() => setConfirmAction({ kind: "revoke", key: item })}>
@@ -335,9 +459,8 @@ export function GroupExportKeysSection({
               data-action="copy-export-snippet"
               disabled={Boolean(busyId)}
               onClick={async () => {
-                if (busyId) return;
                 let text = snippetText;
-                if (!activePlaintext && firstActiveKey?.enabled) {
+                if (!activePlaintext && firstActiveKey) {
                   const s = await revealKey(firstActiveKey.keyId);
                   if (!s) return;
                   text = buildExportSnippet(snippetKind, baseUrl, s, effectiveDefaultModel ?? "");
@@ -356,6 +479,9 @@ export function GroupExportKeysSection({
                   : gt("gate.export.copyTemplate")}
             </Button>
           </div>
+          {hasUncertainRevokedKeys && (
+            <Notice tone="warn" text={gt("gate.export.revokeUncertainHint")} />
+          )}
           {hasDisabledOnlyKeys && (
             <Notice tone="warn" text={gt("gate.export.allDisabledSnippetHint")} />
           )}
@@ -381,7 +507,7 @@ export function GroupExportKeysSection({
         groupProtocol={groupProtocol}
         routeNativeProtocols={effectiveNativeProtos}
         baseUrl={baseUrl}
-        keys={keys}
+        keys={confirmedKeys}
         defaultModel={effectiveDefaultModel}
         availableModels={availableModels}
         onClose={() => setExternalConfigOpen(false)}

@@ -2,7 +2,7 @@ import type { GatewayProtocol } from "@hikoo-core/ai-law-contracts";
 import type { ProviderProtocolEndpoint } from "@hikoo-core/ai-scroll-spec";
 import { i18n } from "@hikoo-core/ai-weaver-ui";
 import { collectProviderCatalogModelsUi } from "@hikoo-core/ai-weaver-ui/react";
-import type { ExportKeyProbeResult as ContractExportKeyProbeResult } from "../../src/contract.js";
+import type { ExportKeyProbeResult } from "../../src/contract.js";
 
 function isZhLocale(): boolean {
   return i18n.get().toLowerCase().startsWith("zh");
@@ -10,11 +10,7 @@ function isZhLocale(): boolean {
 
 export const EXPORT_KEY_PROBE_FINISHED_EVENT = "hikoo.gate-of-ai.exportKeys.probeFinished";
 
-export type ExportKeyProbePhase = "responding" | "completed";
-export type ExportKeyProbeResult = ContractExportKeyProbeResult & {
-  probeId?: string;
-  phase?: ExportKeyProbePhase;
-};
+export type { ExportKeyProbeResult };
 
 export interface ExportProbeUiState {
   status: "idle" | "listening" | "responding" | "completed" | "error";
@@ -29,10 +25,7 @@ export const INITIAL_EXPORT_PROBE_STATE: ExportProbeUiState = {
 };
 
 export function createExportProbeId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `probe-${crypto.randomUUID()}`;
-  }
-  return `probe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `probe-${crypto.randomUUID()}`;
 }
 
 export function beginExportProbeState(probeId: string): ExportProbeUiState {

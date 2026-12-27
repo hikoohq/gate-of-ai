@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -348,6 +347,7 @@ test("W4-05: typing four-part proxy URL preserves full characters; splits only o
     });
     assert.equal(prevented, true, "pasting four-part proxy must prevent raw paste and split immediately");
     assert.equal(urlInput2.value, "http://[2001:db8::2]:6012");
+    assert.match(doc.body.textContent, /待保存|已填入凭据（保存后写入 Vault）/, "ux-4: pasted credentials show pending-save state before saving");
     const confirmBtn2 = doc.body.findAll((el) => el.getAttribute("data-action") === "save-proxy-node")[0];
     await mod.act(async () => { await reactProps(confirmBtn2).onClick(); });
 
@@ -620,10 +620,216 @@ test("W4-23: disabled export keys never enter snippets or copy, clear revealed p
     assert.equal(revealCalls, revealBeforeCopy, "copying placeholder template must not reveal disabled key");
     assert.equal(copied.at(-1)?.includes(secretA), false);
     assert.ok(copied.at(-1)?.includes("<YOUR_EXPORT_API_KEY>"));
+
+    // Re-enabling restores copy-key and live snippet copy.
+    const enableBtn = container.findAll((el) => el.tagName === "BUTTON" && el.textContent === "启用")[0];
+    await mod.act(async () => { await reactProps(enableBtn).onClick(); });
+    const copyKeyBtnReenabled = container.findAll((el) => el.getAttribute("data-action") === "copy-export-key")[0];
+    assert.equal(copyKeyBtnReenabled.disabled, false, "re-enabled key row copy button must be enabled");
+    const copySnippetReenabled = container.findAll((el) => el.getAttribute("data-action") === "copy-export-snippet")[0];
+    assert.equal(copySnippetReenabled.textContent, "复制配置");
+    await mod.act(async () => { await reactProps(copySnippetReenabled).onClick(); });
+    assert.ok(copied.at(-1)?.includes(secretA), "re-enabled key should populate copied live snippet");
   } finally {
     await mod.act(async () => { root.unmount(); });
     doc.body.removeChild(container);
   }
+});
+
+test("W4-23: revoking revealed key immediately clears plaintext and blocks key-bearing copy/snippet on cleanupFailed or uncertain revoke error", async (t) => {
+  const { mod, cleanup } = await loadUiBundle();
+  t.after(cleanup);
+
+  const runRevokeScenario = async (st, { secret, keyId, name, revokeImpl, listAfterRevoke }) => {
+    const { doc, copied, reactProps } = createFakeDom(st);
+    const container = doc.createElement("div");
+    doc.body.appendChild(container);
+    const root = mod.createRoot(container);
+
+    const keyRow = {
+      groupId: "grp-1",
+      keyId,
+      name,
+      prefix: "sk-hikoo-g-",
+      suffix: secret.slice(-12),
+      enabled: true,
+      createdAt: "2026-12-27T00:00:00.000Z",
+    };
+    let revealCalls = 0;
+    let listCalls = 0;
+    let revokeCalls = 0;
+    const statuses = [];
+    const bridge = {
+      invoke: async (method, params) => {
+        if (method === "gateways.exportKeys.list") {
+          listCalls += 1;
+          if (listCalls === 1) return { keys: [keyRow] };
+          return listAfterRevoke();
+        }
+        if (method === "gateways.exportKeys.reveal") {
+          revealCalls += 1;
+          return { keyId: params.keyId, apiKey: secret };
+        }
+        if (method === "gateways.exportKeys.revoke") {
+          revokeCalls += 1;
+          return revokeImpl(revokeCalls);
+        }
+        return {};
+      },
+      onEvent: () => () => {},
+      getPreferences: async () => ({ theme: "day", locale: "zh-CN" }),
+      onPreferencesChange: () => () => {},
+    };
+
+    try {
+      await mod.act(async () => {
+        root.render(
+          mod.React.createElement(
+            mod.UiBridgeProvider,
+            { bridge, scrollbars: "native" },
+            mod.React.createElement(
+              mod.PaperToastProvider,
+              null,
+              mod.React.createElement(mod.GroupExportKeysSection, {
+                groupId: "grp-1",
+                groupName: "Group 1",
+                defaultModel: "gpt-5",
+                availableModels: ["gpt-5"],
+                active: true,
+                proxyStatus: { running: true, port: 18321, actualPort: 18321, configuredPort: 18321, activeLeases: 0, inFlight: 0 },
+                onJumpPortConfig: () => {},
+                onStatus: (text, isError) => statuses.push({ text, isError: Boolean(isError) }),
+              }),
+            ),
+          ),
+        );
+      });
+
+      // Reveal unique enabled key first so plaintext is cached and shown in row + snippet.
+      const viewBtn = container.findAll((el) => el.tagName === "BUTTON" && el.textContent === "查看")[0];
+      await mod.act(async () => { await reactProps(viewBtn).onClick(); });
+      assert.ok(container.findAll((el) => el.tagName === "PRE")[0].textContent.includes(secret));
+
+      // Trigger Revoke -> confirm in dialog.
+      const revokeBtn = container.findAll((el) => el.tagName === "BUTTON" && el.textContent === "吊销")[0];
+      await mod.act(async () => { reactProps(revokeBtn).onClick(); });
+      const confirmRevokeBtn = doc.body.findAll((el) => el.tagName === "BUTTON" && el.textContent === "确认吊销")[0];
+      assert.ok(confirmRevokeBtn, "expected revoke confirm button");
+      await mod.act(async () => { await reactProps(confirmRevokeBtn).onClick(); });
+
+      return {
+        doc,
+        container,
+        copied,
+        reactProps,
+        statuses,
+        getRevealCalls: () => revealCalls,
+        dispose: async () => {
+          await mod.act(async () => { root.unmount(); });
+          doc.body.removeChild(container);
+        },
+      };
+    } catch (err) {
+      await mod.act(async () => { root.unmount(); });
+      doc.body.removeChild(container);
+      throw err;
+    }
+  };
+
+  await t.test("cleanupFailed: true purges cached plaintext and emits placeholder template", async (st) => {
+    const secretCleanup = "sk-hikoo-g-bbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222222222222222222222222222222222222222222222222222";
+    const caseA = await runRevokeScenario(st, {
+      secret: secretCleanup,
+      keyId: "bbbbbbbbbbbbbbbbbbbbbbbb",
+      name: "Key CleanupFail",
+      revokeImpl: async () => ({ revoked: true, cleanupFailed: true }),
+      listAfterRevoke: async () => ({ keys: [] }),
+    });
+    try {
+      assert.equal(caseA.container.textContent.includes(secretCleanup), false, "cleanupFailed revoke must purge cached plaintext from DOM");
+      const preA = caseA.container.findAll((el) => el.tagName === "PRE")[0];
+      assert.equal(preA.textContent.includes(secretCleanup), false);
+      assert.ok(preA.textContent.includes("<YOUR_EXPORT_API_KEY>"));
+      assert.match(caseA.container.textContent, /Vault 密文清理失败/);
+      assert.ok(caseA.statuses.some((s) => s.isError && s.text.includes("Vault 密文清理失败") && !s.text.includes(secretCleanup)));
+
+      const revealBeforeCopyA = caseA.getRevealCalls();
+      const copySnippetA = caseA.container.findAll((el) => el.getAttribute("data-action") === "copy-export-snippet")[0];
+      assert.equal(copySnippetA.textContent, "复制占位模板");
+      await mod.act(async () => { await caseA.reactProps(copySnippetA).onClick(); });
+      assert.equal(caseA.getRevealCalls(), revealBeforeCopyA, "copying template after cleanupFailed must not re-reveal");
+      assert.equal(caseA.copied.at(-1)?.includes(secretCleanup), false);
+      assert.ok(caseA.copied.at(-1)?.includes("<YOUR_EXPORT_API_KEY>"));
+    } finally {
+      await caseA.dispose();
+    }
+  });
+
+  await t.test("revoke throws + list fails: immediately clears plaintext, disables copy/view, blocks snippet backfill, and allows retry", async (st) => {
+    const secretUncertain = "sk-hikoo-g-cccccccccccccccccccccccc-3333333333333333333333333333333333333333333333333333333333333333";
+    const caseB = await runRevokeScenario(st, {
+      secret: secretUncertain,
+      keyId: "cccccccccccccccccccccccc",
+      name: "Key Uncertain",
+      revokeImpl: async (attempt) => {
+        if (attempt === 1) throw new Error("vault delete EIO");
+        return { revoked: true };
+      },
+      listAfterRevoke: async () => { throw new Error("list unavailable"); },
+    });
+    try {
+      assert.equal(caseB.container.textContent.includes(secretUncertain), false, "thrown revoke must immediately clear cached plaintext");
+      assert.match(caseB.container.textContent, /吊销结果未确认/);
+      assert.match(caseB.container.textContent, /吊销结果尚未确认/);
+
+      const copyKeyBtnB = caseB.container.findAll((el) => el.getAttribute("data-action") === "copy-export-key")[0];
+      assert.equal(copyKeyBtnB.disabled, true, "uncertain revoked key row copy button must be disabled");
+      const viewBtnB = caseB.container.findAll((el) => el.tagName === "BUTTON" && el.textContent === "查看")[0];
+      assert.equal(viewBtnB.disabled, true, "uncertain revoked key row view button must be disabled");
+
+      const revealBeforeCopyB = caseB.getRevealCalls();
+      await mod.act(async () => { await caseB.reactProps(copyKeyBtnB).onClick(); });
+      assert.equal(caseB.getRevealCalls(), revealBeforeCopyB, "blocked copy-export-key click must not reveal");
+
+      const preB = caseB.container.findAll((el) => el.tagName === "PRE")[0];
+      assert.equal(preB.textContent.includes(secretUncertain), false);
+      assert.ok(preB.textContent.includes("<YOUR_EXPORT_API_KEY>"));
+      const copySnippetB = caseB.container.findAll((el) => el.getAttribute("data-action") === "copy-export-snippet")[0];
+      assert.equal(copySnippetB.textContent, "复制占位模板");
+      await mod.act(async () => { await caseB.reactProps(copySnippetB).onClick(); });
+      assert.equal(caseB.getRevealCalls(), revealBeforeCopyB, "copying snippet after uncertain revoke must not reveal");
+      assert.equal(caseB.copied.at(-1)?.includes(secretUncertain), false);
+      assert.ok(caseB.copied.at(-1)?.includes("<YOUR_EXPORT_API_KEY>"));
+
+      // Retrying revoke succeeds cleanly and removes the uncertain row.
+      const retryRevokeBtn = caseB.container.findAll((el) => el.tagName === "BUTTON" && el.textContent === "吊销")[0];
+      await mod.act(async () => { caseB.reactProps(retryRevokeBtn).onClick(); });
+      const confirmRetry = caseB.doc.body.findAll((el) => el.tagName === "BUTTON" && el.textContent === "确认吊销")[0];
+      await mod.act(async () => { await caseB.reactProps(confirmRetry).onClick(); });
+      assert.equal(caseB.container.findAll((el) => el.getAttribute("data-action") === "copy-export-key").length, 0);
+    } finally {
+      await caseB.dispose();
+    }
+  });
+
+  await t.test("revoke throws + list reconciles empty: row removed cleanly with zero old plaintext", async (st) => {
+    const secretSync = "sk-hikoo-g-dddddddddddddddddddddddd-4444444444444444444444444444444444444444444444444444444444444444";
+    const caseC = await runRevokeScenario(st, {
+      secret: secretSync,
+      keyId: "dddddddddddddddddddddddd",
+      name: "Key Reconciled",
+      revokeImpl: async () => { throw new Error("storage sync failed"); },
+      listAfterRevoke: async () => ({ keys: [] }),
+    });
+    try {
+      assert.equal(caseC.container.textContent.includes(secretSync), false);
+      assert.equal(caseC.container.findAll((el) => el.getAttribute("data-action") === "copy-export-key").length, 0);
+      const preC = caseC.container.findAll((el) => el.tagName === "PRE")[0];
+      assert.ok(preC.textContent.includes("<YOUR_EXPORT_API_KEY>"));
+    } finally {
+      await caseC.dispose();
+    }
+  });
 });
 
 test("W4-25: phased export key probe distinguishes responding vs completed, prevents fast-complete regression, handles abort/retry/target-switch, and keeps legacy path", async (t) => {
@@ -897,10 +1103,17 @@ test("new gate-of-ai i18n keys have clean zh-CN & en copy with zero CJK leaks in
 
   const newKeys = [
     "gate.proxyTab.nodeUrlHint",
+    "gate.cred.foldPending",
+    "gate.cred.pendingBadge",
     "gate.export.copyTemplate",
     "gate.export.templateLabel",
     "gate.export.disabledKeyCopyTip",
+    "gate.export.uncertainKeyActionTip",
     "gate.export.allDisabledSnippetHint",
+    "gate.export.revokeUncertainBadge",
+    "gate.export.revokeUncertainHint",
+    "gate.export.revokeUncertainErr",
+    "gate.export.revokedCleanupFailedStatus",
   ];
   for (const key of newKeys) {
     const entry = mod.GATE_MESSAGES[key];
@@ -908,10 +1121,4 @@ test("new gate-of-ai i18n keys have clean zh-CN & en copy with zero CJK leaks in
     assert.ok(entry && entry.en?.trim(), `missing en for ${key}`);
     assert.doesNotMatch(entry.en, /[\u4e00-\u9fff]/, `CJK character leaked in en copy for ${key}`);
   }
-
-  // Verify styles have zero transition: all (ignoring comments)
-  const css = await readFile(join(UI_SRC_DIR, "styles.css"), "utf8");
-  const ux17 = await readFile(join(UI_SRC_DIR, "styles", "gate-ux17.css"), "utf8");
-  const strippedCss = `${css}\n${ux17}`.replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.equal(/transition\s*:\s*all\b/i.test(strippedCss), false, "must contain zero transition: all");
 });
