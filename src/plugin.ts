@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { failedPrecondition, forbidden, invalidArgument, isValidHikooId, MARKET_CAPABILITY, registerErrorRefs, type HarnessConfigureGatewayResult } from "@hikoo-core/ai-law-contracts";
+import { CORE_QUOTA_CHANGED_EVENT, failedPrecondition, forbidden, invalidArgument, isValidHikooId, MARKET_CAPABILITY, registerErrorRefs,
+  type HarnessConfigureGatewayResult, type QuotaChangedEvent, type SubscriptionOverride } from "@hikoo-core/ai-law-contracts";
 import { collectProviderModels, isExternalGateway, isGatewayGroup, isProviderGateway, resolveHikooHome,
   validateNetworkRoutingSave, type GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import { nonEmptyStringSchema, parseWithSchema, readJsonFile, redactSecrets, hikooIdSchema, writeJsonAtomic, z } from "@hikoo-core/ai-tide-core";
@@ -215,6 +216,14 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
   const quotaCacheWarning = () => context.logger.warn("额度快照缓存读写失败。");
   const quota = new QuotaTracker(gateways, adapters, health, settings, kit.events, context.cacheDir, { onPersistenceError: quotaCacheWarning });
   await quota.load();
+  const subscriptions = await callGatewayCore<{ items: Array<SubscriptionOverride & { scopeId: string }> }>(
+    context.host, "quota.subscription.list", { scope: "gateway" }).catch(() => undefined);
+  for (const { scopeId, ...value } of subscriptions?.items ?? []) await quota.setSubscription(scopeId, value, false);
+  kit.events.onTopic(CORE_QUOTA_CHANGED_EVENT, payload => {
+    const event = payload as QuotaChangedEvent;
+    if (event?.scope === "gateway" && isValidHikooId(event.scopeId))
+      return quota.setSubscription(event.scopeId, event.snapshot?.subscriptionOverride).catch(quotaCacheWarning);
+  });
   const withQuota = async (gateway: Awaited<ReturnType<Gateways["save"]>>) => {
     const catalog = await quota.invalidate([gateway.id]).catch(quotaCacheWarning);
     return { ...gateway, quota: quota.getSnapshot(gateway, catalog ?? undefined) };
