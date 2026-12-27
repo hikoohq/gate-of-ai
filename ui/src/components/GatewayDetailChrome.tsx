@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
+  Button,
   Notice,
   PropList,
   QuotaInlineBadge,
@@ -11,6 +12,7 @@ import {
   PROTOCOL_SHORT,
   type GatewayDraft,
   type GatewayListItem,
+  type GatewayModelInUseReference,
   type GatewaySection,
   type summarizeGroupRoutes,
 } from "../gateway-draft.js";
@@ -22,16 +24,53 @@ type PropItem = ComponentProps<typeof PropList>["items"][number];
 export interface GatewayDetailNoticesProps {
   groupExternalBlocked: boolean;
   groupExternalBlockedMessage: string;
+  modelInUseReferences?: readonly GatewayModelInUseReference[];
+  onOpenIdentity?: (identityId: string) => void;
 }
 
 export function GatewayDetailNotices({
   groupExternalBlocked,
   groupExternalBlockedMessage,
+  modelInUseReferences = [],
+  onOpenIdentity,
 }: GatewayDetailNoticesProps) {
-  if (!groupExternalBlocked) return null;
+  if (!groupExternalBlocked && modelInUseReferences.length === 0) return null;
+  const uniqueIdentities: Array<{ identityId: string; name: string }> = [];
+  const seenIdentity = new Set<string>();
+  for (const ref of modelInUseReferences) {
+    if (seenIdentity.has(ref.identityId)) continue;
+    seenIdentity.add(ref.identityId);
+    uniqueIdentities.push({ identityId: ref.identityId, name: ref.name });
+  }
+  const refSummary = modelInUseReferences
+    .map((ref) => gt("gate.group.modelInUseNoticeItem", { model: ref.modelId, identity: ref.name }))
+    .join(" · ");
   return (
     <div className="gate-inspector-notices">
-      <Notice tone="error" text={groupExternalBlockedMessage} />
+      {groupExternalBlocked && <Notice tone="error" text={groupExternalBlockedMessage} />}
+      {modelInUseReferences.length > 0 && (
+        <Notice
+          tone="error"
+          title={gt("gate.group.modelInUseNoticeTitle")}
+          text={refSummary}
+          actions={
+            onOpenIdentity ? (
+              <>
+                {uniqueIdentities.map((ident) => (
+                  <Button
+                    key={ident.identityId}
+                    size="small"
+                    variant="quiet"
+                    onClick={() => onOpenIdentity(ident.identityId)}
+                  >
+                    {gt("gate.group.modelInUseRebindBtn", { identity: ident.name })}
+                  </Button>
+                ))}
+              </>
+            ) : undefined
+          }
+        />
+      )}
     </div>
   );
 }
@@ -130,6 +169,10 @@ export function buildGatewayPropItems(params: {
           <StatusBadge tone="idle">{gt("gate.detail.prop.pendingSave")}</StatusBadge>
         ) : groupSummary.enabledCount === 0 ? (
           <StatusBadge tone="error">{gt("gate.card.group.noRoutes")}</StatusBadge>
+        ) : groupSummary.exposedWithoutRouteCount > 0 ? (
+          <StatusBadge tone={groupSummary.readyCount > 0 ? "waiting" : "error"}>
+            {gt("gate.detail.prop.groupVmMissingRoute", { count: groupSummary.exposedWithoutRouteCount })}
+          </StatusBadge>
         ) : groupSummary.readyCount === groupSummary.enabledCount ? (
           <StatusBadge tone="ok">
             {groupSummary.virtualModelCount > 0

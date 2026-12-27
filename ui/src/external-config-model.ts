@@ -532,7 +532,7 @@ export function collectGroupModelIds(
     defaultModel?: string;
     models?: ReadonlyArray<{ id: string }>;
     endpoints?: Partial<Record<GatewayProtocol, ProviderProtocolEndpoint>>;
-    virtualModels?: ReadonlyArray<{ id: string; exposed?: boolean }>;
+    virtualModels?: ReadonlyArray<{ id: string; exposed?: boolean; routes?: ReadonlyArray<{ enabled?: boolean }> }>;
     routes?: ReadonlyArray<{ gatewayId: string; model?: string; enabled?: boolean }>;
   },
   allGateways: ReadonlyArray<{
@@ -571,7 +571,9 @@ export function collectGroupModelIds(
 
   if (group.virtualModels?.length) {
     for (const vm of group.virtualModels) {
-      if (vm.exposed !== false) push(vm.id);
+      if (vm.exposed === false) continue;
+      if (Array.isArray(vm.routes) && !vm.routes.some((r) => r.enabled !== false)) continue;
+      push(vm.id);
     }
     return out;
   }

@@ -231,6 +231,32 @@ export interface GroupRouteSummary {
   unreadyCount: number;
   virtualModelCount: number;
   exposedModelCount: number;
+  exposedWithoutRouteCount: number;
+}
+
+export interface GatewayModelInUseReference {
+  readonly modelId: string;
+  readonly identityId: string;
+  readonly name: string;
+}
+
+export function parseGatewayModelInUseReferences(error: unknown): GatewayModelInUseReference[] {
+  const details = (error as { details?: Record<string, unknown> } | null)?.details;
+  if (!details || typeof details !== "object" || details.code !== "GATEWAY_IN_USE") return [];
+  const raw = details.references;
+  if (!Array.isArray(raw)) return [];
+  const out: GatewayModelInUseReference[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const modelId = typeof rec.modelId === "string" ? rec.modelId.trim() : "";
+    const identityId = typeof rec.identityId === "string" ? rec.identityId.trim() : "";
+    const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : identityId;
+    if (modelId && (identityId || name)) {
+      out.push({ modelId, identityId: identityId || name, name });
+    }
+  }
+  return out;
 }
 
 export const NON_RETRYABLE_STATUS_CODES: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 422]);
@@ -469,6 +495,24 @@ export function gateErrorOverrides(): VortexErrorOverrides {
     },
     GATEWAY_KEY_DESTINATION_CHANGED: () => gt("gate.err.keyDestinationChanged"),
     GATEWAY_KEY_MISSING: () => gt("gate.err.keyMissing"),
+    GATEWAY_GROUP_NO_READY_ROUTE: (err) => {
+      const modelId =
+        (typeof err.details?.modelId === "string" && err.details.modelId.trim()) ||
+        (typeof err.details?.virtualModelId === "string" && err.details.virtualModelId.trim()) ||
+        "";
+      if (modelId) return gt("gate.group.val.exposedVmNoEnabledRoute", { name: modelId });
+      const reasons = Array.isArray(err.details?.reasons)
+        ? err.details.reasons.filter((r): r is string => typeof r === "string")
+        : [];
+      for (const reason of reasons) {
+        const sep = reason.indexOf(":");
+        if (sep > 0 && /ROUTE|MODEL/i.test(reason.slice(0, sep))) {
+          const suffix = reason.slice(sep + 1).trim();
+          if (suffix) return gt("gate.group.val.exposedVmNoEnabledRoute", { name: suffix });
+        }
+      }
+      return gt("gate.group.val.noEnabledLegacyRoutes");
+    },
     GATEWAY_GROUP_INVALID: (err) => {
       const reasons = Array.isArray(err.details?.reasons)
         ? err.details.reasons.filter((r): r is string => typeof r === "string")
@@ -483,6 +527,21 @@ export function gateErrorOverrides(): VortexErrorOverrides {
       ];
       if (externalIds.length > 0) {
         return gt("gate.err.groupExternalUnsupported", { ids: externalIds.join(", ") });
+      }
+      const missingRouteModel =
+        (typeof err.details?.modelId === "string" && err.details.modelId.trim()) ||
+        (typeof err.details?.virtualModelId === "string" && err.details.virtualModelId.trim()) ||
+        reasons
+          .map((r) => {
+            const sep = r.indexOf(":");
+            return sep > 0 && /NO_ENABLED_ROUTE|NO_READY_ROUTE|EMPTY_ROUTES/i.test(r.slice(0, sep))
+              ? r.slice(sep + 1).trim()
+              : "";
+          })
+          .find(Boolean) ||
+        "";
+      if (missingRouteModel) {
+        return gt("gate.group.val.exposedVmNoEnabledRoute", { name: missingRouteModel });
       }
       return gt("gate.err.groupInvalidGeneric");
     },
@@ -614,6 +673,10 @@ export function summarizeGroupRoutes(
     else readyCount++;
   }
 
+  const exposedWithoutRouteCount = vms.filter(
+    (vm) => vm.exposed !== false && !(vm.routes ?? []).some((r) => r.enabled !== false && Boolean(r.gatewayId)),
+  ).length;
+
   return {
     totalCount: routes.length,
     enabledCount,
@@ -624,6 +687,7 @@ export function summarizeGroupRoutes(
     unreadyCount,
     virtualModelCount: vms.length,
     exposedModelCount: vms.filter((vm) => vm.exposed !== false).length,
+    exposedWithoutRouteCount,
   };
 }
 
@@ -634,7 +698,7 @@ export function gatewayNeedsAttention(
   if (gw.entryKind === "external") return false;
   if (gw.entryKind === "group") {
     const s = summarizeGroupRoutes(gw, allGateways);
-    return s.enabledCount === 0 || s.readyCount < s.enabledCount;
+    return s.enabledCount === 0 || s.readyCount < s.enabledCount || s.exposedWithoutRouteCount > 0;
   }
   if (!isProviderCredentialReady(gw)) return true;
   if (isProviderHardExhausted(gw) || isProviderRateLimited(gw) || isOutageCooldownHealth(gw.health)) return true;
@@ -649,6 +713,9 @@ export function gatewayTone(
   if (gw.entryKind === "external") return "info";
   if (gw.entryKind === "group") {
     const s = summarizeGroupRoutes(gw, allGateways);
+    if (s.exposedWithoutRouteCount > 0) {
+      return s.readyCount > 0 ? "waiting" : "error";
+    }
     return resolveGroupDisplayTone({
       enabledCount: s.enabledCount,
       readyCount: s.readyCount,

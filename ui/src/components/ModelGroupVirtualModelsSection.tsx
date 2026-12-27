@@ -309,6 +309,9 @@ export function ModelGroupVirtualModelsSection(props: ModelGroupVirtualModelsSec
                 draft.virtualModels.map((vm, vmIdx) => {
                   const isOpen = expandedVms[vmIdx] ?? vmIdx === 0;
                   const vmMixedProtos = hasMixedRouteProtocolsForModel(vm.routes, byId, vm.id);
+                  const hasEnabledRoute = vm.routes.some((r) => r.enabled && Boolean(r.gatewayId.trim()));
+                  const exposedMissingRoute = vm.exposed && !hasEnabledRoute;
+                  const vmRoutesErr = routeErrorByField.get(`gate-group-vm-routes-${vmIdx}`);
                   const effectiveStrat = vm.strategy || draft.strategy;
                   const stratLabel =
                     vm.strategy === "round-robin" ? gt("gate.group.vmStratShort.rr")
@@ -325,6 +328,7 @@ export function ModelGroupVirtualModelsSection(props: ModelGroupVirtualModelsSec
                         <button type="button" className="gate-vm-toggle" aria-expanded={isOpen} onClick={() => onToggleVm(vmIdx, !isOpen)}>
                           <strong className="sp-mono">{vm.id.trim() || gt("gate.group.unnamedVm", { n: vmIdx + 1 })}</strong>
                           <span className="gate-vm-strat">{stratLabel}</span>
+                          {exposedMissingRoute && <StatusBadge tone="error" plain>{gt("gate.group.vmNoEnabledRouteBadge")}</StatusBadge>}
                           {vmMixedProtos && <StatusBadge tone="idle" plain>{gt("gate.diag.bridgedTag")}</StatusBadge>}
                           <span className="gate-vm-summary">{summarizeVmRoutes(vm, byId)}</span>
                         </button>
@@ -340,7 +344,11 @@ export function ModelGroupVirtualModelsSection(props: ModelGroupVirtualModelsSec
                       <AnimatedCollapse open={isOpen} unmountOnExit>
                         <VmBody render={() => (
                           <div className="gate-vm-body" id={`gate-group-vm-routes-${vmIdx}`} tabIndex={-1}>
-                            {routeErrorByField.get(`gate-group-vm-routes-${vmIdx}`) && <Notice tone="error" text={routeErrorByField.get(`gate-group-vm-routes-${vmIdx}`)!.message} />}
+                            {vmRoutesErr ? (
+                              <Notice tone="error" text={vmRoutesErr.message} />
+                            ) : exposedMissingRoute ? (
+                              <Notice tone="warn" text={gt("gate.group.vmNoEnabledRouteHint")} />
+                            ) : null}
                             <div className="gate-vm-meta-grid">
                               <Field label={gt("gate.group.vmIdLabel")} htmlFor={`gate-group-vm-id-${vmIdx}`} required error={routeErrorByField.get(`gate-group-vm-id-${vmIdx}`)?.message} messageId={`gate-group-vm-id-${vmIdx}-err`}>
                                 <input

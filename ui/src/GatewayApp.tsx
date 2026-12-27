@@ -385,6 +385,7 @@ function GatewayAppInner() {
           onOpenAdapterLibrary={setAdapterLibraryLaunch}
           onDeriveCustomGroup={handleDeriveCustomGroup}
           onEditUnderlyingProvider={handleEditUnderlyingProvider}
+          onOpenIdentity={handleOpenPendingIdentity}
         />
       ),
     },

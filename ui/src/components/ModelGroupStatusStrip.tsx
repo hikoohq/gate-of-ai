@@ -12,6 +12,7 @@ export interface ModelGroupSummarySnapshot {
   readyCount: number;
   virtualModelCount: number;
   exposedModelCount: number;
+  exposedWithoutRouteCount?: number;
 }
 
 export interface ModelGroupStatusStripProps {
@@ -37,6 +38,10 @@ export function ModelGroupStatusStrip({
           <StatusBadge tone="idle">{gt("gate.detail.prop.pendingSave")}</StatusBadge>
         ) : groupSummary.enabledCount === 0 ? (
           <StatusBadge tone="error">{gt("gate.card.group.noRoutes")}</StatusBadge>
+        ) : (groupSummary.exposedWithoutRouteCount ?? 0) > 0 ? (
+          <StatusBadge tone={groupSummary.readyCount > 0 ? "waiting" : "error"}>
+            {gt("gate.detail.prop.groupVmMissingRoute", { count: groupSummary.exposedWithoutRouteCount! })}
+          </StatusBadge>
         ) : groupSummary.readyCount === groupSummary.enabledCount ? (
           <StatusBadge tone="ok">
             {groupSummary.virtualModelCount > 0
