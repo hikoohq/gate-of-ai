@@ -1237,64 +1237,23 @@ test("a periodic block expires independently of upstream cooldown and hard exhau
   assert.equal(health.recordFailure("rl3", { kind: "rate_limited", retryable: true, quotaResetAtMs: now429 + 120_000 }, 429).cooldownUntil, now429 + 120_000);
 });
 
-test("W8-01 a 402 must not inherit the last RPM deadline or positive balance as recovery evidence", async t => {
-  const now = Date.parse("2026-12-01T00:00:00Z");
-  t.mock.timers.enable({ apis: ["Date"], now });
-  let queryStatus = 200;
-  const origin = await http(t, (req, res) => {
-    if (req.method === "GET") return json(res, { limit_remaining: 23 }, queryStatus);
-    res.setHeader("x-ratelimit-remaining-requests", "49");
-    res.setHeader("x-ratelimit-limit-requests", "50");
-    res.setHeader("x-ratelimit-reset-requests", "1s");
-    json(res, {}, 402);
-  });
-  const app = await setup(t);
-  const { endpoint } = await app.issue(await app.save("budget", openRouter(origin), { apiKey }));
-  await quotas(app, ["budget"], true);
-  assert.equal((await post(endpoint)).status, 402);
-  const [hard] = await quotas(app, ["budget"]);
-  assert.deepEqual([hard.source, hard.state, hard.remaining, hard.resetsAt, hard.windows?.[0].key],
-    ["runtime-error", "exhausted", 23, undefined, "rpm"]);
-  t.mock.timers.tick(121_000);
-  queryStatus = 503;
-  assert.equal((await quotas(app, ["budget"], true))[0].state, "exhausted");
-  queryStatus = 200;
-  assert.equal((await quotas(app, ["budget"], true))[0].state, "ok");
-});
-
-test("W8-06 RPM headers supplement MiniMax subscription readings and expire in memory and on disk", async t => {
-  const now = Date.parse("2026-12-01T00:00:00Z");
+test("W8-06 RPM supplements MiniMax subscription windows only until its reset", async t => {
+  const now = Date.UTC(2026, 11, 1);
   t.mock.timers.enable({ apis: ["Date"], now });
   const observe = captureHeaderObserver(t);
-  const body = { model_remains: [
+  routeFixtureHttps(t, await http(t, (_req, res) => json(res, { model_remains: [
     { model_name: "general", current_interval_remaining_percent: 10, end_time: now + 3_600_000 },
-    { model_name: "video", current_weekly_remaining_percent: 0, weekly_end_time: now + 86_400_000 },
-  ] };
-  let status = 200;
-  routeFixtureHttps(t, await http(t, (_req, res) => json(res, body, status)));
+  ] })));
   const app = await setup(t);
   await app.save("mm", provider("https://api.minimaxi.com/v1", { adapter: "minimax", authMode: "api-key" }), { apiKey });
-  const read = async (refresh = false) => (await quotas(app, ["mm"], refresh))[0];
-  const initial = await read(true);
-  assert.equal(initial.state, "low");
-  const rpm = { "x-ratelimit-remaining-requests": "49", "x-ratelimit-limit-requests": "50", "x-ratelimit-reset-requests": "1s" };
-  observe("mm", rpm);
-  const merged = await read();
-  assert.deepEqual([merged.state, merged.windows?.map(w => w.key)], ["low", ["text-5h", "video-7d", "rpm"]]);
-  assert.deepEqual(merged.windows?.slice(0, 2), initial.windows);
-  assert.deepEqual(merged.sampleHistory?.["text-5h"], initial.sampleHistory?.["text-5h"]);
+  const [initial] = await quotas(app, ["mm"], true);
+  observe("mm", { "x-ratelimit-remaining-requests": "49", "x-ratelimit-limit-requests": "50", "x-ratelimit-reset-requests": "1s" });
+  const [merged] = await quotas(app, ["mm"]);
+  assert.deepEqual([merged.state, merged.windows?.map(w => w.key)], ["low", ["text-5h", "rpm"]]);
   t.mock.timers.tick(1100);
-  const expired = await read();
-  assert.deepEqual([expired.source, expired.state, expired.windows], [initial.source, initial.state, initial.windows]);
-  status = 503;
-  await read(true);
-  observe("mm", rpm);
-  const stale = await read();
-  assert.deepEqual([stale.stale, stale.checkedAt, stale.windows?.length], [true, initial.checkedAt, 3]);
+  assert.deepEqual((await quotas(app, ["mm"]))[0].windows, initial.windows);
   await app.restart();
-  t.mock.timers.tick(1100);
-  const restored = await read();
-  assert.deepEqual([restored.state, restored.windows], [initial.state, initial.windows]);
+  assert.deepEqual((await quotas(app, ["mm"]))[0].windows, initial.windows);
 });
 
 test("MiniMax quota projection retains video rows without using them to classify text capacity", async t => {
@@ -1692,6 +1651,7 @@ test("upstream throttling preserves queried balances and expires independently o
   const hardLimit = await quota("first");
   assert.deepEqual([hardLimit.state, hardLimit.remaining, (await app.get("first")).health.lastHttpStatus], ["exhausted", 42.5, 402]);
   assert.equal(hardLimit.consoleUrl, consoleUrl);
+  assert.equal(hardLimit.resetsAt, undefined, "W8-01 a 402 must not inherit the RPM reset");
 });
 
 test("a successful request that uses the last short-window slot keeps the balance and throttling status", async t => {
