@@ -616,9 +616,10 @@ test("public virtual model cannot lose its last enabled route beside a healthy m
   const off = { id: "off", routes: [{ gatewayId: "p", enabled: false }] };
   const invalid = group([], { virtualModels: [good, off] });
   await assert.rejects(app.save("team", invalid), (e) => isVortexError(e) &&
-    e.details?.code === "GATEWAY_GROUP_INVALID" && e.details.virtualModelIndex === 1);
+    e.details?.code === "GATEWAY_GROUP_INVALID" && e.details.virtualModelIndex === 1 && e.details.modelId === off.id);
   await writeFile(join(app.home, "gateways", "team.json"), JSON.stringify(invalid));
-  await assert.rejects(app.issue({ id: "team" }), (e) => isVortexError(e) && e.details?.code === "GATEWAY_GROUP_NO_READY_ROUTE");
+  await assert.rejects(app.issue({ id: "team" }), (e) => isVortexError(e) &&
+    e.details?.code === "GATEWAY_GROUP_NO_READY_ROUTE" && e.details.virtualModelIndex === 1 && e.details.modelId === off.id);
   const saved = await app.save("team", group([], { virtualModels: [good, { ...off, exposed: false }] }));
   assert.deepEqual((await app.issue(saved)).endpoint.models, [{ id: "good" }]);
 });

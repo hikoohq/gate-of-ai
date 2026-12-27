@@ -40,7 +40,7 @@ type RouteField = {
   virtualModelIndex?: number;
 };
 
-type RouteIssue = RouteField & { reason: string; message: string };
+type RouteIssue = RouteField & { reason: string; message: string; modelId?: string };
 
 export function validateGroupDraftFields(document: unknown): void {
   if (!document || typeof document !== "object" || !("entryKind" in document) || document.entryKind !== "group") return;
@@ -79,7 +79,7 @@ export function validateGroupRoutes(
   const issues: RouteIssue[] = [];
   for (const [virtualModelIndex, model] of (group.virtualModels ?? []).entries()) {
     if (model.exposed !== false && !isAvailableVirtualModel(model)) {
-      issues.push({ field: "routes", virtualModelIndex, reason: "NO_ENABLED_ROUTES",
+      issues.push({ field: "routes", virtualModelIndex, modelId: model.id, reason: "NO_ENABLED_ROUTES",
         message: `请为公开模型「${model.id}」至少启用一条供应商路线，或下架该模型。` });
     }
   }
