@@ -14,12 +14,15 @@ export const exportKeyGroup = z.strictObject({ groupId: hikooIdSchema });
 export const exportKeyRef = exportKeyGroup.extend({ keyId: keyIdSchema });
 export const probeProtocol = z.enum(["openai-chat", "openai-responses", "anthropic-messages"]);
 export const probeModelId = z.string().trim().min(1).max(160).refine(value => !/[\x00-\x1f\x7f]/.test(value));
+export const probeIdentifier = probeModelId.refine(value => !value.includes(prefix));
 const metadata = exportKeyRef.extend({
   name: exportKeyName, prefix: z.literal(prefix), suffix: z.string().regex(/^(?:[a-f0-9]{12})?$/),
   enabled: z.boolean(), createdAt: z.iso.datetime(), lastUsedAt: z.iso.datetime().optional(),
 });
 export type GatewayExportKey = z.infer<typeof metadata>;
 export interface ExportKeyProbeResult {
+  probeId?: string;
+  phase?: "responding" | "completed";
   connected: boolean;
   keyId: string;
   timedOut?: boolean;
@@ -85,7 +88,9 @@ async function copyToSensitivePasteboard(value: string): Promise<boolean> {
   });
 }
 
-type ProbeTarget = { modelId?: string; protocol?: GatewayProtocol };
+type ProbeTarget = { modelId?: string; protocol?: GatewayProtocol; probeId?: string };
+type ProbeOutcome = Pick<ExportKeyProbeResult, "connected" | "status" | "errorKind">;
+type ProbeCallback = (result: ExportKeyProbeResult) => void;
 
 export function matchesToken(candidate: Buffer, token: string): boolean {
   const expected = Buffer.from(token);
@@ -98,7 +103,7 @@ export class ExportKeys {
   private rows?: GatewayExportKey[];
   private flushTimer?: ReturnType<typeof setTimeout>;
   private readonly probes = new Map<string, { keyId: string; target: ProbeTarget; start: number;
-    done: Promise<ExportKeyProbeResult>; finish: (result: ExportKeyProbeResult) => void }>();
+    timer: ReturnType<typeof setTimeout>; done: Promise<ExportKeyProbeResult>; finish: ProbeCallback; onFinished?: ProbeCallback }>();
 
   constructor(private readonly file: string, private readonly host: PluginHostBridge,
     private readonly copyPasteboard: (value: string) => Promise<boolean> = copyToSensitivePasteboard) {}
@@ -171,30 +176,39 @@ export class ExportKeys {
     });
   }
 
-  probe(groupId: string, keyId: string, timeoutMs = 15_000, target: ProbeTarget = {}) {
+  probe(groupId: string, keyId: string, timeoutMs = 15_000, target: ProbeTarget = {}, onFinished?: ProbeCallback) {
     if (!this.current(groupId, keyId).enabled) throw failedPrecondition("请先启用此导出 Key。");
-    const id = JSON.stringify([keyId, target.modelId, target.protocol]);
+    const id = JSON.stringify([keyId, target.modelId, target.protocol, target.probeId]);
     const existing = this.probes.get(id);
     if (existing) return existing.done;
-    let finish!: (result: ExportKeyProbeResult) => void;
+    let finish!: ProbeCallback;
     const done = new Promise<ExportKeyProbeResult>(resolve => { finish = resolve; });
-    const timer = setTimeout(() => settle({ connected: false, timedOut: true, keyId }), timeoutMs);
-    const settle = (result: ExportKeyProbeResult) => {
-      clearTimeout(timer);
+    const timer = setTimeout(() => {
       this.probes.delete(id);
-      finish(result);
-    };
-    this.probes.set(id, { keyId, target, start: performance.now(), done, finish: settle });
+      finish({ connected: false, timedOut: true, keyId });
+    }, timeoutMs);
+    this.probes.set(id, { keyId, target, start: performance.now(), timer, done, finish, onFinished });
     return done;
   }
 
-  observeProbe(start: number, result: ExportKeyProbeResult, model = result.model) {
-    for (const probe of this.probes.values()) {
-      if (probe.keyId !== result.keyId || start < probe.start) continue;
-      if ((probe.target.modelId !== undefined && probe.target.modelId !== model) ||
-          (probe.target.protocol !== undefined && probe.target.protocol !== result.protocol)) continue;
-      probe.finish(result);
+  claimProbe(start: number, keyId: string, protocol: GatewayProtocol, path: string, model?: string) {
+    const claims: Array<(outcome: ProbeOutcome) => void> = [];
+    for (const [id, probe] of this.probes) {
+      const { modelId, protocol: expected, probeId } = probe.target;
+      if (probe.keyId !== keyId || start < probe.start || (modelId !== undefined && modelId !== model) ||
+          (expected !== undefined && expected !== protocol)) continue;
+      clearTimeout(probe.timer);
+      this.probes.delete(id);
+      const observed = { keyId, protocol, path, observedAt: new Date().toISOString(),
+        ...(model && !model.includes(prefix) && /^[a-z0-9._:/@+-]{1,160}$/i.test(model) && { model }) };
+      if (probeId) {
+        probe.finish({ ...observed, probeId, phase: "responding", connected: false });
+        claims.push(outcome => probe.onFinished?.({ ...observed, probeId, phase: "completed", ...outcome }));
+      } else {
+        claims.push(outcome => probe.finish({ ...observed, ...outcome }));
+      }
     }
+    if (claims.length) return (outcome: ProbeOutcome) => { for (const complete of claims) complete(outcome); };
   }
 
   copySensitive(groupId: string, keyId: string) {
@@ -285,7 +299,11 @@ export class ExportKeys {
   }
 
   async dispose() {
-    for (const probe of this.probes.values()) probe.finish({ connected: false, keyId: probe.keyId });
+    for (const probe of this.probes.values()) {
+      clearTimeout(probe.timer);
+      probe.finish({ connected: false, keyId: probe.keyId });
+    }
+    this.probes.clear();
     if (!this.flushTimer) return;
     clearTimeout(this.flushTimer);
     this.flushTimer = undefined;

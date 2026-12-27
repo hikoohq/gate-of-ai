@@ -10,7 +10,7 @@ import { AdapterRegistry } from "./adapters.js";
 import { GATEWAY_AUTH_CHANGED_EVENT, PLUGIN_MANIFEST, type GatewayScopedUsageSummary, type GatewayUsageBudgetConfig,
   type LocalAdapterGatewayRef, type SaveGatewayInput } from "./contract.js";
 import { PLUGIN_ERROR_REGISTRY } from "./error-registry.js";
-import { ExportKeys, exportKeyGroup, exportKeyName, exportKeyRef, probeModelId, probeProtocol } from "./export-keys.js";
+import { ExportKeys, exportKeyGroup, exportKeyName, exportKeyRef, probeIdentifier, probeModelId, probeProtocol } from "./export-keys.js";
 import { ExternalModelConfig, externalConfigList, externalConfigPreview, externalConfigRemove, externalConfigWrite } from "./external-config.js";
 import { Gateways } from "./gateways.js";
 import { canRunModel, collectGroupModelIds, groupModelLimits, providerModelLimits, type GatewayModelLimits } from "./groups.js";
@@ -439,8 +439,9 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
       }),
       "gateways.exportKeys.probe": rpcMethod({
         access: "ownUi", input: exportKeyRef.extend({ timeoutMs: z.number().int().positive().max(30_000).optional(),
-          modelId: probeModelId.optional(), protocol: probeProtocol.optional() }),
-        handler: ({ groupId, keyId, timeoutMs, modelId, protocol }) => keys.probe(groupId, keyId, timeoutMs, { modelId, protocol }),
+          modelId: probeModelId.optional(), protocol: probeProtocol.optional(), probeId: probeIdentifier.optional() }),
+        handler: ({ groupId, keyId, timeoutMs, ...target }) => keys.probe(groupId, keyId, timeoutMs, target,
+          payload => kit.events.emit("exportKeys.probeFinished", payload)),
       }),
       "gateways.exportKeys.copySensitive": rpcMethod({
         access: "ownUi", input: exportKeyRef, handler: ({ groupId, keyId }) => withGroup(groupId, () => keys.copySensitive(groupId, keyId)),

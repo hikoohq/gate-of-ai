@@ -19,7 +19,7 @@ import { executeRouteAttempt, SAME_ROUTE_RETRY_DELAY_MS } from "./attempt.js";
 import { PLUGIN_ID, type GatewayDiagnosticEntry, type GatewayRuntimeStatus } from "./contract.js";
 import { matchesToken, type ExportKeys } from "./export-keys.js";
 import type { Gateways } from "./gateways.js";
-import { defaultVirtualModel, deriveGroupProtocol, groupModelLimits, providerModelLimits } from "./groups.js";
+import { collectGroupModelIds, defaultVirtualModel, deriveGroupProtocol, groupModelLimits, providerModelLimits } from "./groups.js";
 import type { HealthTracker } from "./health.js";
 import type { QuotaTracker } from "./quota.js";
 import { GatewayRouter } from "./router.js";
@@ -345,11 +345,9 @@ export class GatewayProxy {
     }
     let ids: string[];
     if (isGatewayGroup(gateway)) {
-      ids = await this.gateways.collectGroupModels({
-        defaultModel: gateway.defaultModel,
-        routes: gateway.routes ?? [],
-        virtualModels: gateway.virtualModels,
-      });
+      ids = gateway.virtualModels?.length
+        ? collectGroupModelIds(gateway, await this.gateways.readAllGateways())
+        : await this.gateways.collectGroupModels(gateway);
     } else {
       ids = collectProviderModels(gateway).map(({ id }) => id);
     }
@@ -377,9 +375,7 @@ export class GatewayProxy {
     let pricingGateway: UsageRecordInput["pricingGateway"];
     let attribution: UsageAttribution | undefined;
     let usageRecorded = false;
-    let probeAccess: Access | undefined;
-    let probePath: string | undefined;
-    let probeProtocol: GatewayProtocol | undefined;
+    let finishProbe: (() => void) | undefined;
     let probeDiagnostic: GatewayDiagnosticEntry | undefined;
     const secrets: Array<string | undefined> = [];
     const safeModel = (value?: string) => value && redactSecrets(value, secrets) === value ? value : undefined;
@@ -408,11 +404,6 @@ export class GatewayProxy {
         await this.models(id, access, res);
         return;
       }
-      if (access.attribution?.externalKeyId && server === this.server && req.socket.remoteAddress === HOST && req.method === "POST") {
-        probeAccess = access;
-        if (protocol) probePath = path;
-        probeProtocol = protocol;
-      }
       if (req.method !== "POST" || !protocol) throw notFound("Unknown gateway route.");
       if (access.protocol && protocol !== access.protocol) {
         throw invalidArgument("The request route requires a different model protocol.", { code: "PROTOCOL_MISMATCH" });
@@ -434,7 +425,25 @@ export class GatewayProxy {
       }
       access.used?.();
 
+      const claimProbe = (logicalModel?: string) => {
+        const keyId = access.attribution?.externalKeyId;
+        if (!keyId || server !== this.server || req.socket.remoteAddress !== HOST) return;
+        const complete = this.keys.claimProbe(started, keyId, protocol, path, safeModel(logicalModel));
+        if (!complete) return;
+        finishProbe = () => {
+          const status = res.headersSent ? res.statusCode : undefined;
+          const connected = access.active() && res.writableEnded && !clientController.signal.aborted &&
+            status !== undefined && status >= 200 && status < 300 && !!probeDiagnostic && !probeDiagnostic.errorCode;
+          complete({ connected, status, errorKind: connected ? "none" : status === 401 || status === 403 ? "auth"
+            : status === 404 ? "model" : status === 429 ? "rate_limited" : "upstream" });
+        };
+      };
       if (isGatewayGroup(savedGateway)) {
+        const requested = typeof body.model === "string" ? body.model.trim() : "";
+        const { virtualModels, defaultModel } = savedGateway;
+        claimProbe(requested || (virtualModels?.length
+          ? defaultVirtualModel(virtualModels.filter(model => model.exposed !== false).map(model => model.id), defaultModel)
+          : defaultModel));
         await this.router.routeGroupRequest({
           group: savedGateway,
           protocol,
@@ -465,6 +474,7 @@ export class GatewayProxy {
       pricingGateway = gateway;
       secrets.push(apiKey, ...proxyCredentialSecrets(proxy));
       const model = body.model === undefined || typeof body.model === "string" ? selectModel(gateway, requestedModel) : undefined;
+      claimProbe(model?.logicalModel);
       const forcedProbe = this.health.evaluateRoute(id).state !== "healthy";
       const recordSingleDiagnostic = (entry: Omit<GatewayDiagnosticEntry, "ts" | "latencyMs">) => {
         diagnostic = { ...entry, ts: new Date().toISOString(), latencyMs: Math.round(performance.now() - started) };
@@ -555,18 +565,6 @@ export class GatewayProxy {
         res.destroy();
       }
     } finally {
-      const keyId = probeAccess?.attribution?.externalKeyId;
-      const activeDiag = probeDiagnostic ?? diagnostic;
-      if (keyId && probeAccess?.active() && res.writableEnded && !clientController.signal.aborted) {
-        const status = res.statusCode, errorCode = activeDiag?.errorCode;
-        const connected = status >= 200 && status < 300 && !errorCode && activeDiag !== undefined;
-        const model = safeModel(activeDiag?.logicalModel);
-        this.keys.observeProbe(started, { connected, keyId, observedAt: new Date().toISOString(), status,
-          protocol: probeProtocol, path: probePath,
-          model: model && /^[a-z0-9._:/@+-]{1,160}$/i.test(model) ? model : undefined,
-          errorKind: connected ? "none" : !probeProtocol ? "path" : status === 401 || status === 403 ? "auth"
-            : status === 404 ? "model" : status === 429 ? "rate_limited" : "upstream" }, model);
-      }
       req.off("aborted", onAbort);
       res.off("close", onClose);
       if (diagnostic) {
@@ -576,6 +574,7 @@ export class GatewayProxy {
         this.pushDiagnostic(diagnostic);
       }
       this.inFlight--;
+      finishProbe?.();
     }
   }
 }
