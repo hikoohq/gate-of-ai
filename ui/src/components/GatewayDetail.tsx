@@ -231,6 +231,11 @@ export function GatewayDetail(props: GatewayDetailProps) {
     return false;
   };
 
+  const handleGuardedTest = (protocol?: GatewayProtocol) => {
+    if (!isGroup && !validateEndpointsOrFocus()) return;
+    onTest(protocol);
+  };
+
   const handleCreateSave = () => {
     if (createExiting || groupExternalBlocked || saving) return;
     setSubmitAttempted(true);
@@ -635,7 +640,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 {gt("gate.quota.refreshGroupAll")}
               </Button>
             )}
-            <Button size="small" data-action="test" busy={testing && !testingProtocol} onClick={() => onTest()}>
+            <Button size="small" data-action="test" busy={testing && !testingProtocol} onClick={() => handleGuardedTest()}>
               <svg className="icon" aria-hidden="true"><use href="#i-zap" /></svg>
               <span>
                 {isGroup
@@ -924,7 +929,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               onClearUrlError={() => setEndpointUrlError(null)}
               onUrlBlur={() => setEndpointUrlTouched(true)}
               onDraftChange={onDraftChange}
-              onTestProtocol={(proto) => onTest(proto)}
+              onTestProtocol={(proto) => handleGuardedTest(proto)}
               collectRemoteDraft={collectRemoteDraft}
               onModelsFetched={onModelsFetched}
               onPickDefault={onPickDefault}
@@ -1027,7 +1032,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 onClearUrlError={() => setEndpointUrlError(null)}
                 onUrlBlur={() => setEndpointUrlTouched(true)}
                 onDraftChange={onDraftChange}
-                onTestProtocol={(proto) => onTest(proto)}
+                onTestProtocol={(proto) => handleGuardedTest(proto)}
                 collectRemoteDraft={collectRemoteDraft}
                 onModelsFetched={onModelsFetched}
                 onPickDefault={onPickDefault}

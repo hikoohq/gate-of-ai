@@ -1246,6 +1246,42 @@ body {
   font-weight: 600;
 }
 
+.gate-region-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--sp-radius-m, 8px);
+  border: 1px solid var(--sp-line);
+  background: var(--sp-paper-raised);
+  min-width: 0;
+}
+
+.gate-region-workspace-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gate-region-workspace-input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.gate-region-workspace-note {
+  margin: 0;
+  font-size: var(--sp-text-data-tiny);
+  line-height: 1.45;
+  color: var(--sp-ink-2);
+  overflow-wrap: anywhere;
+}
+
+.gate-region-workspace-note.is-error {
+  color: var(--sp-danger);
+}
+
 .gate-preset-tile:focus-visible,
 .gate-preset-filter-chip:focus-visible,
 .gate-region-pill:focus-visible,

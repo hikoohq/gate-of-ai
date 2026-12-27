@@ -437,3 +437,83 @@ test("TODO #10 R14 gate-ux17.css has zero hardcoded hex colors, zero transition:
   assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(stripped), false, "zero hardcoded hex colors");
   assert.equal(/\btransition\s*:\s*all\b/i.test(stripped), false, "zero transition: all");
 });
+
+test("W10-27: DashScope HK requires valid workspace ID before auto-configuring, validates protocol paths, and preserves legacy/other regions", async () => {
+  const mod = await loadGateUiBundle();
+  const dashscope = {
+    id: "dashscope",
+    name: "阿里云百炼 · DashScope",
+    source: "builtin",
+    supportedProtocols: ["openai-chat", "openai-responses", "anthropic-messages"],
+    defaultAuthMode: "api-key",
+    defaultUpstreamUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    protocolUpstreamUrls: {
+      "openai-chat": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "openai-responses": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "anthropic-messages": "https://dashscope.aliyuncs.com/apps/anthropic",
+    },
+    regionalEndpoints: [
+      { id: "cn-beijing", label: "国内北京", upstreamUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
+      {
+        id: "hk",
+        label: "中国香港",
+        upstreamUrl: "https://cn-hongkong.maas.aliyuncs.com/compatible-mode/v1",
+        protocolUpstreamUrls: {
+          "openai-chat": "https://cn-hongkong.maas.aliyuncs.com/compatible-mode/v1",
+          "openai-responses": "https://cn-hongkong.maas.aliyuncs.com/compatible-mode/v1",
+          "anthropic-messages": "https://cn-hongkong.maas.aliyuncs.com/apps/anthropic",
+        },
+      },
+    ],
+    capabilities: { listModels: true, queryQuota: false },
+  };
+
+  // Positive: valid workspace ID builds protocol-specific HK URLs and stays recognized on protocol toggle.
+  const base = { ...mod.createDraftFromGateway(undefined, "provider"), adapter: "dashscope" };
+  const beijing = mod.applyRegionToDraft(base, dashscope, "cn-beijing");
+  const hkReady = mod.applyRegionToDraft(beijing, dashscope, "hk", { workspaceId: "ws-demo123" });
+  assert.equal(hkReady.upstreamUrl, "https://ws-demo123.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1");
+  assert.equal(mod.matchAdapterRegion(dashscope, hkReady.upstreamUrl)?.id, "hk");
+  const withAnthropic = mod.toggleProtocolEndpointDraft(hkReady, "anthropic-messages", true, dashscope);
+  assert.equal(withAnthropic.endpoints["anthropic-messages"].upstreamUrl, "https://ws-demo123.cn-hongkong.maas.aliyuncs.com/apps/anthropic");
+  assert.equal(mod.validateProviderEndpointsForSave(withAnthropic), null);
+
+  // Boundary 1: missing workspace ID does not auto-enable/overwrite; bare host & mismatched paths are rejected.
+  assert.equal(mod.resolveAdapterEndpointUrl(dashscope, "openai-chat", "hk"), undefined);
+  const hkNoWs = mod.applyRegionToDraft(beijing, dashscope, "hk");
+  assert.equal(hkNoWs.upstreamUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+  const bareDraft = mod.updateProtocolEndpointDraft(base, "openai-chat", (ep) => ({
+    ...ep,
+    enabled: true,
+    upstreamUrl: "https://cn-hongkong.maas.aliyuncs.com/compatible-mode/v1",
+  }));
+  assert.equal(mod.ensureProtocolEndpointEnabledForModel(bareDraft, "anthropic-messages", dashscope).newlyEnabled, false);
+  assert.equal(mod.validateProviderEndpointsForSave(bareDraft)?.code, "dashscope_hk_workspace_required");
+  const badAnthropic = mod.updateProtocolEndpointDraft(hkReady, "anthropic-messages", (ep) => ({
+    ...ep,
+    enabled: true,
+    upstreamUrl: "https://ws-demo123.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1",
+  }));
+  assert.equal(mod.validateProviderEndpointsForSave(badAnthropic)?.code, "dashscope_hk_protocol_mismatch");
+  const badLegacy = mod.updateProtocolEndpointDraft(
+    mod.setPrimaryProtocolDraft(base, "anthropic-messages"),
+    "anthropic-messages",
+    (ep) => ({ ...ep, enabled: true, upstreamUrl: "https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1" }),
+  );
+  assert.equal(mod.validateProviderEndpointsForSave(badLegacy)?.code, "dashscope_hk_protocol_mismatch");
+
+  // Boundary 2: legacy valid Chat domain, custom proxy, and non-HK regions remain valid.
+  const legacyChat = mod.updateProtocolEndpointDraft(base, "openai-chat", (ep) => ({
+    ...ep,
+    enabled: true,
+    upstreamUrl: "https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1",
+  }));
+  const proxyChat = mod.updateProtocolEndpointDraft(base, "openai-chat", (ep) => ({
+    ...ep,
+    enabled: true,
+    upstreamUrl: "https://proxy.corp.example/v1",
+  }));
+  assert.equal(mod.validateProviderEndpointsForSave(legacyChat), null);
+  assert.equal(mod.validateProviderEndpointsForSave(proxyChat), null);
+  assert.equal(mod.validateProviderEndpointsForSave(beijing), null);
+});

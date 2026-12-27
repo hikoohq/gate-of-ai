@@ -22,6 +22,7 @@ import {
   PROTOCOL_SHORT,
   draftDestinationSignature,
   draftEndpointDestinationSignature,
+  extractDashscopeHkWorkspaceIdFromDraft,
   findCatalogModelByIdOrRequest,
   getDraftEnabledProtocols,
   isModelIdBlockedByCatalogForProtocol,
@@ -218,8 +219,9 @@ export function ProtocolEndpointsCard({
     ? adapters.find((item) => item.id === draft.adapter)
     : undefined;
   const activeRegion = matchAdapterRegion(selectedAdapter, draft.upstreamUrl);
+  const hkWorkspaceId = extractDashscopeHkWorkspaceIdFromDraft(draft);
   const officialPresetUrl = selectedAdapter
-    ? resolveAdapterEndpointUrl(selectedAdapter, effectiveProto, activeRegion?.id)
+    ? resolveAdapterEndpointUrl(selectedAdapter, effectiveProto, activeRegion?.id, hkWorkspaceId)
     : undefined;
   const showFillPresetUrl = Boolean(
     officialPresetUrl &&

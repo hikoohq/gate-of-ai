@@ -370,4 +370,16 @@ describe("W5-C P0-08 rate_limited vs exhausted presentation separation", () => {
       i18n.set(prev);
     }
   });
+
+  it("W10-25/26: treats active cooldown on HTTP 402/403/400 as temporary rate_limited with ETA while keeping status=exhausted 402 red", () => {
+    const inFlight402 = { status: "cooldown", consecutiveFailures: 1, lastHttpStatus: 402, cooldownUntil: NOW + 2_000 };
+    assert.equal(resolveQuotaDisplayState(undefined, inFlight402, NOW), "rate_limited");
+    assert.equal(resolveRateLimitRecoveryMs(undefined, inFlight402, NOW), 2_000);
+    const budget403 = { status: "cooldown", consecutiveFailures: 1, lastHttpStatus: 403, cooldownUntil: NOW + 60_000 };
+    const daily400 = { status: "cooldown", consecutiveFailures: 1, lastHttpStatus: 400, cooldownUntil: NOW + 60_000 };
+    const hard402 = { status: "exhausted", consecutiveFailures: 1, lastHttpStatus: 402 };
+    assert.equal(resolveQuotaDisplayState(undefined, budget403, NOW), "rate_limited");
+    assert.equal(resolveQuotaDisplayState(undefined, daily400, NOW), "rate_limited");
+    assert.equal(resolveQuotaDisplayState(undefined, hard402, NOW), "exhausted");
+  });
 });

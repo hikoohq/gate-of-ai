@@ -42,8 +42,15 @@ export function isActiveCooldownHealth(health?: GatewayProviderHealth, nowMs = D
 
 export function isRateLimitCooldownHealth(health?: GatewayProviderHealth, nowMs = Date.now()): boolean {
   if (!isActiveCooldownHealth(health, nowMs) || !health) return false;
-  if (health.lastHttpStatus === 429) return true;
-  if (health.lastHttpStatus !== undefined && health.lastHttpStatus !== 429) return false;
+  if (
+    health.lastHttpStatus === 429 ||
+    health.lastHttpStatus === 402 ||
+    health.lastHttpStatus === 403 ||
+    health.lastHttpStatus === 400
+  ) {
+    return true;
+  }
+  if (health.lastHttpStatus !== undefined) return false;
   return RATE_LIMIT_TEXT_RE.test(`${health.lastErrorCode ?? ""} ${health.message ?? ""}`);
 }
 
@@ -52,11 +59,11 @@ export function isOutageCooldownHealth(health?: GatewayProviderHealth, nowMs = D
 }
 
 export function isHardExhaustedHealth(health?: GatewayProviderHealth): boolean {
-  return health?.status === "exhausted" || health?.lastHttpStatus === 402;
+  return health?.status === "exhausted";
 }
 
 export function isConfirmedBillingExhaustedHealth(health?: GatewayProviderHealth): boolean {
-  return health?.lastHttpStatus === 402;
+  return health?.status === "exhausted" && health.lastHttpStatus === 402;
 }
 
 export function isPeriodicQuotaWindowUi(

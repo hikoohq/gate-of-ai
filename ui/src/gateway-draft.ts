@@ -295,7 +295,11 @@ export function ensureProtocolEndpointEnabledForModel(
   let nextUrl = cur.upstreamUrl;
   if (!nextUrl.trim() && adapter && draft.authMode !== "subscription") {
     const region = matchAdapterRegion(adapter, draft.upstreamUrl);
-    nextUrl = resolveAdapterEndpointUrl(adapter, protocol, region?.id) ?? "";
+    const workspaceId = extractDashscopeHkWorkspaceIdFromDraft(draft);
+    if (needsDashscopeHkWorkspaceId(adapter, region?.id) && !workspaceId) {
+      return { draft, newlyEnabled: false };
+    }
+    nextUrl = resolveAdapterEndpointUrl(adapter, protocol, region?.id, workspaceId) ?? "";
   }
   const withEndpoint = updateProtocolEndpointDraft(draft, protocol, (ep) => ({
     ...ep,
@@ -625,21 +629,22 @@ export function getDraftEnabledProtocols(draft: Pick<GatewayDraft, "entryKind" |
 
 export interface ProviderEndpointUrlValidationError {
   protocol: GatewayProtocol;
-  code: "empty" | "invalid_url";
+  code: "empty" | "invalid_url" | "dashscope_hk_workspace_required" | "dashscope_hk_protocol_mismatch";
   message: string;
 }
 
 /**
  * Validates every enabled protocol endpoint's upstream URL for non-group, non-subscription
- * providers before submitting a save RPC. Checks the primary protocol first and returns
+ * providers before submitting a save or test RPC. Checks the primary protocol first and returns
  * the first offending field error or `null` when valid.
  */
 export function validateProviderEndpointsForSave(
-  draft: Pick<GatewayDraft, "entryKind" | "authMode" | "protocol" | "endpoints">,
+  draft: Pick<GatewayDraft, "entryKind" | "authMode" | "protocol" | "endpoints"> & { adapter?: string },
 ): ProviderEndpointUrlValidationError | null {
   if (draft.entryKind === "group" || draft.entryKind === "external") return null;
   if (draft.authMode === "subscription") return null;
   const enabled = getDraftEnabledProtocols(draft);
+  const checkDashscopeHk = draft.adapter === undefined || draft.adapter === "dashscope";
   for (const proto of enabled) {
     const raw = draft.endpoints[proto]?.upstreamUrl?.trim() ?? "";
     const protoLabel = PROTOCOL_SHORT[proto] ?? proto;
@@ -666,6 +671,33 @@ export function validateProviderEndpointsForSave(
         code: "invalid_url",
         message: gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
       };
+    }
+    if (checkDashscopeHk) {
+      const host = parsed.hostname.toLowerCase();
+      const isMaas = host === DASHSCOPE_HK_MAAS_ROOT || host.endsWith(`.${DASHSCOPE_HK_MAAS_ROOT}`);
+      const isLegacyHk = host === DASHSCOPE_HK_LEGACY_HOST;
+      if (isMaas) {
+        const sub = host === DASHSCOPE_HK_MAAS_ROOT ? "" : host.slice(0, -(DASHSCOPE_HK_MAAS_ROOT.length + 1));
+        if (!isValidDashscopeWorkspaceId(sub)) {
+          return {
+            protocol: proto,
+            code: "dashscope_hk_workspace_required",
+            message: gt("gate.proto.dashscopeHkWorkspaceErr", { proto: protoLabel }),
+          };
+        }
+      }
+      if (isMaas || isLegacyHk) {
+        const expectedPath = proto === "anthropic-messages" ? "/apps/anthropic" : "/compatible-mode/v1";
+        const path = parsed.pathname.replace(/\/+$/, "");
+        const pathOk = path === expectedPath || (proto === "anthropic-messages" && path === `${expectedPath}/v1`);
+        if (parsed.protocol !== "https:" || !pathOk) {
+          return {
+            protocol: proto,
+            code: "dashscope_hk_protocol_mismatch",
+            message: gt("gate.proto.dashscopeHkProtocolPathErr", { proto: protoLabel, expectedPath }),
+          };
+        }
+      }
     }
   }
   return null;
@@ -888,7 +920,8 @@ export function toggleProtocolEndpointDraft(
     let nextUrl = cur.upstreamUrl;
     if (!nextUrl.trim() && adapter && draft.authMode !== "subscription") {
       const region = matchAdapterRegion(adapter, draft.upstreamUrl);
-      nextUrl = resolveAdapterEndpointUrl(adapter, protocol, region?.id) ?? "";
+      const workspaceId = extractDashscopeHkWorkspaceIdFromDraft(draft);
+      nextUrl = resolveAdapterEndpointUrl(adapter, protocol, region?.id, workspaceId) ?? "";
     }
     const withEndpoint = updateProtocolEndpointDraft(draft, protocol, (ep) => ({
       ...ep,
@@ -922,18 +955,28 @@ export function applyRegionToDraft(
   draft: GatewayDraft,
   adapter: ProviderAdapterInfo,
   regionId: string,
+  options?: { workspaceId?: string },
 ): GatewayDraft {
   if (draft.entryKind === "group" || draft.authMode === "subscription") return draft;
   const region = adapter.regionalEndpoints?.find((r) => r.id === regionId);
   if (!region) return draft;
+  const needsHkWorkspace = needsDashscopeHkWorkspaceId(adapter, region.id);
+  const workspaceId = needsHkWorkspace
+    ? (options?.workspaceId?.trim() || extractDashscopeHkWorkspaceIdFromDraft(draft))
+    : undefined;
+  if (needsHkWorkspace && (!workspaceId || !isValidDashscopeWorkspaceId(workspaceId))) {
+    return draft;
+  }
   const nextEndpoints: ProtocolEndpointsDraftMap = { ...draft.endpoints };
   for (const proto of GATEWAY_PROTOCOL_ORDER) {
     const ep = nextEndpoints[proto];
     if (!ep.enabled && proto !== draft.protocol) continue;
     const curUrl = ep.upstreamUrl.trim();
     if (!curUrl || isKnownOfficialAdapterUrl(adapter, curUrl)) {
-      const resolved = resolveAdapterEndpointUrl(adapter, proto, region.id) ?? region.upstreamUrl;
-      nextEndpoints[proto] = { ...ep, upstreamUrl: resolved };
+      const resolved = resolveAdapterEndpointUrl(adapter, proto, region.id, workspaceId);
+      if (resolved) {
+        nextEndpoints[proto] = { ...ep, upstreamUrl: resolved };
+      }
     }
   }
   return syncDraftPrimaryFields({ ...draft, endpoints: nextEndpoints });
@@ -1796,6 +1839,69 @@ function resolvePresetHeaders(
   return { headers, generatedValues: nextGenerated };
 }
 
+const DASHSCOPE_HK_MAAS_ROOT = "cn-hongkong.maas.aliyuncs.com";
+const DASHSCOPE_HK_LEGACY_HOST = "cn-hongkong.dashscope.aliyuncs.com";
+const DASHSCOPE_WORKSPACE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+export function isValidDashscopeWorkspaceId(raw: string): boolean {
+  return DASHSCOPE_WORKSPACE_ID_RE.test(raw.trim());
+}
+
+export function needsDashscopeHkWorkspaceId(
+  adapter: Pick<ProviderAdapterInfo, "id"> | undefined,
+  regionId?: string,
+): boolean {
+  return adapter?.id === "dashscope" && regionId === "hk";
+}
+
+export function extractDashscopeHkWorkspaceId(url?: string): string | undefined {
+  const raw = url?.trim();
+  if (!raw) return undefined;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    if (!host.endsWith(`.${DASHSCOPE_HK_MAAS_ROOT}`)) return undefined;
+    const sub = host.slice(0, -(DASHSCOPE_HK_MAAS_ROOT.length + 1));
+    return isValidDashscopeWorkspaceId(sub) ? sub : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function extractDashscopeHkWorkspaceIdFromDraft(
+  draft: Pick<GatewayDraft, "protocol" | "upstreamUrl" | "endpoints">,
+): string | undefined {
+  const fromPrimary = extractDashscopeHkWorkspaceId(draft.upstreamUrl);
+  if (fromPrimary) return fromPrimary;
+  for (const proto of GATEWAY_PROTOCOL_ORDER) {
+    const ep = draft.endpoints[proto];
+    if (!ep?.enabled && proto !== draft.protocol) continue;
+    const found = extractDashscopeHkWorkspaceId(ep?.upstreamUrl);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+export function isDashscopeHkMaasUrl(url?: string): boolean {
+  const raw = url?.trim();
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === DASHSCOPE_HK_MAAS_ROOT || host.endsWith(`.${DASHSCOPE_HK_MAAS_ROOT}`);
+  } catch {
+    return false;
+  }
+}
+
+export function buildDashscopeHkEndpointUrl(
+  protocol: GatewayProtocol,
+  workspaceId: string,
+): string | undefined {
+  const ws = workspaceId.trim().toLowerCase();
+  if (!isValidDashscopeWorkspaceId(ws)) return undefined;
+  const suffix = protocol === "anthropic-messages" ? "/apps/anthropic" : "/compatible-mode/v1";
+  return `https://${ws}.${DASHSCOPE_HK_MAAS_ROOT}${suffix}`;
+}
+
 function normalizeEndpointUrl(url?: string): string {
   return (url ?? "").trim().replace(/\/+$/, "");
 }
@@ -1804,7 +1910,11 @@ export function resolveAdapterEndpointUrl(
   adapter: ProviderAdapterInfo,
   protocol: GatewayProtocol,
   regionId?: string,
+  workspaceId?: string,
 ): string | undefined {
+  if (needsDashscopeHkWorkspaceId(adapter, regionId)) {
+    return workspaceId ? buildDashscopeHkEndpointUrl(protocol, workspaceId) : undefined;
+  }
   if (regionId && adapter.regionalEndpoints?.length) {
     const region = adapter.regionalEndpoints.find((item) => item.id === regionId);
     if (region) {
@@ -1849,12 +1959,28 @@ export function matchAdapterRegion(
 ): ProviderRegionalEndpoint | undefined {
   const normalized = normalizeEndpointUrl(upstreamUrl);
   if (!adapter?.regionalEndpoints?.length || !normalized) return undefined;
-  return adapter.regionalEndpoints.find((region) => {
+  const exact = adapter.regionalEndpoints.find((region) => {
     if (normalizeEndpointUrl(region.upstreamUrl) === normalized) return true;
     return Object.values(region.protocolUpstreamUrls ?? {}).some(
       (url) => normalizeEndpointUrl(url) === normalized,
     );
   });
+  if (exact) return exact;
+  if (adapter.id === "dashscope") {
+    try {
+      const host = new URL(normalized).hostname.toLowerCase();
+      if (
+        host === DASHSCOPE_HK_MAAS_ROOT ||
+        host.endsWith(`.${DASHSCOPE_HK_MAAS_ROOT}`) ||
+        host === DASHSCOPE_HK_LEGACY_HOST
+      ) {
+        return adapter.regionalEndpoints.find((region) => region.id === "hk");
+      }
+    } catch {
+      // ignore invalid draft URL while typing
+    }
+  }
+  return undefined;
 }
 
 export function isKnownOfficialAdapterUrl(
@@ -1880,7 +2006,8 @@ export function resolveProtocolSwitchDraft(
   let resolvedUrl = nextEp.upstreamUrl;
   if (adapter && prev.authMode !== "subscription" && (!resolvedUrl.trim() || isKnownOfficialAdapterUrl(adapter, resolvedUrl))) {
     const region = matchAdapterRegion(adapter, curUrl);
-    resolvedUrl = resolveAdapterEndpointUrl(adapter, nextProtocol, region?.id) ?? resolvedUrl;
+    const workspaceId = extractDashscopeHkWorkspaceIdFromDraft(prev);
+    resolvedUrl = resolveAdapterEndpointUrl(adapter, nextProtocol, region?.id, workspaceId) ?? resolvedUrl;
   }
   return syncDraftPrimaryFields({
     ...prev,

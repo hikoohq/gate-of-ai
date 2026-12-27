@@ -24,9 +24,13 @@ import {
   applyRegionToDraft,
   classifyProviderAuthProfile,
   errorText,
+  extractDashscopeHkWorkspaceIdFromDraft,
   hasCustomAuthHeaderConfig,
+  isDashscopeHkMaasUrl,
   isOpenRouterOfficialUrl,
+  isValidDashscopeWorkspaceId,
   matchAdapterRegion,
+  needsDashscopeHkWorkspaceId,
   resolveAdapterConsoleUrl,
   resolveAdapterEndpointUrl,
   resolveProtocolSwitchDraft,
@@ -128,6 +132,9 @@ export function GatewayConnectionAuthForm({
   const [revealingMgmtKey, setRevealingMgmtKey] = useState(false);
   const [copiedMgmtKey, setCopiedMgmtKey] = useState(false);
   const [advHeadersOpen, setAdvHeadersOpen] = useState(() => hasCustomAuthHeaderConfig(draft));
+  const [hkRegionPending, setHkRegionPending] = useState(false);
+  const [hkWorkspaceInput, setHkWorkspaceInput] = useState(() => extractDashscopeHkWorkspaceIdFromDraft(draft) ?? "");
+  const hkWorkspaceInputRef = useRef<HTMLInputElement | null>(null);
 
   const revealEpochRef = useRef(0);
   const mgmtRevealEpochRef = useRef(0);
@@ -267,12 +274,40 @@ export function GatewayConnectionAuthForm({
     enabledExtraUrls,
   );
 
+  const draftHkWorkspaceId = extractDashscopeHkWorkspaceIdFromDraft(draft);
+
+  useEffect(() => {
+    setHkRegionPending(false);
+    setHkWorkspaceInput(draftHkWorkspaceId ?? "");
+  }, [selected?.id, creating, draft.adapter]);
+
+  useEffect(() => {
+    if (draftHkWorkspaceId) {
+      setHkWorkspaceInput(draftHkWorkspaceId);
+      setHkRegionPending(false);
+    }
+  }, [draftHkWorkspaceId]);
+
   const isSubscription = draft.authMode === "subscription";
   const selectedSubTarget = subscriptionTargets.find((item) => item.targetId === draft.subscriptionTarget);
   const selectedAdapter = !isSubscription && draft.adapter
     ? adapters.find((item) => item.id === draft.adapter)
     : undefined;
   const activeRegion = matchAdapterRegion(selectedAdapter, draft.upstreamUrl);
+  const showDashscopeHkWorkspace =
+    !isSubscription &&
+    selectedAdapter?.id === "dashscope" &&
+    (hkRegionPending || Boolean(draftHkWorkspaceId) || isDashscopeHkMaasUrl(draft.upstreamUrl));
+  const trimmedHkWorkspace = hkWorkspaceInput.trim();
+  const hkWorkspaceValid = isValidDashscopeWorkspaceId(trimmedHkWorkspace);
+  const applyDashscopeHkWorkspace = (workspaceId: string) => {
+    if (!selectedAdapter || !isValidDashscopeWorkspaceId(workspaceId)) return;
+    setHkRegionPending(false);
+    onDraftChange(
+      (prev) => applyRegionToDraft(prev, selectedAdapter, "hk", { workspaceId }),
+      { invalidateTest: true },
+    );
+  };
   const protocolOptions =
     isSubscription && selectedSubTarget
       ? PROTOCOL_OPTIONS.filter(
@@ -786,33 +821,100 @@ export function GatewayConnectionAuthForm({
           )}
 
           {selectedAdapter?.regionalEndpoints && selectedAdapter.regionalEndpoints.length > 1 && !isSubscription && (
-            <div className="gate-region-row" role="group" aria-label={gt("gate.adapter.cap.regionLabel")}>
-              <span className="gate-region-label">{gt("gate.adapter.cap.regionLabel")}</span>
-              <div className="gate-region-pills">
-                {selectedAdapter.regionalEndpoints.map((region) => {
-                  const isActive = activeRegion?.id === region.id;
-                  const targetUrl = resolveAdapterEndpointUrl(selectedAdapter, draft.protocol, region.id) ?? region.upstreamUrl;
-                  return (
-                    <button
-                      key={region.id}
-                      type="button"
-                      className={`gate-region-pill${isActive ? " is-active" : ""}`}
-                      data-region-id={region.id}
-                      aria-pressed={isActive}
-                      title={`${region.label} · ${targetUrl}`}
-                      onClick={() =>
-                        onDraftChange(
-                          (prev) => applyRegionToDraft(prev, selectedAdapter, region.id),
-                          { invalidateTest: true },
-                        )
-                      }
-                    >
-                      {region.label}
-                    </button>
-                  );
-                })}
+            <>
+              <div className="gate-region-row" role="group" aria-label={gt("gate.adapter.cap.regionLabel")}>
+                <span className="gate-region-label">{gt("gate.adapter.cap.regionLabel")}</span>
+                <div className="gate-region-pills">
+                  {selectedAdapter.regionalEndpoints.map((region) => {
+                    const isHkNeedsWs = needsDashscopeHkWorkspaceId(selectedAdapter, region.id);
+                    const isActive = isHkNeedsWs ? (hkRegionPending || activeRegion?.id === region.id) : (!hkRegionPending && activeRegion?.id === region.id);
+                    const targetUrl = resolveAdapterEndpointUrl(
+                      selectedAdapter,
+                      draft.protocol,
+                      region.id,
+                      isHkNeedsWs ? (trimmedHkWorkspace || draftHkWorkspaceId) : undefined,
+                    );
+                    const pillTitle = targetUrl ? `${region.label} · ${targetUrl}` : region.label;
+                    return (
+                      <button
+                        key={region.id}
+                        type="button"
+                        className={`gate-region-pill${isActive ? " is-active" : ""}`}
+                        data-region-id={region.id}
+                        aria-pressed={isActive}
+                        title={pillTitle}
+                        onClick={() => {
+                          if (isHkNeedsWs) {
+                            const readyWs = isValidDashscopeWorkspaceId(trimmedHkWorkspace)
+                              ? trimmedHkWorkspace
+                              : draftHkWorkspaceId;
+                            if (readyWs) {
+                              applyDashscopeHkWorkspace(readyWs);
+                            } else {
+                              setHkRegionPending(true);
+                              queueMicrotask(() => hkWorkspaceInputRef.current?.focus());
+                            }
+                            return;
+                          }
+                          setHkRegionPending(false);
+                          onDraftChange(
+                            (prev) => applyRegionToDraft(prev, selectedAdapter, region.id),
+                            { invalidateTest: true },
+                          );
+                        }}
+                      >
+                        {region.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+
+              {showDashscopeHkWorkspace && (
+                <div className="gate-region-workspace" data-region-workspace="dashscope-hk">
+                  <div className="gate-region-workspace-row">
+                    <label className="gate-region-label" htmlFor={`${idPrefix}-hk-workspace`}>
+                      {gt("gate.region.dashscopeHk.label")}
+                    </label>
+                    <input
+                      ref={hkWorkspaceInputRef}
+                      id={`${idPrefix}-hk-workspace`}
+                      name="dashscopeHkWorkspaceId"
+                      className="sp-input sp-input--mono gate-region-workspace-input"
+                      value={hkWorkspaceInput}
+                      placeholder={gt("gate.region.dashscopeHk.placeholder")}
+                      aria-invalid={trimmedHkWorkspace && !hkWorkspaceValid ? "true" : undefined}
+                      onChange={(event) => setHkWorkspaceInput(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && hkWorkspaceValid) {
+                          event.preventDefault();
+                          applyDashscopeHkWorkspace(trimmedHkWorkspace);
+                        }
+                      }}
+                    />
+                    <Button
+                      size="small"
+                      variant="primary"
+                      type="button"
+                      data-action="apply-dashscope-hk-workspace"
+                      disabled={!hkWorkspaceValid}
+                      onClick={() => applyDashscopeHkWorkspace(trimmedHkWorkspace)}
+                    >
+                      {gt("gate.region.dashscopeHk.apply")}
+                    </Button>
+                  </div>
+                  <p className={`gate-region-workspace-note${trimmedHkWorkspace && !hkWorkspaceValid ? " is-error" : ""}`}>
+                    {trimmedHkWorkspace && !hkWorkspaceValid
+                      ? gt("gate.region.dashscopeHk.invalid")
+                      : hkWorkspaceValid
+                        ? gt("gate.region.dashscopeHk.preview", {
+                            host: `${trimmedHkWorkspace.toLowerCase()}.cn-hongkong.maas.aliyuncs.com`,
+                          })
+                        : gt("gate.region.dashscopeHk.hint")}
+                  </p>
+                </div>
+              )}
+            </>
           )}
 
           {isSubscription && (
