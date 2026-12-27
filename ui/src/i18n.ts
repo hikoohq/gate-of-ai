@@ -1096,6 +1096,14 @@ export const GATE_MESSAGES = {
     "zh-CN": "{proto} 接口地址格式无效，请输入以 http:// 或 https:// 开头的完整地址（例如 https://api.example.com/v1）。",
     en: "{proto} endpoint URL is invalid. Enter a full URL starting with http:// or https:// (e.g. https://api.example.com/v1).",
   },
+  "gate.proto.urlDisallowedPartsErr": {
+    "zh-CN": "{proto} 接口地址不能包含用户名/密码、查询参数（?）或片段（#），请使用纯 http:// 或 https:// 基础地址。",
+    en: "{proto} endpoint URL cannot include credentials, query strings (?), or fragments (#). Use a clean http:// or https:// base URL.",
+  },
+  "gate.proto.disabledUrlInvalidErr": {
+    "zh-CN": "已停用的 {proto} 协议草稿地址无效（须为不含凭据、查询参数或片段的 http:// 或 https:// 地址），请修正或舍弃该草稿。",
+    en: "Disabled {proto} draft URL is invalid (must be an http:// or https:// URL without credentials, query, or fragment). Fix or discard the draft.",
+  },
   "gate.proxyTab.card1.pill": { "zh-CN": "节点操作即时生效", en: "Node changes live" },
   "gate.proxyTab.addNode": { "zh-CN": "新增单节点", en: "Add Node" },
   "gate.proxyTab.importBtn": { "zh-CN": "批量 / 订阅导入…", en: "Batch / YAML Import…" },
@@ -1864,6 +1872,18 @@ export const GATE_MESSAGES = {
   "gate.proto.disabledHint": {
     "zh-CN": "该协议当前未启用。勾选上方开关并填写接口地址即可启用，共用同一份 API Key 与共享额度。",
     en: "This protocol is currently disabled. Enable it above and enter its endpoint URL to share the same API key and quota.",
+  },
+  "gate.proto.disabledDraftHint": {
+    "zh-CN": "该协议当前已停用且不参与路由；下方保留的地址草稿仍需符合基础地址格式，你可以直接修正或舍弃该草稿。",
+    en: "This protocol is disabled and excluded from routing. The saved draft URL below must still be valid—fix it or discard the draft.",
+  },
+  "gate.proto.disabledUrlLabel": {
+    "zh-CN": "{proto} 停用草稿地址",
+    en: "{proto} Disabled Draft URL",
+  },
+  "gate.proto.discardDisabledDraft": {
+    "zh-CN": "舍弃草稿",
+    en: "Discard Draft",
   },
   "gate.proto.fillPresetUrl": { "zh-CN": "填入官方地址", en: "Fill Official URL" },
   "gate.proto.testOne": { "zh-CN": "测试此协议", en: "Test Protocol" },

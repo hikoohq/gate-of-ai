@@ -93,6 +93,7 @@ export interface GatewayDetailProps {
   draft: GatewayDraft;
   dirty: boolean;
   backendGroupError?: GroupRouteValidationError | null;
+  backendEndpointUrlError?: { protocol: GatewayProtocol; message: string; seq: number } | null;
   sectionDirty: Record<GatewaySection, boolean>;
   draftChangeToken: number;
   routing: NetworkRoutingConfig;
@@ -154,6 +155,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const {
     active, secretResetTick, editorKey, creating, createExiting = false, justCreated = false, selected, allGateways, allUserTags, draft, dirty,
     backendGroupError = null,
+    backendEndpointUrlError = null,
     sectionDirty, draftChangeToken, routing,
     adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
@@ -214,6 +216,17 @@ export function GatewayDetail(props: GatewayDetailProps) {
       setEndpointUrlError(null);
     }
   }, [draft, endpointUrlError]);
+
+  useEffect(() => {
+    if (!backendEndpointUrlError) return;
+    setSubmitAttempted(true);
+    if (!creating) setSubTab("conn");
+    setEndpointUrlError((prev) => ({
+      protocol: backendEndpointUrlError.protocol,
+      message: backendEndpointUrlError.message,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, [backendEndpointUrlError, creating]);
 
   const validateEndpointsOrFocus = (): boolean => {
     const urlErr = validateProviderEndpointsForSave(draft);
@@ -314,7 +327,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const liveEndpointUrlError = useMemo(() => validateProviderEndpointsForSave(draft), [draft]);
   const showLiveEndpointUrlError = creating
     ? submitAttempted || endpointUrlTouched
-    : dirty || submitAttempted || endpointUrlTouched;
+    : dirty || submitAttempted || endpointUrlTouched || Boolean(liveEndpointUrlError?.disabled);
   const effectiveUrlError = useMemo(
     () =>
       endpointUrlError ??
@@ -370,10 +383,12 @@ export function GatewayDetail(props: GatewayDetailProps) {
         tabId: isGroup ? undefined : "conn",
       });
     }
-    if (!isGroup && liveEndpointUrlError && (creating || dirty)) {
+    if (!isGroup && liveEndpointUrlError && (creating || dirty || liveEndpointUrlError.disabled)) {
       list.push({
         fieldId: `${subtabPrefix}-url-${liveEndpointUrlError.protocol}`,
-        label: gt("gate.proto.urlLabel", { proto: PROTOCOL_SHORT[liveEndpointUrlError.protocol] }),
+        label: liveEndpointUrlError.disabled
+          ? gt("gate.proto.disabledUrlLabel", { proto: PROTOCOL_SHORT[liveEndpointUrlError.protocol] })
+          : gt("gate.proto.urlLabel", { proto: PROTOCOL_SHORT[liveEndpointUrlError.protocol] }),
         message: cleanIssue(liveEndpointUrlError.message),
         tabId: `${PROTO_TAB_PREFIX}${liveEndpointUrlError.protocol}`,
       });
@@ -1093,11 +1108,16 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 if (!creating) setGroupSubTab("routes");
               }
             : (tabId) => {
-                if (tabId.startsWith(PROTO_TAB_PREFIX) && liveEndpointUrlError) {
+                if (tabId.startsWith(PROTO_TAB_PREFIX)) {
+                  const proto = tabId.slice(PROTO_TAB_PREFIX.length) as GatewayProtocol;
+                  const targetErr = liveEndpointUrlError ?? effectiveUrlError;
                   if (!creating) setSubTab("conn");
                   setEndpointUrlError((prev) => ({
-                    protocol: liveEndpointUrlError.protocol,
-                    message: liveEndpointUrlError.message,
+                    protocol: proto,
+                    message:
+                      targetErr?.protocol === proto
+                        ? targetErr.message
+                        : gt("gate.proto.urlInvalidErr", { proto: PROTOCOL_SHORT[proto] ?? proto }),
                     seq: (prev?.seq ?? 0) + 1,
                   }));
                   return;

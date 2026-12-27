@@ -704,6 +704,7 @@ export function GatewayCatalogTab({
                 draft={ctrl.draft}
                 dirty={ctrl.dirty}
                 backendGroupError={ctrl.backendGroupError}
+                backendEndpointUrlError={ctrl.backendEndpointUrlError}
                 sectionDirty={ctrl.sectionDirty}
                 draftChangeToken={ctrl.draftChangeToken}
                 routing={ctrl.networkRouting}

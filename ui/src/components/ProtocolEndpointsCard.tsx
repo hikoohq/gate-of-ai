@@ -20,6 +20,8 @@ import {
   CONTEXT_LENGTH_PRESETS,
   GATEWAY_PROTOCOL_ORDER,
   PROTOCOL_SHORT,
+  collectProviderEndpointUrlErrors,
+  discardDisabledEndpointDraft,
   draftDestinationSignature,
   draftEndpointDestinationSignature,
   findCatalogModelByIdOrRequest,
@@ -211,6 +213,10 @@ export function ProtocolEndpointsCard({
   const effectiveProto: GatewayProtocol = isSubscription ? draft.protocol : activeProto;
   const endpoint = draft.endpoints[effectiveProto];
   const enabledProtocols = useMemo(() => getDraftEnabledProtocols(draft), [draft]);
+  const endpointUrlErrors = useMemo(
+    () => (isSubscription ? {} : collectProviderEndpointUrlErrors(draft)),
+    [draft, isSubscription],
+  );
   const isPrimary = effectiveProto === draft.protocol;
   const isOnlyEnabled = endpoint.enabled && enabledProtocols.length <= 1;
 
@@ -285,6 +291,10 @@ export function ProtocolEndpointsCard({
               const ep = draft.endpoints[proto];
               const active = proto === effectiveProto;
               const primary = proto === draft.protocol;
+              const protoErr = endpointUrlErrors[proto];
+              const hasTabError = Boolean(
+                urlError?.protocol === proto || (protoErr && protoErr.code === "invalid_url"),
+              );
               return (
                 <button
                   key={proto}
@@ -292,10 +302,14 @@ export function ProtocolEndpointsCard({
                   role="tab"
                   aria-selected={active}
                   data-proto-tab={proto}
-                  className={`gate-proto-tab${active ? " is-active" : ""}`}
+                  data-proto-error={hasTabError ? "true" : undefined}
+                  className={`gate-proto-tab${active ? " is-active" : ""}${hasTabError ? " has-error" : ""}`}
                   onClick={() => setActiveProto(proto)}
                 >
-                  <span className={`gate-proto-dot${ep.enabled ? " is-enabled" : ""}`} aria-hidden="true" />
+                  <span
+                    className={`gate-proto-dot${hasTabError ? " is-error" : ep.enabled ? " is-enabled" : ""}`}
+                    aria-hidden="true"
+                  />
                   <span>{PROTOCOL_TAB_LABELS[proto]}</span>
                   {primary && <span className="gate-proto-primary-pill">{gt("gate.proto.primaryTag")}</span>}
                 </button>
@@ -368,7 +382,86 @@ export function ProtocolEndpointsCard({
           )}
 
           {!isSubscription && !endpoint.enabled ? (
-            <p className="sp-field-hint">{gt("gate.proto.disabledHint")}</p>
+            endpoint.upstreamUrl.trim() || urlError?.protocol === effectiveProto ? (
+              <>
+                <p className="sp-field-hint">{gt("gate.proto.disabledDraftHint")}</p>
+                <Field
+                  label={gt("gate.proto.disabledUrlLabel", { proto: PROTOCOL_SHORT[effectiveProto] })}
+                  htmlFor={`${idPrefix}-url-${effectiveProto}`}
+                  fieldId={`${idPrefix}-url-${effectiveProto}`}
+                  hint={gt("gate.conn.url.apiHint")}
+                  error={
+                    urlError && urlError.protocol === effectiveProto
+                      ? urlError.message
+                      : endpointUrlErrors[effectiveProto]?.message
+                  }
+                >
+                  <div className="gate-proto-url-row">
+                    <input
+                      id={`${idPrefix}-url-${effectiveProto}`}
+                      className="sp-input sp-input--mono"
+                      name={`upstreamUrl-${effectiveProto}`}
+                      value={endpoint.upstreamUrl}
+                      aria-invalid={
+                        (urlError && urlError.protocol === effectiveProto) ||
+                        Boolean(endpointUrlErrors[effectiveProto])
+                          ? "true"
+                          : undefined
+                      }
+                      placeholder={officialPresetUrl || gt("gate.conn.url.placeholder")}
+                      onBlur={() => onUrlBlur?.()}
+                      onChange={(event) => {
+                        const url = event.target.value;
+                        onClearUrlError?.();
+                        onDraftChange(
+                          (prev) =>
+                            updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                              ...ep,
+                              upstreamUrl: url,
+                            })),
+                          { invalidateTest: true },
+                        );
+                      }}
+                    />
+                    {showFillPresetUrl && officialPresetUrl && (
+                      <Button
+                        size="small"
+                        variant="quiet"
+                        onClick={() => {
+                          onClearUrlError?.();
+                          onDraftChange(
+                            (prev) =>
+                              updateProtocolEndpointDraft(prev, effectiveProto, (ep) => ({
+                                ...ep,
+                                upstreamUrl: officialPresetUrl,
+                              })),
+                            { invalidateTest: true },
+                          );
+                        }}
+                      >
+                        {gt("gate.proto.fillPresetUrl")}
+                      </Button>
+                    )}
+                    <Button
+                      size="small"
+                      variant="quiet"
+                      data-action={`discard-disabled-proto-${effectiveProto}`}
+                      onClick={() => {
+                        onClearUrlError?.();
+                        onDraftChange(
+                          (prev) => discardDisabledEndpointDraft(prev, effectiveProto),
+                          { invalidateTest: true },
+                        );
+                      }}
+                    >
+                      {gt("gate.proto.discardDisabledDraft")}
+                    </Button>
+                  </div>
+                </Field>
+              </>
+            ) : (
+              <p className="sp-field-hint">{gt("gate.proto.disabledHint")}</p>
+            )
           ) : (
             <>
               {!isSubscription && (

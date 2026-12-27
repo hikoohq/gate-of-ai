@@ -626,49 +626,144 @@ export function getDraftEnabledProtocols(draft: Pick<GatewayDraft, "entryKind" |
 export interface ProviderEndpointUrlValidationError {
   protocol: GatewayProtocol;
   code: "empty" | "invalid_url";
+  disabled?: boolean;
   message: string;
 }
 
+function validateSingleProviderEndpointUrl(
+  rawUrl: string | undefined,
+  proto: GatewayProtocol,
+  options: { required: boolean; disabled?: boolean },
+): ProviderEndpointUrlValidationError | null {
+  const raw = rawUrl?.trim() ?? "";
+  const protoLabel = PROTOCOL_SHORT[proto] ?? proto;
+  if (!raw) {
+    if (!options.required) return null;
+    return {
+      protocol: proto,
+      code: "empty",
+      message: gt("gate.proto.urlRequiredErr", { proto: protoLabel }),
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return {
+      protocol: proto,
+      code: "invalid_url",
+      ...(options.disabled ? { disabled: true } : {}),
+      message: options.disabled
+        ? gt("gate.proto.disabledUrlInvalidErr", { proto: protoLabel })
+        : gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
+    };
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+    return {
+      protocol: proto,
+      code: "invalid_url",
+      ...(options.disabled ? { disabled: true } : {}),
+      message: options.disabled
+        ? gt("gate.proto.disabledUrlInvalidErr", { proto: protoLabel })
+        : gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
+    };
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return {
+      protocol: proto,
+      code: "invalid_url",
+      ...(options.disabled ? { disabled: true } : {}),
+      message: options.disabled
+        ? gt("gate.proto.disabledUrlInvalidErr", { proto: protoLabel })
+        : gt("gate.proto.urlDisallowedPartsErr", { proto: protoLabel }),
+    };
+  }
+  return null;
+}
+
 /**
- * Validates every enabled protocol endpoint's upstream URL for non-group, non-subscription
- * providers before submitting a save RPC. Checks the primary protocol first and returns
- * the first offending field error or `null` when valid.
+ * Collects per-protocol URL errors for every protocol that will be submitted on save:
+ * all enabled protocols (required) plus disabled protocols carrying a non-empty draft URL.
+ */
+export function collectProviderEndpointUrlErrors(
+  draft: Pick<GatewayDraft, "entryKind" | "authMode" | "protocol" | "endpoints">,
+): Partial<Record<GatewayProtocol, ProviderEndpointUrlValidationError>> {
+  if (draft.entryKind === "group" || draft.entryKind === "external") return {};
+  if (draft.authMode === "subscription") return {};
+  const errors: Partial<Record<GatewayProtocol, ProviderEndpointUrlValidationError>> = {};
+  const enabled = getDraftEnabledProtocols(draft);
+  const enabledSet = new Set(enabled);
+  for (const proto of enabled) {
+    const err = validateSingleProviderEndpointUrl(draft.endpoints[proto]?.upstreamUrl, proto, { required: true });
+    if (err) errors[proto] = err;
+  }
+  for (const proto of GATEWAY_PROTOCOL_ORDER) {
+    if (enabledSet.has(proto)) continue;
+    const err = validateSingleProviderEndpointUrl(draft.endpoints[proto]?.upstreamUrl, proto, {
+      required: false,
+      disabled: true,
+    });
+    if (err) errors[proto] = err;
+  }
+  return errors;
+}
+
+/**
+ * Validates every submitted protocol endpoint's upstream URL for non-group, non-subscription
+ * providers before submitting a save RPC. Checks enabled protocols first (primary first),
+ * then disabled protocols that still have a non-empty draft URL.
  */
 export function validateProviderEndpointsForSave(
   draft: Pick<GatewayDraft, "entryKind" | "authMode" | "protocol" | "endpoints">,
 ): ProviderEndpointUrlValidationError | null {
-  if (draft.entryKind === "group" || draft.entryKind === "external") return null;
-  if (draft.authMode === "subscription") return null;
+  const errors = collectProviderEndpointUrlErrors(draft);
   const enabled = getDraftEnabledProtocols(draft);
   for (const proto of enabled) {
-    const raw = draft.endpoints[proto]?.upstreamUrl?.trim() ?? "";
-    const protoLabel = PROTOCOL_SHORT[proto] ?? proto;
-    if (!raw) {
-      return {
-        protocol: proto,
-        code: "empty",
-        message: gt("gate.proto.urlRequiredErr", { proto: protoLabel }),
-      };
-    }
-    let parsed: URL;
-    try {
-      parsed = new URL(raw);
-    } catch {
-      return {
-        protocol: proto,
-        code: "invalid_url",
-        message: gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
-      };
-    }
-    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
-      return {
-        protocol: proto,
-        code: "invalid_url",
-        message: gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
-      };
-    }
+    if (errors[proto]) return errors[proto]!;
+  }
+  for (const proto of GATEWAY_PROTOCOL_ORDER) {
+    if (errors[proto]) return errors[proto]!;
   }
   return null;
+}
+
+/** Discards a disabled non-primary protocol endpoint draft so it is omitted on save. */
+export function discardDisabledEndpointDraft(draft: GatewayDraft, protocol: GatewayProtocol): GatewayDraft {
+  if (draft.entryKind === "group" || protocol === draft.protocol) return draft;
+  const cur = draft.endpoints[protocol];
+  if (!cur || cur.enabled) return draft;
+  return {
+    ...draft,
+    endpoints: {
+      ...draft.endpoints,
+      [protocol]: createEmptyEndpointDraft(false),
+    },
+  };
+}
+
+/** Maps backend INVALID_ARGUMENT details={ field: "upstreamUrl", protocol } to protocol-targeted UI error without echoing raw URLs. */
+export function parseBackendProviderEndpointUrlError(
+  error: unknown,
+  draft: Pick<GatewayDraft, "entryKind" | "protocol" | "endpoints">,
+): ProviderEndpointUrlValidationError | null {
+  if (draft.entryKind === "group" || !error || typeof error !== "object") return null;
+  const details = (error as { details?: Record<string, unknown> }).details;
+  if (!details || typeof details !== "object" || details.field !== "upstreamUrl") return null;
+  const rawProto = details.protocol;
+  if (typeof rawProto !== "string" || !(GATEWAY_PROTOCOL_ORDER as readonly string[]).includes(rawProto)) {
+    return null;
+  }
+  const protocol = rawProto as GatewayProtocol;
+  const disabled = protocol !== draft.protocol && !draft.endpoints[protocol]?.enabled;
+  const protoLabel = PROTOCOL_SHORT[protocol] ?? protocol;
+  return {
+    protocol,
+    code: "invalid_url",
+    ...(disabled ? { disabled: true } : {}),
+    message: disabled
+      ? gt("gate.proto.disabledUrlInvalidErr", { proto: protoLabel })
+      : gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
+  };
 }
 
 export { formatProbeFailureSummary, formatTestResultSummary } from "./probe-summary.js";
