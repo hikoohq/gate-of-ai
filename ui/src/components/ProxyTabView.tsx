@@ -33,6 +33,7 @@ import {
   buildEditedStandardProxyNode,
   buildEgressNodeSelectOptions,
   buildNetworkRoutingSaveConfig,
+  filterValidProbeBatchOutcomes,
   formatDisabledNodeSaveError,
   formatProxyHostPort,
   formatProxyNodeAddress,
@@ -46,8 +47,8 @@ import {
   isProxyNodeProbeable,
   localizeEgressPresetLabel,
   normalizeSavedNetworkRouting,
+  proxyNodeConnectionSignature,
   proxyNodeLabel,
-  proxyNodeProbeFingerprint,
   resolveEffectiveDefaultEgressMode,
   resolveNextPendingNodeAuth,
   splitProxyUrlCredentials,
@@ -55,6 +56,7 @@ import {
   type EgressPreset,
   type NetworkRoutingConfig,
   type PendingNodeAuthEntry,
+  type ProbeNodeOutcome,
   type ProxyImportCommitResult,
   type ProxyKernelStatus,
   type ProxyNode,
@@ -444,14 +446,14 @@ export function ProxyTabView({
         }
       }
       for (const node of nodes) {
-        const fp = proxyNodeProbeFingerprint(node, auth);
-        const prevFp = lastProbeFpRef.current.get(node.id);
-        if (prevFp !== undefined && prevFp !== fp) {
+        const sig = proxyNodeConnectionSignature(node);
+        const prevSig = lastProbeFpRef.current.get(node.id);
+        if (Object.hasOwn(auth, node.id) || (prevSig !== undefined && prevSig !== sig)) {
           probeGenRef.current.set(node.id, (probeGenRef.current.get(node.id) ?? 0) + 1);
           inFlightProbeTokenRef.current.delete(node.id);
           invalidated.push(node.id);
         }
-        lastProbeFpRef.current.set(node.id, fp);
+        lastProbeFpRef.current.set(node.id, sig);
       }
       if (invalidated.length > 0) {
         const invalidSet = new Set(invalidated);
@@ -674,7 +676,7 @@ export function ProxyTabView({
   const probeOneNode = useCallback(async (
     nodeId: string,
     opts?: { silent?: boolean; skipKernelRefresh?: boolean },
-  ): Promise<"ok" | "error" | "missing-kernel" | "skipped"> => {
+  ): Promise<ProbeNodeOutcome> => {
     const targetNode = draftRef.current.nodes.find((n) => n.id === nodeId);
     if (
       !bridge ||
@@ -685,7 +687,7 @@ export function ProxyTabView({
       return "skipped";
     }
     const startGen = probeGenRef.current.get(nodeId) ?? 0;
-    const startFp = proxyNodeProbeFingerprint(targetNode, pendingNodeAuthRef.current);
+    const startSig = proxyNodeConnectionSignature(targetNode);
     const token = ++probeTokenSeqRef.current;
     inFlightProbeTokenRef.current.set(nodeId, token);
     const nodeName = targetNode.name || nodeId;
@@ -696,7 +698,7 @@ export function ProxyTabView({
       const current = draftRef.current.nodes.find((n) => n.id === nodeId);
       if (!current) return false;
       return (
-        proxyNodeProbeFingerprint(current, pendingNodeAuthRef.current) === startFp &&
+        proxyNodeConnectionSignature(current) === startSig &&
         isProxyNodeProbeable(current, routingRef.current.nodes, pendingNodeAuthRef.current)
       );
     };
@@ -770,7 +772,11 @@ export function ProxyTabView({
     const targets = draftRef.current.nodes.filter((n) =>
       isProxyNodeProbeable(n, routingRef.current.nodes, pendingNodeAuthRef.current),
     );
-    if (!bridge || targets.length === 0 || targets.length !== draftRef.current.nodes.length) return;
+    if (!bridge || targets.length === 0) return;
+    const batchSnapshot = targets.map((n) => ({
+      id: n.id,
+      gen: probeGenRef.current.get(n.id) ?? 0,
+    }));
     probingAllRef.current = true;
     setProbingAll(true);
     const hasEncryptedTarget = targets.some((n) => isEncryptedProxyProtocol(n.protocol));
@@ -779,15 +785,20 @@ export function ProxyTabView({
       const outcomes = await Promise.all(
         targets.map((n) => probeOneNode(n.id, { silent: true, skipKernelRefresh: true })),
       );
-      const ok = outcomes.filter((o) => o === "ok").length;
-      const missing = outcomes.filter((o) => o === "missing-kernel").length;
-      const fail = outcomes.filter((o) => o === "error").length;
-      const skipped = outcomes.filter((o) => o === "skipped").length;
-      const total = targets.length;
-      sawMissingKernel = missing > 0;
-      if (ok === 0 && fail === 0 && missing === 0 && skipped > 0) {
+      const validOutcomes = filterValidProbeBatchOutcomes(
+        outcomes.map((outcome, idx) => ({
+          outcome,
+          invalidated: (probeGenRef.current.get(batchSnapshot[idx].id) ?? 0) !== batchSnapshot[idx].gen,
+        })),
+      );
+      if (validOutcomes.length === 0) {
         return;
       }
+      const ok = validOutcomes.filter((o) => o === "ok").length;
+      const missing = validOutcomes.filter((o) => o === "missing-kernel").length;
+      const fail = validOutcomes.filter((o) => o === "error").length;
+      const total = validOutcomes.length;
+      sawMissingKernel = missing > 0;
       if (missing > 0) {
         toast.push({
           tone: "warn",
@@ -800,12 +811,12 @@ export function ProxyTabView({
               ? gt("gate.proxyTab.toastProbeAllMissingKernelWithFail", { ok, total, fail, missing })
               : gt("gate.proxyTab.toastProbeAllMissingKernel", { ok, total, missing }),
         });
-      } else if (ok === total && fail === 0 && skipped === 0) {
+      } else if (ok === total && fail === 0) {
         toast.push({ tone: "ok", text: gt("gate.proxyTab.toastProbeAllOk", { total }) });
       } else {
         toast.push({
           tone: ok > 0 ? "warn" : "error",
-          text: gt("gate.proxyTab.toastProbeAllPartial", { ok, total, fail: fail + skipped }),
+          text: gt("gate.proxyTab.toastProbeAllPartial", { ok, total, fail }),
         });
       }
     } finally {
@@ -920,20 +931,14 @@ export function ProxyTabView({
       : [...draftRef.current.nodes, input.nextNode];
     const nextDraft: NetworkRoutingConfig = { ...draftRef.current, nodes: nextNodes };
     draftRef.current = nextDraft;
-    const nextAuthSync = resolveNextPendingNodeAuth(pendingNodeAuthRef.current, {
+    const nextAuth = resolveNextPendingNodeAuth(pendingNodeAuthRef.current, {
       nodeId: input.nodeId,
       clearProxyAuth: input.clearProxyAuth,
       newAuth: input.newAuth,
     });
-    pendingNodeAuthRef.current = nextAuthSync;
-    syncProbeInvalidations(nextNodes, nextAuthSync);
+    pendingNodeAuthRef.current = nextAuth;
+    syncProbeInvalidations(nextNodes, nextAuth);
     setProxyDraft((prev) => {
-      const nextAuth = resolveNextPendingNodeAuth(prev.pendingNodeAuth, {
-        nodeId: input.nodeId,
-        clearProxyAuth: input.clearProxyAuth,
-        newAuth: input.newAuth,
-      });
-      pendingNodeAuthRef.current = nextAuth;
       const nextTags = { ...prev.nodeTags, [input.nodeId]: normalizeTagList(input.userTags) };
       draftNodeTagsRef.current = nextTags;
       return {

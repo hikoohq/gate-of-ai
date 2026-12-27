@@ -312,11 +312,23 @@ export function resolveEgressPreview(
   const route = resolveEgressRoute(parsed.href, routing);
   return {
     status: "matched",
-    nodeId: route.nodeId || routing.defaultNodeId || PROXY_NODE_SYSTEM,
+    nodeId: route.nodeId,
     reason: route.reason,
     ...(route.ruleId ? { ruleId: route.ruleId } : {}),
     ...(route.ruleLabel ? { ruleLabel: route.ruleLabel } : {}),
   };
+}
+
+export function egressPreviewRuleText(
+  preview: Extract<EgressPreviewMatch, { status: "matched" }>,
+): string | undefined {
+  if (preview.reason === "loopback") return gt("gate.net.loopback");
+  if (preview.reason === "rule") {
+    return preview.ruleId
+      ? localizeEgressPresetLabel(preview.ruleId, preview.ruleLabel || preview.ruleId)
+      : preview.ruleLabel;
+  }
+  return undefined;
 }
 
 export function isProxyNodeDisabled(nodeId: string | undefined, nodes: readonly ProxyNode[]): boolean {
@@ -354,23 +366,14 @@ export function buildEgressNodeSelectOptions(
 export function formatDisabledNodeSaveError(err: unknown, nodes: readonly ProxyNode[]): string | null {
   if (!err || typeof err !== "object") return null;
   const rec = err as {
-    message?: unknown;
     details?: { nodeId?: unknown };
-    data?: { details?: { nodeId?: unknown }; nodeId?: unknown };
-    cause?: { message?: unknown; details?: { nodeId?: unknown } };
+    cause?: { details?: { nodeId?: unknown } };
   };
-  const msg = typeof rec.message === "string"
-    ? rec.message
-    : typeof rec.cause?.message === "string"
-      ? rec.cause.message
-      : "";
-  const rawNodeId =
-    rec.details?.nodeId ?? rec.data?.details?.nodeId ?? rec.data?.nodeId ?? rec.cause?.details?.nodeId;
-  const nodeId = typeof rawNodeId === "string" && rawNodeId.trim() ? rawNodeId.trim() : undefined;
-  const isDisabledRouteErr = /disabled proxy node/i.test(msg) || Boolean(nodeId && isProxyNodeDisabled(nodeId, nodes));
-  if (!isDisabledRouteErr) return null;
-  const matched = nodeId ? nodes.find((n) => n.id === nodeId) : undefined;
-  return gt("gate.proxyTab.err.disabledNodeSave", { name: matched?.name || nodeId || "" });
+  const details = rec.details ?? rec.cause?.details;
+  const nodeId = typeof details?.nodeId === "string" && details.nodeId.trim() ? details.nodeId.trim() : undefined;
+  if (!nodeId || !isProxyNodeDisabled(nodeId, nodes)) return null;
+  const matched = nodes.find((n) => n.id === nodeId);
+  return gt("gate.proxyTab.err.disabledNodeSave", { name: matched?.name || nodeId });
 }
 
 export type PendingNodeAuthEntry = { username?: string; password?: string; uuid?: string } | null;
@@ -389,17 +392,6 @@ export function proxyNodeConnectionSignature(
   ]);
 }
 
-/** Fingerprint combining a node's connection parameters and any staged pending credential edit/clear. */
-export function proxyNodeProbeFingerprint(
-  node: Pick<ProxyNode, "id" | "protocol" | "host" | "port" | "hasAuth" | "enabled" | "xray">,
-  pendingNodeAuth: Readonly<Record<string, PendingNodeAuthEntry>>,
-): string {
-  const authTag = Object.hasOwn(pendingNodeAuth, node.id)
-    ? JSON.stringify(pendingNodeAuth[node.id])
-    : "clean";
-  return `${proxyNodeConnectionSignature(node)}|${authTag}`;
-}
-
 /**
  * Shared probeability predicate for both single-node and batch latency probes:
  * a node can only be probed when it exists in `savedNodes`, its connection parameters
@@ -414,6 +406,18 @@ export function isProxyNodeProbeable(
   const saved = savedNodes.find((n) => n.id === draftNode.id);
   if (!saved) return false;
   return proxyNodeConnectionSignature(draftNode) === proxyNodeConnectionSignature(saved);
+}
+
+export type ProbeNodeOutcome = "ok" | "error" | "missing-kernel" | "skipped";
+
+export function filterValidProbeBatchOutcomes(
+  entries: readonly { outcome: ProbeNodeOutcome; invalidated: boolean }[],
+): Exclude<ProbeNodeOutcome, "skipped">[] {
+  return entries
+    .filter((entry): entry is { outcome: Exclude<ProbeNodeOutcome, "skipped">; invalidated: false } =>
+      !entry.invalidated && entry.outcome !== "skipped",
+    )
+    .map((entry) => entry.outcome);
 }
 
 /**

@@ -53,7 +53,7 @@ import type {
 } from "../../src/contract.js";
 import { gt } from "./i18n.js";
 import type { NetworkRoutingConfig, ProxyNode } from "./network-types.js";
-import { localizeEgressPresetLabel, proxyNodeLabel, resolveEgressPreview } from "./network-types.js";
+import { egressPreviewRuleText, proxyNodeLabel, resolveEgressPreview } from "./network-types.js";
 
 export type GatewayListItem = Omit<ContractGatewayListItem, "entryKind"> & {
   entryKind: ContractGatewayListItem["entryKind"] | "external";
@@ -570,16 +570,10 @@ export function providerEgressLabel(
     const matched = resolveEgressPreview(gw.upstreamUrl, routing);
     if (matched.status === "unknown") return gt("gate.net.autoMatch");
     const nodeText = proxyNodeLabel(matched.nodeId, routing.nodes);
-    if (matched.reason === "loopback") {
-      return gt("gate.net.byRuleLabel", { rule: gt("gate.net.loopback"), node: nodeText });
-    }
-    if (matched.reason === "rule") {
-      const ruleText = matched.ruleId
-        ? localizeEgressPresetLabel(matched.ruleId, matched.ruleLabel || matched.ruleId)
-        : matched.ruleLabel;
-      if (ruleText) return gt("gate.net.byRuleLabel", { rule: ruleText, node: nodeText });
-    }
-    return gt("gate.net.byRuleNode", { node: nodeText });
+    const ruleText = egressPreviewRuleText(matched);
+    return ruleText
+      ? gt("gate.net.byRuleLabel", { rule: ruleText, node: nodeText })
+      : gt("gate.net.byRuleNode", { node: nodeText });
   }
   return gt("gate.net.autoMatch");
 }

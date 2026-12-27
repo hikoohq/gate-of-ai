@@ -78,23 +78,37 @@ test("M13/M14/M16: disabled nodes excluded from options, probeability tracks sav
   const boundOpts = net.buildEgressNodeSelectOptions([activeNode, disabledNode], "legacy");
   assert.equal(boundOpts.find((o) => o.value === "legacy")?.disabled, true);
   const saveErr = net.formatDisabledNodeSaveError(
-    { message: "Cannot route through a disabled proxy node.", details: { nodeId: "legacy" } },
+    { details: { nodeId: "legacy" } },
     [activeNode, disabledNode],
   );
   assert.ok(saveErr && saveErr.includes("Legacy Off"));
+  assert.equal(net.formatDisabledNodeSaveError({ message: "disabled proxy node" }, [activeNode, disabledNode]), null);
+  assert.equal(net.formatDisabledNodeSaveError({ details: { nodeId: "n1" } }, [activeNode, disabledNode]), null);
 
-  // M14: probeable only when connection params match saved node AND no pending auth update/clear.
+  // M14: probeable only when connection params match saved node AND no pending auth update/clear; batch summary filters invalidated/skipped.
   assert.equal(net.isProxyNodeProbeable(activeNode, [activeNode], {}), true);
   assert.equal(net.isProxyNodeProbeable({ ...activeNode, name: "Renamed" }, [activeNode], {}), true);
   assert.equal(net.isProxyNodeProbeable({ ...activeNode, host: "9.9.9.9" }, [activeNode], {}), false);
   assert.equal(net.isProxyNodeProbeable(activeNode, [activeNode], { n1: { username: "u", password: "p" } }), false);
   assert.equal(net.isProxyNodeProbeable(activeNode, [activeNode], { n1: null }), false);
   assert.notEqual(
-    net.proxyNodeProbeFingerprint(activeNode, {}),
-    net.proxyNodeProbeFingerprint(activeNode, { n1: null }),
+    net.proxyNodeConnectionSignature(activeNode),
+    net.proxyNodeConnectionSignature({ ...activeNode, host: "9.9.9.9" }),
+  );
+  assert.deepEqual(
+    net.filterValidProbeBatchOutcomes([
+      { outcome: "ok", invalidated: true },
+      { outcome: "skipped", invalidated: false },
+      { outcome: "ok", invalidated: false },
+    ]),
+    ["ok"],
+  );
+  assert.deepEqual(
+    net.filterValidProbeBatchOutcomes([{ outcome: "ok", invalidated: true }]),
+    [],
   );
 
-  // M16: shared resolveEgressRoute parity (root vs subdomain wildcard, IPv4 CIDR, loopback) + unknown upstream stays unknown.
+  // M16: shared resolveEgressRoute parity (root vs subdomain wildcard, IPv4 CIDR, loopback) + shared rule text + unknown upstream stays unknown.
   const routing = {
     specVersion: "1",
     defaultNodeId: "direct",
@@ -104,16 +118,22 @@ test("M13/M14/M16: disabled nodes excluded from options, probeability tracks sav
       { id: "r-cidr", kind: "custom", label: "Corp CIDR", domains: ["10.0.0.0/8"], nodeId: "n1", enabled: true },
     ],
   };
-  assert.equal(net.resolveEgressPreview("https://example.org/v1", routing).reason, "default");
-  assert.deepEqual(net.resolveEgressPreview("https://api.example.org/v1", routing), {
+  const rootMatch = net.resolveEgressPreview("https://example.org/v1", routing);
+  assert.equal(rootMatch.reason, "default");
+  assert.equal(net.egressPreviewRuleText(rootMatch), undefined);
+  const subMatch = net.resolveEgressPreview("https://api.example.org/v1", routing);
+  assert.deepEqual(subMatch, {
     status: "matched",
     nodeId: "n1",
     reason: "rule",
     ruleId: "r-wild",
     ruleLabel: "Wild",
   });
+  assert.equal(net.egressPreviewRuleText(subMatch), "Wild");
   assert.equal(net.resolveEgressPreview("https://10.2.3.4:8443/v1", routing).ruleId, "r-cidr");
-  assert.equal(net.resolveEgressPreview("http://[::1]:11434/v1", routing).reason, "loopback");
+  const loopMatch = net.resolveEgressPreview("http://[::1]:11434/v1", routing);
+  assert.equal(loopMatch.reason, "loopback");
+  assert.ok(net.egressPreviewRuleText(loopMatch));
   assert.deepEqual(net.resolveEgressPreview("", routing), { status: "unknown" });
   assert.deepEqual(net.resolveEgressPreview("not-a-url", routing), { status: "unknown" });
   assert.equal(

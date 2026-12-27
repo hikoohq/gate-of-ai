@@ -14,8 +14,8 @@ import { gt } from "../i18n.js";
 import {
   PROXY_NODE_DIRECT,
   PROXY_NODE_SYSTEM,
+  egressPreviewRuleText,
   formatProxyNodeSelectLabel,
-  localizeEgressPresetLabel,
   proxyNodeLabel,
   resolveEgressPreview,
   splitProxyUrlCredentials,
@@ -72,18 +72,10 @@ export function GatewayProxySection({
       return gt("gate.proxySec.hintUnknownUpstream");
     }
     const matchedNodeText = proxyNodeLabel(matchedPreview.nodeId, routing.nodes);
-    if (matchedPreview.reason === "loopback") {
-      return gt("gate.proxySec.hintMatched", { rule: gt("gate.net.loopback"), node: matchedNodeText });
-    }
-    if (matchedPreview.reason === "rule") {
-      const ruleText = matchedPreview.ruleId
-        ? localizeEgressPresetLabel(matchedPreview.ruleId, matchedPreview.ruleLabel || matchedPreview.ruleId)
-        : matchedPreview.ruleLabel;
-      if (ruleText) {
-        return gt("gate.proxySec.hintMatched", { rule: ruleText, node: matchedNodeText });
-      }
-    }
-    return gt("gate.proxySec.hintFallback", { node: matchedNodeText });
+    const ruleText = egressPreviewRuleText(matchedPreview);
+    return ruleText
+      ? gt("gate.proxySec.hintMatched", { rule: ruleText, node: matchedNodeText })
+      : gt("gate.proxySec.hintFallback", { node: matchedNodeText });
   }, [locale, matchedPreview, routing.nodes]);
 
   const selectValue =
