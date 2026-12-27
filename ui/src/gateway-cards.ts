@@ -6,6 +6,7 @@ import {
   DualTagStrip,
   originBadgeLabel,
   QuotaInlineBadge,
+  SubscriptionExpiryBadge,
   type FilterField,
   type FilterSortOption,
   type FilterState,
@@ -401,6 +402,13 @@ export function buildDefaultModelGroupCardProps(
         showHoverCard: true,
         onClick: onSelectQuota,
       }),
+      gw.quota?.subscriptionExpiresAt || gw.quota?.subscriptionOverride
+        ? createElement(SubscriptionExpiryBadge, {
+            subscriptionExpiresAt: gw.quota.subscriptionExpiresAt,
+            subscriptionOverride: gw.quota.subscriptionOverride,
+            variant: "compact",
+          })
+        : null,
     ),
     tags: [gt("gate.group.anyProtoShort"), ...protoLabels],
     footer: gwTags.length > 0
@@ -579,6 +587,13 @@ export function buildGatewayCardProps(
         showHoverCard: true,
         onClick: onSelectQuota,
       }),
+      gw.quota?.subscriptionExpiresAt || gw.quota?.subscriptionOverride
+        ? createElement(SubscriptionExpiryBadge, {
+            subscriptionExpiresAt: gw.quota.subscriptionExpiresAt,
+            subscriptionOverride: gw.quota.subscriptionOverride,
+            variant: "compact",
+          })
+        : null,
     ),
     tags: [...protoLabels, authText],
     footer: gwTags.length > 0

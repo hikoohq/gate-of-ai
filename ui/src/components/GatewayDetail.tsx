@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
-import type { GatewayAuthStatus, GatewayRemoteModel } from "@hikoo-core/ai-law-contracts";
+import type { GatewayAuthStatus, GatewayRemoteModel, UnifiedQuotaSnapshot } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   ActionMenu,
@@ -118,6 +118,7 @@ export interface GatewayDetailProps {
   onRefreshQuota: () => void | Promise<unknown>;
   onRefreshProviderQuota: (providerId: string) => void | Promise<unknown>;
   onRefreshPoolProviders: (providerIds: readonly string[]) => void | Promise<unknown>;
+  onSubscriptionSaved?: (gatewayId: string, snapshot: UnifiedQuotaSnapshot | null) => void;
   apiKeyEditSeq: number;
   proxyCredEditSeq: number;
   presetResetTick?: number;
@@ -157,7 +158,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
     sectionDirty, draftChangeToken, routing,
     adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
-    diagnostics, proxyStatus, testResult, onDismissTestResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, diagnosticsLoading = false, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, apiKeyEditSeq, proxyCredEditSeq, presetResetTick = 0, inspectorRef,
+    diagnostics, proxyStatus, testResult, onDismissTestResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, diagnosticsLoading = false, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, onSubscriptionSaved, apiKeyEditSeq, proxyCredEditSeq, presetResetTick = 0, inspectorRef,
     onOpenGlobalProxy, onOpenUsageTab, onBack, onCancelCreate, onReset, onTest, onSave, onOpenPublish,
     onDelete, onDraftChange, onAdapterChange, onSelectPreset, onSelectSubscriptionPreset, onSwitchSourceMode, onOpenAdapterLibrary, collectRemoteDraft, onModelsFetched, onPickDefault,
     onPickMapping, onAutoAssignModels, onViewDefaultGroup, onDeriveCustomGroup, onStatus, onHealthResetDone, onCooldownExpired, onHealthError,
@@ -719,6 +720,16 @@ export function GatewayDetail(props: GatewayDetailProps) {
             refreshDisabledReason={dirty ? gt("gate.quota.tipDirty") : gt("gate.quota.tipProvider")}
             refreshLabel={dirty ? gt("gate.quota.saveFirst") : gt("gate.quota.queryBtn")}
             onRefresh={onRefreshQuota}
+            subscriptionTarget={
+              selected && selected.entryKind !== "external"
+                ? {
+                    scope: "gateway",
+                    scopeId: selected.id,
+                    subjectName: selected.name || selected.id,
+                    onSaved: (snap) => onSubscriptionSaved?.(selected.id, snap),
+                  }
+                : undefined
+            }
             variant="overview"
             showHonestEmpty
           />
