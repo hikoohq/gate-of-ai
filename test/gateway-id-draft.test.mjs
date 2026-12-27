@@ -25,6 +25,8 @@ const draftModuleUrl = `data:text/javascript;base64,${Buffer.from(outputFiles[0]
 const {
   GROUP_SECTIONS,
   PROVIDER_SECTIONS,
+  applyAdapterPresetToDraft,
+  applyRegionToDraft,
   applySubscriptionTargetToDraft,
   buildUniquePresetGatewayId,
   copyGatewaySection,
@@ -35,6 +37,7 @@ const {
   formatTestResultSummary,
   isGatewaySectionDirty,
   parseBackendGroupRouteError,
+  resolveAdapterEndpointUrl,
   suggestDerivedGroupId,
   validateGroupRoutesForSave,
 } = await import(draftModuleUrl);
@@ -255,4 +258,63 @@ test("Wave C1 R-5: formatTestResultSummary classifies 401/403/404/429/500/invali
   assert.equal(rNoAuth.tone, "ok");
   assert.match(rNoAuth.title, /免鉴权/);
   assert.doesNotMatch(rNoAuth.title, /密钥有效|尚未验证/);
+});
+
+test("W8-25: local adapter clone/reload/serialize preserves regional protocolUpstreamUrls and strips unchecked protocols", async () => {
+  const built = await build({
+    entryPoints: [fileURLToPath(new URL("../ui/src/components/LocalAdapterLibraryDialog.tsx", import.meta.url))],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    jsx: "automatic",
+    write: false,
+    plugins: [{
+      name: "external-deps",
+      setup(b) {
+        b.onResolve({ filter: /^(react(?:-dom)?(?:\/|$)|@hikoo-core\/)/ }, ({ path }) => ({
+          path: import.meta.resolve(path), external: true,
+        }));
+      },
+    }],
+  });
+  const { buildDocumentFromDraft, deriveDraftFromBuiltin, draftFromDocument, toggleLocalAdapterDraftProtocol } =
+    await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString("base64")}`);
+
+  const moonshot = {
+    id: "moonshot", name: "Moonshot", source: "builtin",
+    supportedProtocols: ["openai-chat", "openai-responses", "anthropic-messages"],
+    defaultUpstreamUrl: "https://api.moonshot.cn/v1",
+    protocolUpstreamUrls: { "openai-chat": "https://api.moonshot.cn/v1", "openai-responses": "https://api.moonshot.cn/v1", "anthropic-messages": "https://api.moonshot.cn/anthropic" },
+    regionalEndpoints: [
+      { id: "cn", label: "CN", upstreamUrl: "https://api.moonshot.cn/v1", protocolUpstreamUrls: { "openai-chat": "https://api.moonshot.cn/v1", "openai-responses": "https://api.moonshot.cn/v1", "anthropic-messages": "https://api.moonshot.cn/anthropic" } },
+      { id: "global", label: "Global", upstreamUrl: "https://api.moonshot.ai/v1", protocolUpstreamUrls: { "openai-chat": "https://api.moonshot.ai/v1", "openai-responses": "https://api.moonshot.ai/v1", "anthropic-messages": "https://api.moonshot.ai/anthropic" } },
+    ],
+    capabilities: { listModels: true, queryQuota: true, classifyError: true },
+  };
+
+  // Core capture: clone -> serialize -> reload -> unrelated edit keeps both regions' /anthropic URLs and 6 region x proto routes
+  const cloned = buildDocumentFromDraft(deriveDraftFromBuiltin(moonshot, new Set()).draft);
+  const reloaded = buildDocumentFromDraft({ ...draftFromDocument(cloned), description: "mirror" });
+  assert.deepEqual(reloaded.regionalEndpoints, moonshot.regionalEndpoints);
+  const localInfo = { ...reloaded, source: "local", defaultEnabledProtocols: reloaded.supportedProtocols };
+  let gw = applyAdapterPresetToDraft(createDraftFromGateway(undefined, "provider"), localInfo, createInitialAutoPresetMeta(), { fromPresetWall: true }).draft;
+  gw = applyRegionToDraft(gw, localInfo, "global");
+  assert.equal(gw.endpoints["openai-chat"].upstreamUrl, "https://api.moonshot.ai/v1");
+  assert.equal(gw.endpoints["openai-responses"].upstreamUrl, "https://api.moonshot.ai/v1");
+  assert.equal(gw.endpoints["anthropic-messages"].upstreamUrl, "https://api.moonshot.ai/anthropic");
+  assert.equal(resolveAdapterEndpointUrl(localInfo, "anthropic-messages", "cn"), "https://api.moonshot.cn/anthropic");
+
+  // Boundary 1: unchecking a protocol removes it from top-level and every region (strict subset of supportedProtocols)
+  const stripped = buildDocumentFromDraft(toggleLocalAdapterDraftProtocol(draftFromDocument(reloaded), "anthropic-messages"));
+  assert.deepEqual(stripped.supportedProtocols, ["openai-chat", "openai-responses"]);
+  assert.equal("anthropic-messages" in (stripped.protocolUpstreamUrls ?? {}), false);
+  assert.ok(stripped.regionalEndpoints.every((r) => !("anthropic-messages" in (r.protocolUpstreamUrls ?? {}))));
+
+  // Boundary 2: legacy region document without protocolUpstreamUrls stays omitted and falls back to upstreamUrl
+  const legacy = buildDocumentFromDraft(draftFromDocument({
+    specVersion: "1", id: "legacy-r", name: "Legacy", supportedProtocols: ["openai-chat", "anthropic-messages"],
+    regionalEndpoints: [{ id: "cn", label: "CN", upstreamUrl: "https://cn.example/v1" }],
+  }));
+  assert.deepEqual(legacy.regionalEndpoints, [{ id: "cn", label: "CN", upstreamUrl: "https://cn.example/v1" }]);
+  assert.equal(resolveAdapterEndpointUrl(legacy, "anthropic-messages", "cn"), "https://cn.example/v1");
 });

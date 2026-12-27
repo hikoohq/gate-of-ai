@@ -45,6 +45,9 @@ function localAdapterFieldLabel(path: string): string | undefined {
   if (clean === "supportedProtocols") return gt("gate.localAdapter.protos.label");
   if (clean === "defaultUpstreamUrl") return gt("gate.localAdapter.defaultUrl.label");
   if (clean.startsWith("protocolUpstreamUrls")) return gt("gate.localAdapter.advancedEndpoints");
+  if (clean.startsWith("regionalEndpoints") && clean.includes(".protocolUpstreamUrls")) {
+    return gt("gate.localAdapter.regions.protoUrlsLabel");
+  }
   if (clean.startsWith("regionalEndpoints")) return gt("gate.localAdapter.regions.label");
   if (clean === "defaultAuthMode") return gt("gate.localAdapter.authMode.label");
   if (clean === "defaultAuthHeader") return gt("gate.localAdapter.authHeader.label");
@@ -76,9 +79,54 @@ export interface LocalAdapterLibraryDialogProps {
 }
 
 interface RegionRow {
+  rowKey: string;
   id: string;
   label: string;
   upstreamUrl: string;
+  protocolUpstreamUrls: Partial<Record<GatewayProtocol, string>>;
+}
+
+let nextRegionRowKey = 1;
+function makeRegionRowKey(): string {
+  const key = `region-${nextRegionRowKey}`;
+  nextRegionRowKey += 1;
+  return key;
+}
+
+function pickSupportedProtocolUrls(
+  urls: Partial<Record<GatewayProtocol, string>> | undefined,
+  supportedProtocols: readonly GatewayProtocol[],
+): Partial<Record<GatewayProtocol, string>> {
+  const out: Partial<Record<GatewayProtocol, string>> = {};
+  if (!urls) return out;
+  for (const proto of supportedProtocols) {
+    const val = urls[proto];
+    if (val !== undefined) out[proto] = val;
+  }
+  return out;
+}
+
+function serializeProtocolUrls(
+  urls: Partial<Record<GatewayProtocol, string>> | undefined,
+  supportedProtocols: readonly GatewayProtocol[],
+): Partial<Record<GatewayProtocol, string>> | undefined {
+  const out: Partial<Record<GatewayProtocol, string>> = {};
+  for (const proto of supportedProtocols) {
+    const val = (urls?.[proto] ?? "").trim();
+    if (val) out[proto] = val;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function countNonEmptyProtocolUrls(
+  urls: Partial<Record<GatewayProtocol, string>> | undefined,
+  supportedProtocols: readonly GatewayProtocol[],
+): number {
+  let count = 0;
+  for (const proto of supportedProtocols) {
+    if (urls?.[proto]?.trim()) count += 1;
+  }
+  return count;
 }
 
 interface LocalAdapterFormDraft {
@@ -123,11 +171,13 @@ function getRegionRowIdError(
   regions: readonly RegionRow[],
   idx: number,
   submitAttempted: boolean,
+  supportedProtocols: readonly GatewayProtocol[],
 ): string | null {
   const row = regions[idx];
   if (!row) return null;
   const trimmed = row.id.trim();
-  const rowHasAny = Boolean(trimmed || row.label.trim() || row.upstreamUrl.trim());
+  const hasProtoUrl = countNonEmptyProtocolUrls(row.protocolUpstreamUrls, supportedProtocols) > 0;
+  const rowHasAny = Boolean(trimmed || row.label.trim() || row.upstreamUrl.trim() || hasProtoUrl);
   if (!rowHasAny) return null;
   if (!trimmed && !submitAttempted) return null;
   const otherIds = new Set<string>();
@@ -174,14 +224,20 @@ function draftFromBase(
   >,
   overrides: Partial<LocalAdapterFormDraft>,
 ): LocalAdapterFormDraft {
+  const supportedProtocols: GatewayProtocol[] =
+    src.supportedProtocols.length > 0 ? [...src.supportedProtocols] : ["openai-chat"];
   return {
     ...createEmptyDraft(),
     description: src.description ?? "",
-    supportedProtocols: src.supportedProtocols.length > 0 ? [...src.supportedProtocols] : ["openai-chat"],
+    supportedProtocols,
     defaultUpstreamUrl: src.defaultUpstreamUrl ?? "",
-    protocolUpstreamUrls: { ...(src.protocolUpstreamUrls ?? {}) },
+    protocolUpstreamUrls: pickSupportedProtocolUrls(src.protocolUpstreamUrls, supportedProtocols),
     regionalEndpoints: (src.regionalEndpoints ?? []).slice(0, 12).map((r) => ({
-      id: r.id, label: r.label, upstreamUrl: r.upstreamUrl,
+      rowKey: makeRegionRowKey(),
+      id: r.id,
+      label: r.label,
+      upstreamUrl: r.upstreamUrl,
+      protocolUpstreamUrls: pickSupportedProtocolUrls(r.protocolUpstreamUrls, supportedProtocols),
     })),
     defaultAuthMode: src.defaultAuthMode ?? "api-key",
     defaultAuthHeader: src.defaultAuthHeader ?? "",
@@ -195,7 +251,7 @@ function draftFromBase(
   };
 }
 
-function draftFromDocument(doc: LocalAdapterDocument): LocalAdapterFormDraft {
+export function draftFromDocument(doc: LocalAdapterDocument): LocalAdapterFormDraft {
   return draftFromBase(doc, {
     id: doc.id,
     name: doc.name,
@@ -222,7 +278,7 @@ function makeDerivedId(baseId: string, takenIds: ReadonlySet<string>): string {
   return `${clean.slice(0, 48)}-${Date.now().toString(36)}`;
 }
 
-function deriveDraftFromBuiltin(
+export function deriveDraftFromBuiltin(
   builtin: ProviderAdapterInfo,
   takenIds: ReadonlySet<string>,
 ): { draft: LocalAdapterFormDraft; downgradedBalanceApi: boolean } {
@@ -241,18 +297,42 @@ function deriveDraftFromBuiltin(
   };
 }
 
-function buildDocumentFromDraft(draft: LocalAdapterFormDraft): LocalAdapterDocument {
+export function toggleLocalAdapterDraftProtocol(
+  prev: LocalAdapterFormDraft,
+  proto: GatewayProtocol,
+): LocalAdapterFormDraft {
+  const has = prev.supportedProtocols.includes(proto);
+  if (has && prev.supportedProtocols.length <= 1) return prev;
+  const nextProtos = has
+    ? prev.supportedProtocols.filter((p) => p !== proto)
+    : GATEWAY_PROTOCOL_ORDER.filter((p) => prev.supportedProtocols.includes(p) || p === proto);
+  return {
+    ...prev,
+    supportedProtocols: nextProtos,
+    protocolUpstreamUrls: pickSupportedProtocolUrls(prev.protocolUpstreamUrls, nextProtos),
+    regionalEndpoints: prev.regionalEndpoints.map((r) => ({
+      ...r,
+      protocolUpstreamUrls: pickSupportedProtocolUrls(r.protocolUpstreamUrls, nextProtos),
+    })),
+  };
+}
+
+export function buildDocumentFromDraft(draft: LocalAdapterFormDraft): LocalAdapterDocument {
   const description = draft.description.trim();
   const defaultUpstreamUrl = draft.defaultUpstreamUrl.trim();
   const supportedProtocols = GATEWAY_PROTOCOL_ORDER.filter((p) => draft.supportedProtocols.includes(p));
-  const protocolUpstreamUrls: Partial<Record<GatewayProtocol, string>> = {};
-  for (const proto of supportedProtocols) {
-    const val = (draft.protocolUpstreamUrls[proto] ?? "").trim();
-    if (val) protocolUpstreamUrls[proto] = val;
-  }
+  const protocolUpstreamUrls = serializeProtocolUrls(draft.protocolUpstreamUrls, supportedProtocols);
   const regionalEndpoints = draft.regionalEndpoints
-    .map((r) => ({ id: r.id.trim(), label: r.label.trim(), upstreamUrl: r.upstreamUrl.trim() }))
-    .filter((r) => r.id || r.label || r.upstreamUrl);
+    .map((r) => {
+      const regionProtocolUrls = serializeProtocolUrls(r.protocolUpstreamUrls, supportedProtocols);
+      return {
+        id: r.id.trim(),
+        label: r.label.trim(),
+        upstreamUrl: r.upstreamUrl.trim(),
+        ...(regionProtocolUrls ? { protocolUpstreamUrls: regionProtocolUrls } : {}),
+      };
+    })
+    .filter((r) => Boolean(r.id || r.label || r.upstreamUrl || r.protocolUpstreamUrls));
   const defaultHeaders: Record<string, string> = {};
   for (const row of draft.defaultHeaders) {
     const key = row.key.trim();
@@ -277,7 +357,7 @@ function buildDocumentFromDraft(draft: LocalAdapterFormDraft): LocalAdapterDocum
     ...(description ? { description } : {}),
     supportedProtocols,
     ...(defaultUpstreamUrl ? { defaultUpstreamUrl } : {}),
-    ...(Object.keys(protocolUpstreamUrls).length > 0 ? { protocolUpstreamUrls } : {}),
+    ...(protocolUpstreamUrls ? { protocolUpstreamUrls } : {}),
     ...(regionalEndpoints.length > 0 ? { regionalEndpoints } : {}),
     defaultAuthMode: draft.defaultAuthMode,
     ...(isKeyAuth && authHeader ? { defaultAuthHeader: authHeader } : {}),
@@ -339,6 +419,7 @@ export function LocalAdapterLibraryDialog({
   const [deriveOpen, setDeriveOpen] = useState(false);
   const [deriveQuery, setDeriveQuery] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [expandedRegionProtos, setExpandedRegionProtos] = useState<Record<string, boolean>>({});
 
   const [saving, setSaving] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
@@ -414,8 +495,15 @@ export function LocalAdapterLibraryDialog({
       setDeriveQuery("");
       setSubmitAttempted(false);
       setFormResetTick((n) => n + 1);
+      const nextExpandedRegionProtos: Record<string, boolean> = {};
+      for (const region of nextDraft.regionalEndpoints) {
+        if (countNonEmptyProtocolUrls(region.protocolUpstreamUrls, nextDraft.supportedProtocols) > 0) {
+          nextExpandedRegionProtos[region.rowKey] = true;
+        }
+      }
+      setExpandedRegionProtos(nextExpandedRegionProtos);
       setAdvancedOpen(
-        Object.values(nextDraft.protocolUpstreamUrls).some((v) => Boolean(v?.trim())) ||
+        countNonEmptyProtocolUrls(nextDraft.protocolUpstreamUrls, nextDraft.supportedProtocols) > 0 ||
           nextDraft.regionalEndpoints.length > 0,
       );
     },
@@ -486,6 +574,14 @@ export function LocalAdapterLibraryDialog({
       regionalEndpoints: prev.regionalEndpoints.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
     }));
 
+  const updateRegionProtoUrl = (idx: number, proto: GatewayProtocol, value: string) =>
+    mutateDraft((prev) => ({
+      ...prev,
+      regionalEndpoints: prev.regionalEndpoints.map((r, i) =>
+        i === idx ? { ...r, protocolUpstreamUrls: { ...r.protocolUpstreamUrls, [proto]: value } } : r,
+      ),
+    }));
+
   const updateHeader = (idx: number, patch: Partial<HeaderRow>) =>
     mutateDraft((prev) => ({
       ...prev,
@@ -521,14 +617,7 @@ export function LocalAdapterLibraryDialog({
   const handleToggleProtocol = (proto: GatewayProtocol) => {
     const exists = draft.supportedProtocols.includes(proto);
     if (exists && draft.supportedProtocols.length <= 1) return;
-    mutateDraft((prev) => {
-      const has = prev.supportedProtocols.includes(proto);
-      if (has && prev.supportedProtocols.length <= 1) return prev;
-      const nextProtos = has
-        ? prev.supportedProtocols.filter((p) => p !== proto)
-        : GATEWAY_PROTOCOL_ORDER.filter((p) => prev.supportedProtocols.includes(p) || p === proto);
-      return { ...prev, supportedProtocols: nextProtos };
-    });
+    mutateDraft((prev) => toggleLocalAdapterDraftProtocol(prev, proto));
   };
 
   const handlePickDerive = (builtin: ProviderAdapterInfo) => {
@@ -550,7 +639,7 @@ export function LocalAdapterLibraryDialog({
       if (!idCheck.valid) return showFormError(idCheck.message, `${idPrefix}-id`);
     }
     for (let idx = 0; idx < draft.regionalEndpoints.length; idx += 1) {
-      const regionErr = getRegionRowIdError(draft.regionalEndpoints, idx, true);
+      const regionErr = getRegionRowIdError(draft.regionalEndpoints, idx, true, draft.supportedProtocols);
       if (regionErr) {
         setAdvancedOpen(true);
         toast.push({ tone: "error", text: regionErr });
@@ -952,7 +1041,10 @@ export function LocalAdapterLibraryDialog({
                   open={advancedOpen}
                   onOpenChange={setAdvancedOpen}
                   summaryItems={[
-                    ...(Object.values(draft.protocolUpstreamUrls).some((v) => v?.trim())
+                    ...(countNonEmptyProtocolUrls(draft.protocolUpstreamUrls, draft.supportedProtocols) > 0 ||
+                    draft.regionalEndpoints.some(
+                      (r) => countNonEmptyProtocolUrls(r.protocolUpstreamUrls, draft.supportedProtocols) > 0,
+                    )
                       ? [{ key: "protoUrls", label: gt("gate.adv.sum.protoUrls") }]
                       : []),
                     ...(draft.regionalEndpoints.length > 0
@@ -996,7 +1088,10 @@ export function LocalAdapterLibraryDialog({
                             onClick={() =>
                               mutateDraft((prev) => ({
                                 ...prev,
-                                regionalEndpoints: [...prev.regionalEndpoints, { id: "", label: "", upstreamUrl: "" }],
+                                regionalEndpoints: [
+                                  ...prev.regionalEndpoints,
+                                  { rowKey: makeRegionRowKey(), id: "", label: "", upstreamUrl: "", protocolUpstreamUrls: {} },
+                                ],
                               }))
                             }
                           >
@@ -1005,11 +1100,23 @@ export function LocalAdapterLibraryDialog({
                         )}
                       </div>
                       {draft.regionalEndpoints.map((region, idx) => {
-                        const regionErr = getRegionRowIdError(draft.regionalEndpoints, idx, submitAttempted);
+                        const regionErr = getRegionRowIdError(
+                          draft.regionalEndpoints,
+                          idx,
+                          submitAttempted,
+                          draft.supportedProtocols,
+                        );
                         const regionIdInput = `${idPrefix}-region-id-${idx}`;
                         const regionMsgId = `${regionIdInput}-msg`;
+                        const regionProtoCount = countNonEmptyProtocolUrls(
+                          region.protocolUpstreamUrls,
+                          draft.supportedProtocols,
+                        );
+                        const showRegionProtoSection = draft.supportedProtocols.length > 1 || regionProtoCount > 0;
+                        const regionProtoOpen = Boolean(expandedRegionProtos[region.rowKey]);
+                        const regionDisplayName = region.label.trim() || region.id.trim() || `#${idx + 1}`;
                         return (
-                          <div key={idx} className="gate-lad-region-item" data-invalid={regionErr ? "true" : undefined}>
+                          <div key={region.rowKey} className="gate-lad-region-item" data-invalid={regionErr ? "true" : undefined}>
                             <div className="gate-lad-region-row">
                               <input
                                 id={regionIdInput}
@@ -1041,16 +1148,87 @@ export function LocalAdapterLibraryDialog({
                                 variant="quiet"
                                 iconOnly
                                 aria-label={gt("gate.common.remove")}
-                                onClick={() =>
+                                onClick={() => {
+                                  setExpandedRegionProtos((prev) => {
+                                    if (!prev[region.rowKey]) return prev;
+                                    const next = { ...prev };
+                                    delete next[region.rowKey];
+                                    return next;
+                                  });
                                   mutateDraft((prev) => ({
                                     ...prev,
                                     regionalEndpoints: prev.regionalEndpoints.filter((_, i) => i !== idx),
-                                  }))
-                                }
+                                  }));
+                                }}
                               >
                                 <svg className="icon" aria-hidden="true"><use href="#i-trash" /></svg>
                               </Button>
                             </div>
+                            {showRegionProtoSection && (
+                              <div className="gate-lad-region-protos" data-region-proto-section={idx}>
+                                <button
+                                  type="button"
+                                  className={`gate-lad-region-protos-toggle${regionProtoOpen ? " is-open" : ""}`}
+                                  aria-expanded={regionProtoOpen}
+                                  data-region-proto-toggle={idx}
+                                  onClick={() =>
+                                    setExpandedRegionProtos((prev) => ({
+                                      ...prev,
+                                      [region.rowKey]: !prev[region.rowKey],
+                                    }))
+                                  }
+                                >
+                                  <svg
+                                    className="gate-lad-region-protos-chevron"
+                                    viewBox="0 0 12 12"
+                                    width="12"
+                                    height="12"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="1.5"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    aria-hidden="true"
+                                  >
+                                    <path d="M4.25 2.75 7.75 6l-3.5 3.25" />
+                                  </svg>
+                                  <span>
+                                    {regionProtoCount > 0
+                                      ? gt("gate.localAdapter.regions.protoUrlsToggleCount", { count: regionProtoCount })
+                                      : gt("gate.localAdapter.regions.protoUrlsToggle")}
+                                  </span>
+                                </button>
+                                {regionProtoOpen && (
+                                  <div className="gate-lad-region-protos-grid">
+                                    {draft.supportedProtocols.map((proto) => {
+                                      const inputId = `${idPrefix}-region-${idx}-purl-${proto}`;
+                                      const protoLabel = PROTOCOL_SHORT[proto] ?? proto;
+                                      return (
+                                        <div key={proto} className="gate-lad-region-proto-row">
+                                          <label htmlFor={inputId} className="gate-lad-region-proto-label">
+                                            {protoLabel}
+                                          </label>
+                                          <input
+                                            id={inputId}
+                                            className="sp-input sp-input--mono"
+                                            value={region.protocolUpstreamUrls[proto] ?? ""}
+                                            placeholder={
+                                              region.upstreamUrl.trim() || gt("gate.localAdapter.regions.protoUrlPh")
+                                            }
+                                            aria-label={gt("gate.localAdapter.regions.protoUrlAria", {
+                                              region: regionDisplayName,
+                                              proto: protoLabel,
+                                            })}
+                                            data-region-proto-url={`${idx}:${proto}`}
+                                            onChange={(e) => updateRegionProtoUrl(idx, proto, e.target.value)}
+                                          />
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                             <p
                               id={regionMsgId}
                               className={`sp-field-slot sp-field-slot--1 ${regionErr ? "sp-field-error" : "sp-field-slot--empty"}`}
