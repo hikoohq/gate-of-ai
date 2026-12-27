@@ -42,6 +42,7 @@ export function ProxyCredentialsFields({
   const id = useId();
   const singleSecret = mode !== "credentials";
   const { proxyUsername, proxyPassword, clearProxyAuth } = value;
+  const hasPendingNewSecret = !clearProxyAuth && Boolean(singleSecret ? proxyPassword : (proxyUsername || proxyPassword));
   const hasDraftInput = Boolean(proxyUsername || proxyPassword || clearProxyAuth);
   const [open, setOpen] = useState(!collapsible || configured || hasDraftInput);
 
@@ -191,14 +192,18 @@ export function ProxyCredentialsFields({
       )}
 
       <div className="gate-proxy-auth-row">
-        <StatusBadge tone={configured ? "ok" : "idle"}>
+        <StatusBadge tone={configured ? "ok" : hasPendingNewSecret ? "working" : "idle"}>
           {singleSecret
             ? configured
               ? gt("gate.proxyTab.encryptedSecret.savedBadge")
-              : gt("gate.proxyTab.encryptedSecret.emptyBadge")
+              : hasPendingNewSecret
+                ? gt("gate.cred.pendingBadge")
+                : gt("gate.proxyTab.encryptedSecret.emptyBadge")
             : configured
               ? gt("gate.cred.savedBadge", { scope: scopeLabel })
-              : gt("gate.cred.emptyBadge", { scope: scopeLabel })}
+              : hasPendingNewSecret
+                ? gt("gate.cred.pendingBadge")
+                : gt("gate.cred.emptyBadge", { scope: scopeLabel })}
         </StatusBadge>
         {configured && (
           <label className="sp-check">
@@ -300,8 +305,12 @@ export function ProxyCredentialsFields({
         onClick={() => setOpen((v) => !v)}
       >
         <span>{`${open ? "▾" : "▸"} ${singleSecret ? gt("gate.proxyTab.encryptedSecret.foldTitle") : gt("gate.cred.foldTitle")}`}</span>
-        <StatusBadge tone={configured ? "ok" : "idle"}>
-          {configured ? gt("gate.cred.foldSaved") : gt("gate.cred.foldEmpty")}
+        <StatusBadge tone={configured ? "ok" : hasPendingNewSecret ? "working" : "idle"}>
+          {configured
+            ? gt("gate.cred.foldSaved")
+            : hasPendingNewSecret
+              ? gt("gate.cred.foldPending")
+              : gt("gate.cred.foldEmpty")}
         </StatusBadge>
       </button>
       {open && body}
