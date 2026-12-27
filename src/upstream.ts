@@ -9,7 +9,6 @@ import {
   defaultClassifyHttpError,
   extractErrorSummary,
   includeJsonEscapes,
-  parseRetryAfterMs,
   redactSecrets,
   sanitizeAdapterPlan,
   sanitizeResponseHeadersForAdapter,
@@ -96,7 +95,6 @@ export async function classifyUpstreamError(
   const classified: GatewayProviderClassification = await adapters.classifyError(provider, status, headers, bodySnippet, secrets);
   if (classified.kind === "rate_limited") {
     const nowMs = Date.now();
-    classified.retryAfterMs ??= parseRetryAfterMs(headers);
     const quotaResetAtMs = Date.parse(parseQuotaResponseHeaders(headers, { status: 429, nowMs })?.resetsAt ?? "");
     if (quotaResetAtMs > nowMs) classified.quotaResetAtMs = quotaResetAtMs;
   }
