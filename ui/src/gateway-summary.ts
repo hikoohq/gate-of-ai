@@ -53,7 +53,7 @@ import type {
 } from "../../src/contract.js";
 import { gt } from "./i18n.js";
 import type { NetworkRoutingConfig, ProxyNode } from "./network-types.js";
-import { proxyNodeLabel, resolveMatchedEgressNode } from "./network-types.js";
+import { localizeEgressPresetLabel, proxyNodeLabel, resolveEgressPreview } from "./network-types.js";
 
 export type GatewayListItem = Omit<ContractGatewayListItem, "entryKind"> & {
   entryKind: ContractGatewayListItem["entryKind"] | "external";
@@ -567,13 +567,19 @@ export function providerEgressLabel(
   }
   if (mode === "custom" && gw.proxy?.url) return gt("gate.net.customPrefix", { url: gw.proxy.url });
   if (routing) {
-    let host: string | undefined;
-    try { host = gw.upstreamUrl ? new URL(gw.upstreamUrl).hostname : undefined; } catch {}
-    const matched = resolveMatchedEgressNode(host, routing);
+    const matched = resolveEgressPreview(gw.upstreamUrl, routing);
+    if (matched.status === "unknown") return gt("gate.net.autoMatch");
     const nodeText = proxyNodeLabel(matched.nodeId, routing.nodes);
-    return matched.ruleLabel
-      ? gt("gate.net.byRuleLabel", { rule: matched.ruleLabel, node: nodeText })
-      : gt("gate.net.byRuleNode", { node: nodeText });
+    if (matched.reason === "loopback") {
+      return gt("gate.net.byRuleLabel", { rule: gt("gate.net.loopback"), node: nodeText });
+    }
+    if (matched.reason === "rule") {
+      const ruleText = matched.ruleId
+        ? localizeEgressPresetLabel(matched.ruleId, matched.ruleLabel || matched.ruleId)
+        : matched.ruleLabel;
+      if (ruleText) return gt("gate.net.byRuleLabel", { rule: ruleText, node: nodeText });
+    }
+    return gt("gate.net.byRuleNode", { node: nodeText });
   }
   return gt("gate.net.autoMatch");
 }

@@ -31,6 +31,7 @@ import {
   type XrayTransportNetwork,
 } from "@hikoo-core/ai-law-contracts";
 import type { GatewayVirtualModel } from "@hikoo-core/ai-scroll-spec";
+import { resolveEgressRoute } from "@hikoo-core/ai-scroll-spec/egress-route";
 import { gt, type GateMessageKey } from "./i18n.js";
 
 type ProxyImportCommitItem = ProxyImportCommitParams["items"][number];
@@ -277,37 +278,143 @@ export function getErrorDetailCode(err: unknown): string | undefined {
   return undefined;
 }
 
-export function matchHostAgainstDomain(host: string, pattern: string): boolean {
-  const h = host.trim().toLowerCase();
-  const p = pattern.trim().toLowerCase();
-  if (!h || !p) return false;
-  if (p.startsWith("*.")) {
-    const suffix = p.slice(2);
-    return h === suffix || h.endsWith(`.${suffix}`);
+export type EgressPreviewMatch =
+  | { status: "unknown" }
+  | {
+      status: "matched";
+      nodeId: string;
+      reason: "loopback" | "rule" | "default";
+      ruleId?: string;
+      ruleLabel?: string;
+    };
+
+/**
+ * Resolves the egress route preview for a provider upstream URL using the single
+ * shared matcher from `@hikoo-core/ai-scroll-spec/egress-route`.
+ * Empty, malformed, or non-HTTP(S) upstreams return `{ status: "unknown" }`
+ * instead of pretending to match a rule or fallback.
+ */
+export function resolveEgressPreview(
+  upstreamUrl: string | undefined,
+  routing: NetworkRoutingConfig,
+): EgressPreviewMatch {
+  const raw = (upstreamUrl ?? "").trim();
+  if (!raw) return { status: "unknown" };
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { status: "unknown" };
   }
-  return h === p;
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+    return { status: "unknown" };
+  }
+  const route = resolveEgressRoute(parsed.href, routing);
+  return {
+    status: "matched",
+    nodeId: route.nodeId || routing.defaultNodeId || PROXY_NODE_SYSTEM,
+    reason: route.reason,
+    ...(route.ruleId ? { ruleId: route.ruleId } : {}),
+    ...(route.ruleLabel ? { ruleLabel: route.ruleLabel } : {}),
+  };
 }
 
-export function resolveMatchedEgressNode(host: string | undefined, routing: NetworkRoutingConfig): {
-  nodeId: string;
-  ruleLabel?: string;
-} {
-  const h = (host ?? "").trim().toLowerCase();
-  if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]") {
-    return { nodeId: PROXY_NODE_DIRECT, ruleLabel: gt("gate.net.loopback") };
-  }
-  if (h) {
-    for (const rule of routing.rules) {
-      if (rule.enabled === false) continue;
-      if (rule.domains.some((d) => matchHostAgainstDomain(h, d))) {
-        return { nodeId: rule.nodeId || routing.defaultNodeId || PROXY_NODE_SYSTEM, ruleLabel: rule.label };
-      }
+export function isProxyNodeDisabled(nodeId: string | undefined, nodes: readonly ProxyNode[]): boolean {
+  if (!nodeId || nodeId === PROXY_NODE_DIRECT || nodeId === PROXY_NODE_SYSTEM) return false;
+  return nodes.find((n) => n.id === nodeId)?.enabled === false;
+}
+
+export function buildEgressNodeSelectOptions(
+  nodes: readonly ProxyNode[],
+  currentNodeId?: string,
+): Array<{ value: string; label: string; disabled?: boolean }> {
+  const options: Array<{ value: string; label: string; disabled?: boolean }> = [
+    { value: PROXY_NODE_DIRECT, label: gt("gate.net.direct") },
+    { value: PROXY_NODE_SYSTEM, label: gt("gate.net.system") },
+    ...nodes
+      .filter((n) => n.enabled !== false)
+      .map((n) => ({
+        value: n.id,
+        label: formatProxyNodeSelectLabel(n),
+      })),
+  ];
+  if (currentNodeId && currentNodeId !== PROXY_NODE_DIRECT && currentNodeId !== PROXY_NODE_SYSTEM) {
+    const current = nodes.find((n) => n.id === currentNodeId);
+    if (current && current.enabled === false) {
+      options.push({
+        value: current.id,
+        label: gt("gate.proxyTab.optDisabledNode", { label: formatProxyNodeSelectLabel(current) }),
+        disabled: true,
+      });
     }
   }
-  return { nodeId: routing.defaultNodeId || PROXY_NODE_SYSTEM };
+  return options;
+}
+
+export function formatDisabledNodeSaveError(err: unknown, nodes: readonly ProxyNode[]): string | null {
+  if (!err || typeof err !== "object") return null;
+  const rec = err as {
+    message?: unknown;
+    details?: { nodeId?: unknown };
+    data?: { details?: { nodeId?: unknown }; nodeId?: unknown };
+    cause?: { message?: unknown; details?: { nodeId?: unknown } };
+  };
+  const msg = typeof rec.message === "string"
+    ? rec.message
+    : typeof rec.cause?.message === "string"
+      ? rec.cause.message
+      : "";
+  const rawNodeId =
+    rec.details?.nodeId ?? rec.data?.details?.nodeId ?? rec.data?.nodeId ?? rec.cause?.details?.nodeId;
+  const nodeId = typeof rawNodeId === "string" && rawNodeId.trim() ? rawNodeId.trim() : undefined;
+  const isDisabledRouteErr = /disabled proxy node/i.test(msg) || Boolean(nodeId && isProxyNodeDisabled(nodeId, nodes));
+  if (!isDisabledRouteErr) return null;
+  const matched = nodeId ? nodes.find((n) => n.id === nodeId) : undefined;
+  return gt("gate.proxyTab.err.disabledNodeSave", { name: matched?.name || nodeId || "" });
 }
 
 export type PendingNodeAuthEntry = { username?: string; password?: string; uuid?: string } | null;
+
+/** Canonical signature of a proxy node's connection parameters (excludes cosmetic name/tags). */
+export function proxyNodeConnectionSignature(
+  node: Pick<ProxyNode, "protocol" | "host" | "port" | "hasAuth" | "enabled" | "xray">,
+): string {
+  return JSON.stringify([
+    node.protocol,
+    node.host,
+    node.port,
+    Boolean(node.hasAuth),
+    node.enabled !== false,
+    node.xray ?? null,
+  ]);
+}
+
+/** Fingerprint combining a node's connection parameters and any staged pending credential edit/clear. */
+export function proxyNodeProbeFingerprint(
+  node: Pick<ProxyNode, "id" | "protocol" | "host" | "port" | "hasAuth" | "enabled" | "xray">,
+  pendingNodeAuth: Readonly<Record<string, PendingNodeAuthEntry>>,
+): string {
+  const authTag = Object.hasOwn(pendingNodeAuth, node.id)
+    ? JSON.stringify(pendingNodeAuth[node.id])
+    : "clean";
+  return `${proxyNodeConnectionSignature(node)}|${authTag}`;
+}
+
+/**
+ * Shared probeability predicate for both single-node and batch latency probes:
+ * a node can only be probed when it exists in `savedNodes`, its connection parameters
+ * match the saved configuration, and it has no pending credential update/clear.
+ */
+export function isProxyNodeProbeable(
+  draftNode: ProxyNode,
+  savedNodes: readonly ProxyNode[],
+  pendingNodeAuth: Readonly<Record<string, PendingNodeAuthEntry>>,
+): boolean {
+  if (Object.hasOwn(pendingNodeAuth, draftNode.id)) return false;
+  const saved = savedNodes.find((n) => n.id === draftNode.id);
+  if (!saved) return false;
+  return proxyNodeConnectionSignature(draftNode) === proxyNodeConnectionSignature(saved);
+}
 
 /**
  * Builds the `NetworkRoutingConfig` payload for `gateway.network.routing.save`,

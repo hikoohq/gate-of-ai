@@ -15,8 +15,9 @@ import {
   PROXY_NODE_DIRECT,
   PROXY_NODE_SYSTEM,
   formatProxyNodeSelectLabel,
+  localizeEgressPresetLabel,
   proxyNodeLabel,
-  resolveMatchedEgressNode,
+  resolveEgressPreview,
   splitProxyUrlCredentials,
   type NetworkRoutingConfig,
 } from "../network-types.js";
@@ -61,19 +62,29 @@ export function GatewayProxySection({
     return bridge.invoke<RevealProxyAuthResult>("gateways.secret.reveal", { id: selectedId, kind: "proxy" });
   }, [bridge, selectedId]);
 
-  const upstreamHost = useMemo(() => {
-    try {
-      return draft.upstreamUrl.trim() ? new URL(draft.upstreamUrl.trim()).hostname : undefined;
-    } catch {
-      return undefined;
-    }
-  }, [draft.upstreamUrl]);
-
-  const matchedRule = useMemo(
-    () => resolveMatchedEgressNode(upstreamHost, routing),
-    [locale, routing, upstreamHost],
+  const matchedPreview = useMemo(
+    () => resolveEgressPreview(draft.upstreamUrl, routing),
+    [draft.upstreamUrl, routing],
   );
-  const matchedNodeText = proxyNodeLabel(matchedRule.nodeId, routing.nodes);
+  const defaultModeHint = useMemo(() => {
+    void locale;
+    if (matchedPreview.status === "unknown") {
+      return gt("gate.proxySec.hintUnknownUpstream");
+    }
+    const matchedNodeText = proxyNodeLabel(matchedPreview.nodeId, routing.nodes);
+    if (matchedPreview.reason === "loopback") {
+      return gt("gate.proxySec.hintMatched", { rule: gt("gate.net.loopback"), node: matchedNodeText });
+    }
+    if (matchedPreview.reason === "rule") {
+      const ruleText = matchedPreview.ruleId
+        ? localizeEgressPresetLabel(matchedPreview.ruleId, matchedPreview.ruleLabel || matchedPreview.ruleId)
+        : matchedPreview.ruleLabel;
+      if (ruleText) {
+        return gt("gate.proxySec.hintMatched", { rule: ruleText, node: matchedNodeText });
+      }
+    }
+    return gt("gate.proxySec.hintFallback", { node: matchedNodeText });
+  }, [locale, matchedPreview, routing.nodes]);
 
   const selectValue =
     draft.proxyMode === "direct"
@@ -97,10 +108,17 @@ export function GatewayProxySection({
         })),
     ];
     if (draft.proxyMode === "node" && draft.proxyNodeId && draft.proxyNodeId !== PROXY_NODE_SYSTEM && draft.proxyNodeId !== PROXY_NODE_DIRECT) {
-      if (!routing.nodes.some((n) => n.id === draft.proxyNodeId)) {
+      const matchedNode = routing.nodes.find((n) => n.id === draft.proxyNodeId);
+      if (!matchedNode) {
         list.push({
           value: `${NODE_PREFIX}${draft.proxyNodeId}`,
           label: gt("gate.proxySec.optDeleted", { id: draft.proxyNodeId }),
+        });
+      } else if (matchedNode.enabled === false) {
+        list.push({
+          value: `${NODE_PREFIX}${matchedNode.id}`,
+          label: gt("gate.proxySec.optDisabled", { name: matchedNode.name }),
+          disabled: true,
         });
       }
     }
@@ -148,13 +166,7 @@ export function GatewayProxySection({
         <Field
           label={gt("gate.proxySec.nodeLabel")}
           htmlFor={`${idPrefix}-proxy-node`}
-          hint={
-            draft.proxyMode === "default"
-              ? matchedRule.ruleLabel
-                ? gt("gate.proxySec.hintMatched", { rule: matchedRule.ruleLabel, node: matchedNodeText })
-                : gt("gate.proxySec.hintFallback", { node: matchedNodeText })
-              : gt("gate.proxySec.hintPinned")
-          }
+          hint={draft.proxyMode === "default" ? defaultModeHint : gt("gate.proxySec.hintPinned")}
         >
           <div className="gate-inline-select-row">
             <Select

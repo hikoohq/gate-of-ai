@@ -17,6 +17,7 @@ export interface ProxyNodeProbeState {
 
 export interface ProxyNodeRowActions {
   probe: (nodeId: string) => void;
+  enable?: (nodeId: string) => void;
   edit: (node: ProxyNode, opener: HTMLElement) => void;
   remove: (node: ProxyNode) => void;
 }
@@ -26,6 +27,7 @@ interface ProxyNodeRowProps {
   tags?: readonly string[];
   probe?: ProxyNodeProbeState;
   saved: boolean;
+  probeDisabledTitle?: string;
   probingAll: boolean;
   locked: boolean;
   /** Always the newest handlers; the ref itself never changes, so one probe result redraws one row. */
@@ -59,6 +61,7 @@ export const ProxyNodeRow = memo(function ProxyNodeRow({
   tags,
   probe,
   saved,
+  probeDisabledTitle,
   probingAll,
   locked,
   actions,
@@ -66,11 +69,13 @@ export const ProxyNodeRow = memo(function ProxyNodeRow({
   useUiLocale();
   const protoBadge = formatProxyProtocolBadge(node);
   const xraySummary = formatProxyXraySummary(node);
+  const isDisabled = node.enabled === false;
   return (
-    <div className="gate-node-row">
+    <div className={`gate-node-row${isDisabled ? " is-disabled" : ""}`}>
       <div className="gate-node-main">
         <div className="gate-node-title">
           <strong className="gate-node-name">{node.name}</strong>
+          {isDisabled && <StatusBadge tone="idle">{gt("gate.proxyTab.nodeDisabledBadge")}</StatusBadge>}
           {protoBadge && (
             <span className="gate-badge gate-badge--encrypted">{protoBadge}</span>
           )}
@@ -98,6 +103,18 @@ export const ProxyNodeRow = memo(function ProxyNodeRow({
         )}
       </div>
       <div className="gate-node-actions">
+        {isDisabled && (
+          <Button
+            size="small"
+            variant="primary"
+            data-action="enable-proxy-node"
+            data-node-id={node.id}
+            disabled={locked}
+            onClick={() => actions.current?.enable?.(node.id)}
+          >
+            {gt("gate.proxyTab.enableNodeBtn")}
+          </Button>
+        )}
         <Button
           size="small"
           variant="quiet"
@@ -105,7 +122,7 @@ export const ProxyNodeRow = memo(function ProxyNodeRow({
           data-node-id={node.id}
           disabled={!saved || probingAll || Boolean(probe?.busy)}
           aria-busy={Boolean(probe?.busy) || undefined}
-          title={!saved ? gt("gate.proxyTab.probeNeedSave") : undefined}
+          title={!saved ? (probeDisabledTitle || gt("gate.proxyTab.probeNeedSave")) : undefined}
           onClick={() => actions.current?.probe(node.id)}
         >
           {probe?.busy ? gt("gate.proxyTab.probing") : gt("gate.proxyTab.probeBtn")}
