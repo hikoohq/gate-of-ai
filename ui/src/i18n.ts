@@ -546,6 +546,10 @@ export const GATE_MESSAGES = {
   "gate.adapter.cap.modelsManual": { "zh-CN": "手动填写模型", en: "Manual Models" },
   "gate.adapter.cap.regionLabel": { "zh-CN": "官方区域端点", en: "Official Regions" },
   "gate.adapter.cap.regionHint": { "zh-CN": "切换区域会自动同步当前协议的官方接口地址", en: "Switching region syncs the official URL for the selected protocol" },
+  "gate.region.dashscope.cnBeijing": { "zh-CN": "国内北京", en: "China (Beijing)" },
+  "gate.region.dashscope.sg": { "zh-CN": "国际新加坡", en: "Singapore" },
+  "gate.region.dashscope.us": { "zh-CN": "美区弗吉尼亚", en: "US (Virginia)" },
+  "gate.region.dashscope.hk": { "zh-CN": "中国香港", en: "Hong Kong" },
   "gate.region.dashscopeHk.label": { "zh-CN": "中国香港业务空间 ID", en: "Hong Kong Workspace ID" },
   "gate.region.dashscopeHk.placeholder": { "zh-CN": "例如 ws-xxxxxxxx", en: "e.g. ws-xxxxxxxx" },
   "gate.region.dashscopeHk.apply": { "zh-CN": "应用香港地址", en: "Apply HK URLs" },
@@ -554,12 +558,12 @@ export const GATE_MESSAGES = {
     en: "DashScope Hong Kong requires a valid Workspace ID before applying URLs; it will not auto-enable or send requests without one.",
   },
   "gate.region.dashscopeHk.invalid": {
-    "zh-CN": "业务空间 ID 仅支持单段字母、数字与连字符（首尾须为字母或数字）。",
-    en: "Workspace ID must be a single DNS label using letters, digits, and hyphens.",
+    "zh-CN": "业务空间 ID 仅能包含字母、数字和连字符（-），不含空格或点号，且首尾须为字母或数字，例如 ws-xxxxxxxx。",
+    en: "Workspace ID can only use letters, digits, and hyphens (-) with no spaces or dots, starting and ending with a letter or digit (e.g. ws-xxxxxxxx).",
   },
   "gate.region.dashscopeHk.preview": {
-    "zh-CN": "将写入 {host}（Chat/Responses → /compatible-mode/v1 · Anthropic → /apps/anthropic）",
-    en: "Applies {host} (Chat/Responses → /compatible-mode/v1 · Anthropic → /apps/anthropic)",
+    "zh-CN": "将写入 {host}",
+    en: "Will apply {host}",
   },
   "gate.adapter.cap.console": { "zh-CN": "官方控制台", en: "Console" },
 

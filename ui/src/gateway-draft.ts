@@ -40,12 +40,28 @@ const LOCALIZED_PRESET_ADAPTER_KEYS: Readonly<Record<string, GateMessageKey>> = 
   vllm: "gate.preset.vllm",
 };
 
+const LOCALIZED_PRESET_REGION_KEYS: Readonly<Record<string, GateMessageKey>> = {
+  "dashscope:cn-beijing": "gate.region.dashscope.cnBeijing",
+  "dashscope:sg": "gate.region.dashscope.sg",
+  "dashscope:us": "gate.region.dashscope.us",
+  "dashscope:hk": "gate.region.dashscope.hk",
+};
+
 export function formatProviderAdapterDisplayName(
   adapter: Pick<ProviderAdapterInfo, "id" | "name" | "source">,
 ): string {
   if (adapter.source === "local") return adapter.name;
   const key = LOCALIZED_PRESET_ADAPTER_KEYS[adapter.id];
   return key ? gt(key) : adapter.name;
+}
+
+export function formatProviderRegionLabel(
+  adapter: Pick<ProviderAdapterInfo, "id" | "source"> | undefined,
+  region: Pick<ProviderRegionalEndpoint, "id" | "label">,
+): string {
+  if (!adapter || adapter.source === "local") return region.label;
+  const key = LOCALIZED_PRESET_REGION_KEYS[`${adapter.id}:${region.id}`];
+  return key ? gt(key) : region.label;
 }
 
 export interface HeaderRow { key: string; value: string }
@@ -293,13 +309,22 @@ export function ensureProtocolEndpointEnabledForModel(
     return { draft, newlyEnabled: false };
   }
   let nextUrl = cur.upstreamUrl;
-  if (!nextUrl.trim() && adapter && draft.authMode !== "subscription") {
-    const region = matchAdapterRegion(adapter, draft.upstreamUrl);
-    const workspaceId = extractDashscopeHkWorkspaceIdFromDraft(draft);
-    if (needsDashscopeHkWorkspaceId(adapter, region?.id) && !workspaceId) {
+  if (adapter && draft.authMode !== "subscription") {
+    if (draft.pendingRegionId === "hk" && needsDashscopeHkWorkspaceId(adapter, "hk")) {
       return { draft, newlyEnabled: false };
     }
-    nextUrl = resolveAdapterEndpointUrl(adapter, protocol, region?.id, workspaceId) ?? "";
+    const trimmedCur = nextUrl.trim();
+    const shouldSyncOfficial =
+      !trimmedCur ||
+      (isKnownOfficialAdapterUrl(adapter, trimmedCur) && isKnownOfficialAdapterUrl(adapter, draft.upstreamUrl));
+    if (shouldSyncOfficial) {
+      const region = matchAdapterRegion(adapter, draft.upstreamUrl);
+      const workspaceId = extractDashscopeHkWorkspaceIdFromDraft(draft);
+      if (needsDashscopeHkWorkspaceId(adapter, region?.id) && !workspaceId) {
+        return { draft, newlyEnabled: false };
+      }
+      nextUrl = resolveAdapterEndpointUrl(adapter, protocol, region?.id, workspaceId) ?? "";
+    }
   }
   const withEndpoint = updateProtocolEndpointDraft(draft, protocol, (ep) => ({
     ...ep,
@@ -526,6 +551,7 @@ export interface GatewayDraft {
   adapter: string;
   protocol: GatewayProtocol;
   upstreamUrl: string;
+  pendingRegionId?: string;
   timeoutMs: string;
   authMode: GatewayAuthMode;
   subscriptionTarget: string;
@@ -639,12 +665,23 @@ export interface ProviderEndpointUrlValidationError {
  * the first offending field error or `null` when valid.
  */
 export function validateProviderEndpointsForSave(
-  draft: Pick<GatewayDraft, "entryKind" | "authMode" | "protocol" | "endpoints"> & { adapter?: string },
+  draft: Pick<GatewayDraft, "entryKind" | "authMode" | "protocol" | "endpoints"> & {
+    adapter?: string;
+    pendingRegionId?: string;
+  },
 ): ProviderEndpointUrlValidationError | null {
   if (draft.entryKind === "group" || draft.entryKind === "external") return null;
   if (draft.authMode === "subscription") return null;
   const enabled = getDraftEnabledProtocols(draft);
   const checkDashscopeHk = draft.adapter === undefined || draft.adapter === "dashscope";
+  if (checkDashscopeHk && draft.pendingRegionId === "hk") {
+    const protoLabel = PROTOCOL_SHORT[draft.protocol] ?? draft.protocol;
+    return {
+      protocol: draft.protocol,
+      code: "dashscope_hk_workspace_required",
+      message: gt("gate.proto.dashscopeHkWorkspaceErr", { proto: protoLabel }),
+    };
+  }
   for (const proto of enabled) {
     const raw = draft.endpoints[proto]?.upstreamUrl?.trim() ?? "";
     const protoLabel = PROTOCOL_SHORT[proto] ?? proto;
@@ -891,7 +928,11 @@ export function updateProtocolEndpointDraft(
     ...draft,
     endpoints: { ...draft.endpoints, [protocol]: updated },
   };
-  return syncDraftPrimaryFields(next);
+  const synced = syncDraftPrimaryFields(next);
+  if (synced.pendingRegionId === "hk" && extractDashscopeHkWorkspaceIdFromDraft(synced)) {
+    return { ...synced, pendingRegionId: undefined };
+  }
+  return synced;
 }
 
 export function setPrimaryProtocolDraft(draft: GatewayDraft, nextPrimary: GatewayProtocol): GatewayDraft {
@@ -918,10 +959,16 @@ export function toggleProtocolEndpointDraft(
   if (enabled) {
     const cur = draft.endpoints[protocol] ?? createEmptyEndpointDraft(false);
     let nextUrl = cur.upstreamUrl;
-    if (!nextUrl.trim() && adapter && draft.authMode !== "subscription") {
-      const region = matchAdapterRegion(adapter, draft.upstreamUrl);
-      const workspaceId = extractDashscopeHkWorkspaceIdFromDraft(draft);
-      nextUrl = resolveAdapterEndpointUrl(adapter, protocol, region?.id, workspaceId) ?? "";
+    if (adapter && draft.authMode !== "subscription") {
+      const trimmedCur = nextUrl.trim();
+      const shouldSyncOfficial =
+        !trimmedCur ||
+        (isKnownOfficialAdapterUrl(adapter, trimmedCur) && isKnownOfficialAdapterUrl(adapter, draft.upstreamUrl));
+      if (shouldSyncOfficial) {
+        const region = matchAdapterRegion(adapter, draft.upstreamUrl);
+        const workspaceId = extractDashscopeHkWorkspaceIdFromDraft(draft);
+        nextUrl = resolveAdapterEndpointUrl(adapter, protocol, region?.id, workspaceId) ?? "";
+      }
     }
     const withEndpoint = updateProtocolEndpointDraft(draft, protocol, (ep) => ({
       ...ep,
@@ -962,10 +1009,10 @@ export function applyRegionToDraft(
   if (!region) return draft;
   const needsHkWorkspace = needsDashscopeHkWorkspaceId(adapter, region.id);
   const workspaceId = needsHkWorkspace
-    ? (options?.workspaceId?.trim() || extractDashscopeHkWorkspaceIdFromDraft(draft))
+    ? (options?.workspaceId !== undefined ? options.workspaceId.trim() : extractDashscopeHkWorkspaceIdFromDraft(draft))
     : undefined;
   if (needsHkWorkspace && (!workspaceId || !isValidDashscopeWorkspaceId(workspaceId))) {
-    return draft;
+    return draft.pendingRegionId === region.id ? draft : { ...draft, pendingRegionId: region.id };
   }
   const nextEndpoints: ProtocolEndpointsDraftMap = { ...draft.endpoints };
   for (const proto of GATEWAY_PROTOCOL_ORDER) {
@@ -979,7 +1026,7 @@ export function applyRegionToDraft(
       }
     }
   }
-  return syncDraftPrimaryFields({ ...draft, endpoints: nextEndpoints });
+  return syncDraftPrimaryFields({ ...draft, pendingRegionId: undefined, endpoints: nextEndpoints });
 }
 
 export function isGatewaySectionDirty(
@@ -1022,6 +1069,7 @@ export function isGatewaySectionDirty(
       return (
         draft.protocol !== base.protocol ||
         draft.upstreamUrl !== base.upstreamUrl ||
+        draft.pendingRegionId !== base.pendingRegionId ||
         draft.defaultModel !== base.defaultModel ||
         JSON.stringify(draft.models) !== JSON.stringify(base.models) ||
         JSON.stringify(draft.endpoints) !== JSON.stringify(base.endpoints)
@@ -1150,6 +1198,7 @@ export function copyGatewaySection(
         ...target,
         protocol: source.protocol,
         upstreamUrl: source.upstreamUrl,
+        pendingRegionId: source.pendingRegionId,
         defaultModel: source.defaultModel,
         models: source.models,
         endpoints: source.endpoints,
@@ -2028,6 +2077,7 @@ export function applyAdapterPresetToDraft(
   const fromPresetWall = Boolean(options?.fromPresetWall);
   const next: GatewayDraft = {
     ...draft,
+    pendingRegionId: undefined,
     endpoints: {
       "openai-chat": { ...draft.endpoints["openai-chat"] },
       "openai-responses": { ...draft.endpoints["openai-responses"] },
@@ -2256,6 +2306,7 @@ export function applySubscriptionTargetToDraft(
     authMode: "subscription",
     subscriptionTarget: target.targetId,
     adapter: "",
+    pendingRegionId: undefined,
     apiKey: "",
     clearApiKey: false,
     authHeader: "",

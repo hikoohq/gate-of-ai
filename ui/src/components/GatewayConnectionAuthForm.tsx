@@ -25,6 +25,7 @@ import {
   classifyProviderAuthProfile,
   errorText,
   extractDashscopeHkWorkspaceIdFromDraft,
+  formatProviderRegionLabel,
   hasCustomAuthHeaderConfig,
   isDashscopeHkMaasUrl,
   isOpenRouterOfficialUrl,
@@ -71,6 +72,7 @@ export interface GatewayConnectionAuthFormProps {
   showIdEmptyError?: boolean;
   idResetKey?: string | number;
   timeoutError?: string;
+  showHkWorkspaceError?: boolean;
   subscriptionTargets: readonly SubscriptionTargetInfo[];
   subscriptionStatus: GatewayAuthStatus | null;
   subscriptionLoading: boolean;
@@ -102,6 +104,7 @@ export function GatewayConnectionAuthForm({
   showIdEmptyError = false,
   idResetKey,
   timeoutError,
+  showHkWorkspaceError = false,
   subscriptionTargets,
   subscriptionStatus,
   subscriptionLoading,
@@ -132,7 +135,6 @@ export function GatewayConnectionAuthForm({
   const [revealingMgmtKey, setRevealingMgmtKey] = useState(false);
   const [copiedMgmtKey, setCopiedMgmtKey] = useState(false);
   const [advHeadersOpen, setAdvHeadersOpen] = useState(() => hasCustomAuthHeaderConfig(draft));
-  const [hkRegionPending, setHkRegionPending] = useState(false);
   const [hkWorkspaceInput, setHkWorkspaceInput] = useState(() => extractDashscopeHkWorkspaceIdFromDraft(draft) ?? "");
   const hkWorkspaceInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -275,16 +277,15 @@ export function GatewayConnectionAuthForm({
   );
 
   const draftHkWorkspaceId = extractDashscopeHkWorkspaceIdFromDraft(draft);
+  const hkRegionPending = draft.pendingRegionId === "hk";
 
   useEffect(() => {
-    setHkRegionPending(false);
     setHkWorkspaceInput(draftHkWorkspaceId ?? "");
   }, [selected?.id, creating, draft.adapter]);
 
   useEffect(() => {
     if (draftHkWorkspaceId) {
       setHkWorkspaceInput(draftHkWorkspaceId);
-      setHkRegionPending(false);
     }
   }, [draftHkWorkspaceId]);
 
@@ -300,9 +301,10 @@ export function GatewayConnectionAuthForm({
     (hkRegionPending || Boolean(draftHkWorkspaceId) || isDashscopeHkMaasUrl(draft.upstreamUrl));
   const trimmedHkWorkspace = hkWorkspaceInput.trim();
   const hkWorkspaceValid = isValidDashscopeWorkspaceId(trimmedHkWorkspace);
+  const hkWorkspaceHasError =
+    Boolean(trimmedHkWorkspace && !hkWorkspaceValid) || Boolean(hkRegionPending && showHkWorkspaceError);
   const applyDashscopeHkWorkspace = (workspaceId: string) => {
     if (!selectedAdapter || !isValidDashscopeWorkspaceId(workspaceId)) return;
-    setHkRegionPending(false);
     onDraftChange(
       (prev) => applyRegionToDraft(prev, selectedAdapter, "hk", { workspaceId }),
       { invalidateTest: true },
@@ -828,13 +830,14 @@ export function GatewayConnectionAuthForm({
                   {selectedAdapter.regionalEndpoints.map((region) => {
                     const isHkNeedsWs = needsDashscopeHkWorkspaceId(selectedAdapter, region.id);
                     const isActive = isHkNeedsWs ? (hkRegionPending || activeRegion?.id === region.id) : (!hkRegionPending && activeRegion?.id === region.id);
+                    const regionLabel = formatProviderRegionLabel(selectedAdapter, region);
                     const targetUrl = resolveAdapterEndpointUrl(
                       selectedAdapter,
                       draft.protocol,
                       region.id,
                       isHkNeedsWs ? (trimmedHkWorkspace || draftHkWorkspaceId) : undefined,
                     );
-                    const pillTitle = targetUrl ? `${region.label} · ${targetUrl}` : region.label;
+                    const pillTitle = targetUrl ? `${regionLabel} · ${targetUrl}` : regionLabel;
                     return (
                       <button
                         key={region.id}
@@ -851,19 +854,21 @@ export function GatewayConnectionAuthForm({
                             if (readyWs) {
                               applyDashscopeHkWorkspace(readyWs);
                             } else {
-                              setHkRegionPending(true);
+                              onDraftChange(
+                                (prev) => applyRegionToDraft(prev, selectedAdapter, "hk"),
+                                { invalidateTest: true },
+                              );
                               queueMicrotask(() => hkWorkspaceInputRef.current?.focus());
                             }
                             return;
                           }
-                          setHkRegionPending(false);
                           onDraftChange(
                             (prev) => applyRegionToDraft(prev, selectedAdapter, region.id),
                             { invalidateTest: true },
                           );
                         }}
                       >
-                        {region.label}
+                        {regionLabel}
                       </button>
                     );
                   })}
@@ -873,17 +878,17 @@ export function GatewayConnectionAuthForm({
               {showDashscopeHkWorkspace && (
                 <div className="gate-region-workspace" data-region-workspace="dashscope-hk">
                   <div className="gate-region-workspace-row">
-                    <label className="gate-region-label" htmlFor={`${idPrefix}-hk-workspace`}>
+                    <label className="gate-region-label" htmlFor="gate-dashscope-hk-workspace">
                       {gt("gate.region.dashscopeHk.label")}
                     </label>
                     <input
                       ref={hkWorkspaceInputRef}
-                      id={`${idPrefix}-hk-workspace`}
+                      id="gate-dashscope-hk-workspace"
                       name="dashscopeHkWorkspaceId"
                       className="sp-input sp-input--mono gate-region-workspace-input"
                       value={hkWorkspaceInput}
                       placeholder={gt("gate.region.dashscopeHk.placeholder")}
-                      aria-invalid={trimmedHkWorkspace && !hkWorkspaceValid ? "true" : undefined}
+                      aria-invalid={hkWorkspaceHasError ? "true" : undefined}
                       onChange={(event) => setHkWorkspaceInput(event.target.value)}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" && hkWorkspaceValid) {
@@ -903,7 +908,7 @@ export function GatewayConnectionAuthForm({
                       {gt("gate.region.dashscopeHk.apply")}
                     </Button>
                   </div>
-                  <p className={`gate-region-workspace-note${trimmedHkWorkspace && !hkWorkspaceValid ? " is-error" : ""}`}>
+                  <p className={`gate-region-workspace-note${hkWorkspaceHasError ? " is-error" : ""}`}>
                     {trimmedHkWorkspace && !hkWorkspaceValid
                       ? gt("gate.region.dashscopeHk.invalid")
                       : hkWorkspaceValid

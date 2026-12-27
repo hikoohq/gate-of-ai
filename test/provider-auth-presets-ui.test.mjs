@@ -516,4 +516,38 @@ test("W10-27: DashScope HK requires valid workspace ID before auto-configuring, 
   assert.equal(mod.validateProviderEndpointsForSave(legacyChat), null);
   assert.equal(mod.validateProviderEndpointsForSave(proxyChat), null);
   assert.equal(mod.validateProviderEndpointsForSave(beijing), null);
+
+  // F-1 (BULL-1 + UX-S1): pending HK blocks test/save until valid ID applied, and clears cleanly on apply or revert.
+  assert.equal(hkNoWs.pendingRegionId, "hk");
+  assert.equal(mod.validateProviderEndpointsForSave(hkNoWs)?.code, "dashscope_hk_workspace_required");
+  const hkBadWs = mod.applyRegionToDraft(beijing, dashscope, "hk", { workspaceId: "bad workspace!" });
+  assert.equal(hkBadWs.pendingRegionId, "hk");
+  assert.equal(mod.validateProviderEndpointsForSave(hkBadWs)?.code, "dashscope_hk_workspace_required");
+  const hkApplied = mod.applyRegionToDraft(hkNoWs, dashscope, "hk", { workspaceId: "ws-demo123" });
+  assert.equal(hkApplied.pendingRegionId, undefined);
+  assert.equal(hkApplied.upstreamUrl, "https://ws-demo123.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1");
+  assert.equal(mod.validateProviderEndpointsForSave(hkApplied), null);
+  const reverted = mod.applyRegionToDraft(hkNoWs, dashscope, "cn-beijing");
+  assert.equal(reverted.pendingRegionId, undefined);
+  assert.equal(reverted.upstreamUrl, "https://dashscope.aliyuncs.com/compatible-mode/v1");
+  assert.equal(mod.validateProviderEndpointsForSave(reverted), null);
+
+  // F-2 (BULL-2): disable -> switch workspace B -> re-enable syncs official URL to B while preserving custom proxy URL.
+  const wsA = mod.toggleProtocolEndpointDraft(
+    mod.applyRegionToDraft(beijing, dashscope, "hk", { workspaceId: "ws-a" }),
+    "anthropic-messages",
+    true,
+    dashscope,
+  );
+  const disabledAnthropic = mod.toggleProtocolEndpointDraft(wsA, "anthropic-messages", false, dashscope);
+  const switchedToB = mod.applyRegionToDraft(disabledAnthropic, dashscope, "hk", { workspaceId: "ws-b" });
+  const reenabledB = mod.toggleProtocolEndpointDraft(switchedToB, "anthropic-messages", true, dashscope);
+  assert.equal(reenabledB.endpoints["anthropic-messages"].upstreamUrl, "https://ws-b.cn-hongkong.maas.aliyuncs.com/apps/anthropic");
+  const customProxyDisabled = mod.updateProtocolEndpointDraft(disabledAnthropic, "anthropic-messages", (ep) => ({
+    ...ep,
+    upstreamUrl: "https://proxy.corp.example/anthropic",
+  }));
+  const proxySwitchedToB = mod.applyRegionToDraft(customProxyDisabled, dashscope, "hk", { workspaceId: "ws-b" });
+  const proxyReenabled = mod.toggleProtocolEndpointDraft(proxySwitchedToB, "anthropic-messages", true, dashscope);
+  assert.equal(proxyReenabled.endpoints["anthropic-messages"].upstreamUrl, "https://proxy.corp.example/anthropic");
 });

@@ -371,15 +371,31 @@ describe("W5-C P0-08 rate_limited vs exhausted presentation separation", () => {
     }
   });
 
-  it("W10-25/26: treats active cooldown on HTTP 402/403/400 as temporary rate_limited with ETA while keeping status=exhausted 402 red", () => {
-    const inFlight402 = { status: "cooldown", consecutiveFailures: 1, lastHttpStatus: 402, cooldownUntil: NOW + 2_000 };
+  it("W10-25/26 & F-7: classifies cooldown by lastErrorCode (rate_limited/quota_exhausted) and keeps 5xx+403/400 outage cooldown distinct", () => {
+    const inFlight402 = {
+      status: "cooldown", consecutiveFailures: 1, lastHttpStatus: 402, lastErrorCode: "UPSTREAM_RATE_LIMITED", cooldownUntil: NOW + 2_000,
+    };
+    const budget403 = {
+      status: "cooldown", consecutiveFailures: 1, lastHttpStatus: 403, lastErrorCode: "UPSTREAM_QUOTA_EXHAUSTED", cooldownUntil: NOW + 60_000,
+    };
+    const daily400 = {
+      status: "cooldown", consecutiveFailures: 1, lastHttpStatus: 400, lastErrorCode: "UPSTREAM_RATE_LIMITED", cooldownUntil: NOW + 60_000,
+    };
+    const outagePlusAuth403 = {
+      status: "cooldown", consecutiveFailures: 2, lastHttpStatus: 403, lastErrorCode: "UPSTREAM_AUTH_ERROR", cooldownUntil: NOW + 60_000,
+    };
+    const outagePlusClient400 = {
+      status: "cooldown", consecutiveFailures: 2, lastHttpStatus: 400, lastErrorCode: "UPSTREAM_HTTP_ERROR", cooldownUntil: NOW + 60_000,
+    };
+    const hard402 = { status: "exhausted", consecutiveFailures: 1, lastHttpStatus: 402 };
     assert.equal(resolveQuotaDisplayState(undefined, inFlight402, NOW), "rate_limited");
     assert.equal(resolveRateLimitRecoveryMs(undefined, inFlight402, NOW), 2_000);
-    const budget403 = { status: "cooldown", consecutiveFailures: 1, lastHttpStatus: 403, cooldownUntil: NOW + 60_000 };
-    const daily400 = { status: "cooldown", consecutiveFailures: 1, lastHttpStatus: 400, cooldownUntil: NOW + 60_000 };
-    const hard402 = { status: "exhausted", consecutiveFailures: 1, lastHttpStatus: 402 };
     assert.equal(resolveQuotaDisplayState(undefined, budget403, NOW), "rate_limited");
     assert.equal(resolveQuotaDisplayState(undefined, daily400, NOW), "rate_limited");
+    assert.equal(isOutageCooldownHealth(outagePlusAuth403, NOW), true);
+    assert.notEqual(resolveQuotaDisplayState(undefined, outagePlusAuth403, NOW), "rate_limited");
+    assert.equal(isOutageCooldownHealth(outagePlusClient400, NOW), true);
+    assert.notEqual(resolveQuotaDisplayState(undefined, outagePlusClient400, NOW), "rate_limited");
     assert.equal(resolveQuotaDisplayState(undefined, hard402, NOW), "exhausted");
   });
 });
