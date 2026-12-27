@@ -1587,6 +1587,26 @@ test("a changed representative window is published as a group quota event", asyn
   assert.deepEqual(published.at(-1), (await quotas(app, ["group"]))[0]);
 });
 
+test("W8-01 an inference 402 blocks events and full reads despite a prior balance 403, until success", async t => {
+  let status = 402;
+  const origin = await http(t, (req, res) => json(res, {}, req.method === "GET" ? 403 : status));
+  const app = await setup(t);
+  const { endpoint } = await app.issue(await app.save("first", openRouter(origin), { apiKey }));
+  const [denied] = await quotas(app, ["first"], true);
+  assert.deepEqual([denied.state, denied.errorKind], ["unknown", "auth"]);
+  const read = async () => (await app.call<GatewayQuotaQueryResult>("gateways.quota.get", {})).snapshots[0];
+  const blocked = nextQuota(app, "first", row => row.state === "exhausted");
+  assert.equal((await post(endpoint)).status, 402);
+  const current = await read();
+  assert.deepEqual([current.state, current.source, current.resetsAt, current.errorKind, current.message],
+    ["exhausted", "runtime-error", undefined, "auth", denied.message]);
+  assert.deepEqual(await blocked, current);
+  status = 200;
+  const recovered = nextQuota(app, "first", row => row.state !== "exhausted");
+  assert.equal((await post(endpoint)).status, 200);
+  assert.deepEqual([(await recovered).errorKind, (await read()).state], [undefined, "unknown"]);
+});
+
 test("upstream throttling preserves queried balances and expires independently of hard quota failure", async (t) => {
   const start = Date.parse("2026-12-01T00:00:00Z");
   t.mock.timers.enable({ apis: ["Date"], now: start });

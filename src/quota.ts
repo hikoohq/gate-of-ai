@@ -657,6 +657,10 @@ export class QuotaTracker {
       (health.status === "healthy" ? header.status === 429 : health.lastHttpStatus !== 429);
     if (rateLimitEnded) this.headerResults.delete(id);
     const cached = this.results.get(id);
+    // A newer inference rejection takes precedence over a cached balance error until recovery.
+    if (health.status === "exhausted" && cached?.errorKind && cached.errorKind !== "transient") {
+      this.results.set(id, { ...runtimeSnapshot(id, health), errorKind: cached.errorKind, message: cached.message });
+    }
     const recovered = health.status === "healthy" &&
       (this.published.get(id)?.state === "exhausted" || cached?.state === "exhausted" || header?.hardLimit);
     if (recovered) {
