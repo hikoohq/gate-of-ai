@@ -181,6 +181,39 @@ test("disabled export Key survives restarts, rejects without recording use, and 
   assert.equal((await models(await base(), apiKey)).status, 200);
 });
 
+test("R5 W4-23 single-key revocation distinguishes durable revocation from a cleanup failure", async t => {
+  const { app, base, create, reveal, list } = await team(t);
+  const { groupId, keyId } = await create(), ref = { groupId, keyId }, token = await reveal(ref);
+  const revoke = () => app.call("gateways.exportKeys.revoke", ref, ui);
+  const fault = "delete:" + `plugins/${PLUGIN_ID}/export-key:${keyId}`;
+  app.rejectedSecrets.add(fault);
+  assert.deepEqual(await revoke(), { revoked: true, cleanupFailed: true });
+  for (const restart of [false, true]) {
+    if (restart) await app.restart();
+    assert.equal((await models(await base(), token)).status, 401);
+    assert.deepEqual(await list(), []);
+    await assert.rejects(reveal(ref), { code: "NOT_FOUND" });
+    await assert.rejects(app.call("gateways.exportKeys.update", { ...ref, enabled: true }, ui), { code: "NOT_FOUND" });
+  }
+  app.rejectedSecrets.delete(fault);
+  assert.deepEqual(await revoke(), { revoked: true });
+  assert.equal(app.secrets.size, 0);
+  assert.deepEqual(await revoke(), { revoked: true });
+});
+
+test("R5 W4-23 failed first persistence cannot report durable revocation", async t => {
+  const { app, create } = await team(t);
+  const { groupId, keyId } = await create();
+  const file = join(app.home, "export-keys.json");
+  await rename(file, file + ".saved");
+  await mkdir(file);
+  try { await assert.rejects(app.call("gateways.exportKeys.revoke", { groupId, keyId }, ui)); }
+  finally {
+    await rmdir(file);
+    await rename(file + ".saved", file);
+  }
+});
+
 test("revoked or deleted group keys stay rejected after restart, including partial Vault cleanup", async t => {
   const { app, base, create, reveal, list } = await team(t);
   const { keyId, groupId } = await create(), ref = { keyId, groupId }, old = await reveal(ref);
@@ -405,4 +438,206 @@ test("port conflicts fall back on startup and hot switching drains only previous
   } finally { finish.release(); }
   assert.deepEqual(await (await pending).json(), { completed: true });
   await assert.rejects(models(old, key));
+});
+
+const virtualRoutes = [
+  { id: "disabled", routes: [{ gatewayId: "engine", enabled: false }] },
+  { id: "hidden", exposed: false, routes: [{ gatewayId: "engine" }] },
+  { id: "usable", routes: [{ gatewayId: "engine", model: "fixture" }] },
+];
+
+test("W4-21 only exposed virtual models with an enabled provider may be used externally", async t => {
+  const { app, create } = await team(t);
+  await app.save("team", group([], { virtualModels: virtualRoutes }));
+  const { groupId, keyId } = await create();
+  const supported = async (modelId: string) => (await app.call<{ status: string }>("gateways.canRunModel",
+    { gatewayId: groupId, modelId }, { callerKind: "plugin", callerId: "hikoo.market", callerPrivileges: ["market"] })).status;
+  const preview = (modelId: string) => app.call("gateways.externalConfig.preview",
+    { client: "workbuddy", groupId, keyId, modelId, protocol: "openai-chat" }, ui);
+  assert.equal(await supported("usable"), "supported");
+  for (const id of ["disabled", "hidden", "missing"]) {
+    assert.equal(await supported(id), "unsupported");
+    await assert.rejects(preview(id), { code: "INVALID_ARGUMENT" });
+  }
+  assert.deepEqual(Object.keys(await app.call<object>("gateways.exportKeys.list", { groupId }, ui)), ["keys"]);
+});
+
+test("W4-21 export model list omits disabled routes even when no valid models remain", async t => {
+  const { app, create, base, reveal } = await team(t);
+  const token = await reveal(await create()), url = await base();
+  const ids = async () => (await (await models(url, token)).json() as { data: { id: string }[] }).data.map(row => row.id);
+  await app.save("team", group([], { virtualModels: virtualRoutes }));
+  assert.deepEqual(await ids(), ["usable"]);
+  await app.save("team", group([], { virtualModels: virtualRoutes.slice(0, 2) }));
+  assert.deepEqual(await ids(), []);
+});
+
+const finishedTopic = PLUGIN_ID + ".exportKeys.probeFinished";
+
+test("W4-25 waiting probe ids are independent and timeouts publish no completion", async t => {
+  const { app, create } = await team(t);
+  const { groupId, keyId } = await create();
+  const finished = t.mock.fn();
+  app.events.on(finishedTopic, finished);
+  const watch = (probeId: string) => app.call("gateways.exportKeys.probe", { groupId, keyId, probeId, timeoutMs: 50 }, ui);
+  const timeout = { connected: false, timedOut: true, keyId };
+  assert.deepEqual(await Promise.all([watch("a"), watch("b")]), [timeout, timeout]);
+  assert.equal(finished.mock.callCount(), 0);
+});
+
+test("R5 W4-25 a hidden default selects the exposed fallback for the probe and the actual request", async t => {
+  const { app, base, create, reveal } = await team(t);
+  const saved = await app.save("team", group([], { virtualModels: virtualRoutes.slice(1), defaultModel: "hidden" }));
+  assert.equal(saved.defaultModel, "hidden");
+  const { groupId, keyId } = await create(), token = await reveal({ groupId, keyId });
+  const url = await base();
+  const results: ExportKeyProbeResult[] = [];
+  app.events.on(finishedTopic, (row: ExportKeyProbeResult) => results.push(row));
+  for (const [modelId, body, status] of [["usable", {}, 200], ["hidden", { model: "hidden" }, 404]] as const) {
+    const [arrival, response] = await Promise.all([
+      app.call<ExportKeyProbeResult>("gateways.exportKeys.probe",
+        { groupId, keyId, modelId, probeId: modelId, protocol: "openai-chat", timeoutMs: 1500 }, ui),
+      fetch(url + "/v1/chat/completions", { method: "POST", headers: auth(token), body: JSON.stringify(body) }),
+    ]);
+    assert.equal(response.status, status);
+    await response.json();
+    assert.deepEqual([arrival.probeId, arrival.model, arrival.phase], [modelId, modelId, "responding"]);
+    assert.deepEqual(results.splice(0).map(row => [row.probeId, row.model, row.phase, row.status, row.connected]),
+      [[modelId, modelId, "completed", status, status === 200]]);
+  }
+});
+
+test("W4-25 concurrent probes match the logical default independently and never expose query data", async t => {
+  const { app, base, create, reveal } = await team(t);
+  await app.save("team", group([], { virtualModels: virtualRoutes, defaultModel: "usable" }));
+  const { groupId, keyId } = await create(), token = await reveal({ groupId, keyId });
+  const url = await base();
+  const watch = (probeId: string) => app.call<ExportKeyProbeResult>("gateways.exportKeys.probe",
+    { groupId, keyId, modelId: "usable", protocol: "openai-chat", timeoutMs: 2000, probeId }, ui);
+  const results: ExportKeyProbeResult[] = [];
+  app.events.on(finishedTopic, (row: ExportKeyProbeResult) => results.push(row));
+  const [a, b, response] = await Promise.all([watch("a"), watch("b"), fetch(url + "/v1/chat/completions?x=private", {
+    method: "POST", headers: auth(token), body: "{}",
+  })]);
+  assert.equal(response.status, 200);
+  await response.json();
+  assert.deepEqual([a.probeId, b.probeId, a.phase, b.phase], ["a", "b", "responding", "responding"]);
+  assert.deepEqual(results.map(row => [row.probeId, row.model, row.phase, row.connected]),
+    [["a", "usable", "completed", true], ["b", "usable", "completed", true]]);
+  assert.ok(results.every(row => row.keyId === keyId && row.protocol === "openai-chat" && row.path === "/v1/chat/completions"));
+  assert.ok(!JSON.stringify(results).includes(token));
+  assert.doesNotMatch(JSON.stringify(results), /private/);
+  await assert.rejects(watch(token), { code: "INVALID_ARGUMENT" });
+});
+
+test("W4-25 an upstream stream error after 200 headers is a failed completion", async t => {
+  const upstream = await http(t, (_req, res) => res.writeHead(200, { "content-type": "text/event-stream" })
+    .end('data: {"error":{"message":"private detail"}}\n\n'));
+  const { app, base, create, reveal } = await team(t, upstream);
+  const { groupId, keyId } = await create(), token = await reveal({ groupId, keyId });
+  const url = await base();
+  const finished = once(app.events, finishedTopic, { signal: AbortSignal.timeout(5000) });
+  const [arrival, response, [event]] = await Promise.all([
+    app.call<ExportKeyProbeResult>("gateways.exportKeys.probe", { groupId, keyId, probeId: "broken", timeoutMs: 2000 }, ui),
+    fetch(url + "/v1/chat/completions", { method: "POST", headers: auth(token), body: '{"model":"fixture","stream":true}' }),
+    finished,
+  ]);
+  assert.equal(arrival.phase, "responding");
+  assert.equal(response.status, 200);
+  assert.deepEqual([event.phase, event.probeId, event.connected, event.status, event.errorKind],
+    ["completed", "broken", false, 200, "upstream"]);
+  assert.doesNotMatch(JSON.stringify(event), /private detail/);
+});
+
+async function probeStream(t: TestContext) {
+  const finish = gate();
+  let requests = 0;
+  const upstream = await http(t, async (_req, res) => {
+    if (++requests > 1) return json(res, { error: "private-upstream-body" }, 429);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write('data: {"choices":[{"delta":{"content":"' + "stream".repeat(300) + '"}}]}\n\n');
+    await finish.ready;
+    res.end("data: [DONE]\n\n");
+  });
+  const { app, base, create, reveal } = await team(t, upstream);
+  t.after(finish.release);
+  const { groupId, keyId } = await create(), ref = { groupId, keyId };
+  const token = await reveal(ref), url = await base();
+  const results: ExportKeyProbeResult[] = [];
+  app.events.on(finishedTopic, (event: ExportKeyProbeResult) => results.push(event));
+  const watch = (probeId?: string, timeoutMs?: number) => app.call<ExportKeyProbeResult>("gateways.exportKeys.probe",
+    { ...ref, ...(probeId && { probeId }), modelId: "fixture", protocol: "openai-chat", timeoutMs }, ui);
+  const send = (signal?: AbortSignal) => fetch(url + "/v1/chat/completions", {
+    method: "POST", headers: auth(token), signal, body: JSON.stringify({ model: "fixture", stream: true, prompt: "private-input" }),
+  });
+  const next = () => once(app.events, finishedTopic, { signal: t.signal }).then(([event]) => event as ExportKeyProbeResult);
+  return { app, token, ref, results, finish, watch, send, next };
+}
+
+test("W4-25 a legacy probe waits for the final response after a timely first request", { timeout: 10_000 }, async t => {
+  const f = await probeStream(t);
+  const started = performance.now();
+  let settled = false;
+  const watching = f.watch(undefined, 1000).then(result => { settled = true; return result; });
+  const stream = await f.send();
+  assert.equal(stream.status, 200);
+  const chunk = await stream.clone().body!.getReader().read();
+  assert.match(new TextDecoder().decode(chunk.value), /data:/);
+  const elapsed = performance.now() - started;
+  t.diagnostic(`HTTP 200 first SSE chunk after ${Math.round(elapsed)} ms (1000 ms deadline)`);
+  assert.ok(elapsed < 1000);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  const settledDuringStream = settled;
+  t.diagnostic(`Probe settled before stream end: ${settledDuringStream}`);
+  f.finish.release();
+  assert.match(await stream.text(), /\[DONE\]/);
+  const observed = await watching;
+  assert.deepEqual([observed.connected, observed.status, observed.errorKind, observed.phase, observed.timedOut],
+    [true, 200, "none", undefined, undefined]);
+  assert.equal(settledDuringStream, false);
+  assert.deepEqual(f.results, []);
+});
+
+test("W4-25 a real stream can outlive the first-request deadline and does not settle a retry", { timeout: 35_000 }, async t => {
+  const f = await probeStream(t);
+  const [arrival, stream] = await Promise.all([f.watch("initial"), f.send()]);
+  assert.deepEqual([arrival.probeId, arrival.phase, arrival.connected, arrival.keyId, arrival.model, arrival.path, arrival.protocol],
+    ["initial", "responding", false, f.ref.keyId, "fixture", "/v1/chat/completions", "openai-chat"]);
+  assert.ok(arrival.observedAt);
+  assert.equal(stream.status, 200);
+  await new Promise(resolve => setTimeout(resolve, 15_100));
+  assert.deepEqual(f.results, []);
+  const retry = f.watch("retry"), completed = f.next();
+  f.finish.release();
+  assert.match(await stream.text(), /\[DONE\]/);
+  const first = await completed;
+  assert.deepEqual([first.probeId, first.phase, first.connected, first.status, first.errorKind], ["initial", "completed", true, 200, "none"]);
+  const limited = f.next();
+  assert.equal((await f.send()).status, 429);
+  assert.equal((await retry).phase, "responding");
+  const second = await limited;
+  assert.deepEqual([second.probeId, second.phase, second.connected, second.status, second.errorKind],
+    ["retry", "completed", false, 429, "rate_limited"]);
+  assert.equal(f.results.length, 2);
+  const detail = JSON.stringify([arrival, ...f.results]);
+  assert.ok(!detail.includes(f.token));
+  assert.doesNotMatch(detail, /private-input|private-upstream-body|streamstream/);
+});
+
+for (const action of ["abort", "revoke"]) test("W4-25 a 200 stream cannot report success after " + action, { timeout: 10_000 }, async t => {
+  const f = await probeStream(t), client = new AbortController();
+  const [arrival, stream] = await Promise.all([f.watch(action, 3000), f.send(client.signal)]);
+  assert.equal(arrival.phase, "responding");
+  assert.equal(stream.status, 200);
+  const completed = f.next();
+  if (action === "abort") client.abort();
+  else {
+    await f.app.call("gateways.exportKeys.revoke", f.ref, ui);
+    f.finish.release();
+  }
+  const final = await completed;
+  assert.deepEqual([final.phase, final.probeId, final.connected, final.timedOut], ["completed", action, false, undefined]);
+  assert.notEqual(final.errorKind, "none");
+  assert.equal(f.results.length, 1);
+  assert.ok(!JSON.stringify(final).includes(f.token));
 });

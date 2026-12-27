@@ -8,7 +8,84 @@ function isZhLocale(): boolean {
   return i18n.get().toLowerCase().startsWith("zh");
 }
 
+export const EXPORT_KEY_PROBE_FINISHED_EVENT = "hikoo.gate-of-ai.exportKeys.probeFinished";
+
 export type { ExportKeyProbeResult };
+
+export interface ExportProbeUiState {
+  status: "idle" | "listening" | "responding" | "completed" | "error";
+  probeId: string | null;
+  result: ExportKeyProbeResult | null;
+}
+
+export const INITIAL_EXPORT_PROBE_STATE: ExportProbeUiState = {
+  status: "idle",
+  probeId: null,
+  result: null,
+};
+
+export function createExportProbeId(): string {
+  return `probe-${crypto.randomUUID()}`;
+}
+
+export function beginExportProbeState(probeId: string): ExportProbeUiState {
+  return { status: "listening", probeId, result: null };
+}
+
+export function applyExportProbeRpcResult(
+  state: ExportProbeUiState,
+  probeId: string,
+  result: ExportKeyProbeResult,
+): { next: ExportProbeUiState; finalized: boolean; responding: boolean } {
+  if (state.probeId !== probeId || state.status === "completed") {
+    return { next: state, finalized: false, responding: false };
+  }
+  if (result.phase === "responding" && !result.connected && !result.timedOut) {
+    return {
+      next: { status: "responding", probeId, result },
+      finalized: false,
+      responding: true,
+    };
+  }
+  return {
+    next: { status: "completed", probeId, result },
+    finalized: true,
+    responding: false,
+  };
+}
+
+export function applyExportProbeFinishedEvent(
+  state: ExportProbeUiState,
+  payload: unknown,
+): { next: ExportProbeUiState; finalized: boolean } {
+  if (!payload || typeof payload !== "object") {
+    return { next: state, finalized: false };
+  }
+  const event = payload as ExportKeyProbeResult;
+  if (typeof event.probeId !== "string" || !event.probeId) {
+    return { next: state, finalized: false };
+  }
+  if (state.probeId !== event.probeId || state.status === "idle" || state.status === "completed") {
+    return { next: state, finalized: false };
+  }
+  return {
+    next: { status: "completed", probeId: state.probeId, result: { ...event, phase: "completed" } },
+    finalized: true,
+  };
+}
+
+export function applyExportProbeRpcError(
+  state: ExportProbeUiState,
+  probeId: string,
+): { next: ExportProbeUiState; errored: boolean } {
+  if (state.probeId !== probeId || state.status === "completed") {
+    return { next: state, errored: false };
+  }
+  return {
+    next: { status: "error", probeId, result: null },
+    errored: true,
+  };
+}
 
 export type ExternalConfigClient = "workbuddy" | "workbuddy-ai" | "codebuddy";
 
@@ -403,7 +480,7 @@ export function formatLoopbackEndpointForProtocol(baseUrl: string, groupProtocol
 }
 
 export interface ProbeStatusPresentation {
-  tone: "ok" | "waiting" | "error" | "idle";
+  tone: "ok" | "working" | "waiting" | "error" | "idle";
   badgeText: string;
   detailText: string;
 }
@@ -413,6 +490,20 @@ export function formatProbeResultPresentation(
   options?: { configSaved?: boolean },
 ): ProbeStatusPresentation {
   const zh = isZhLocale();
+  if (result.phase === "responding" && !result.connected && !result.timedOut) {
+    const parts = [
+      result.path || (result.protocol === "openai-responses" ? "/v1/responses" : result.protocol === "anthropic-messages" ? "/v1/messages" : undefined),
+      result.model,
+    ].filter(Boolean);
+    const suffix = parts.length > 0 ? (zh ? `（${parts.join(" · ")}）` : ` (${parts.join(" · ")})`) : "";
+    return {
+      tone: "working",
+      badgeText: zh ? `已收到请求 · 响应中${suffix}` : `Request Received · Responding${suffix}`,
+      detailText: zh
+        ? `已检测到匹配当前导出 Key 与目标模型的真实回环请求${suffix}，正在等待上游响应完成；长回答不会触发 15 秒首请求超时。`
+        : `Observed a matching loopback request${suffix} and stopped the 15s first-request timer. Waiting for the response to finish.`,
+    };
+  }
   if (result.connected) {
     const parts = [
       result.path || (result.protocol === "openai-responses" ? "/v1/responses" : "/v1/chat/completions"),
@@ -439,6 +530,18 @@ export function formatProbeResultPresentation(
         : saved
           ? "Configuration is saved, but no matching loopback request arrived within 15 seconds. Select the saved model in your external tool, send a test message, and retry the probe."
           : "No matching loopback request arrived within 15 seconds. Complete setup in your external tool, select the target model, send a test message, and retry.",
+    };
+  }
+  const interruptedAfter2xx = result.status !== undefined && result.status >= 200 && result.status < 300;
+  if (interruptedAfter2xx) {
+    return {
+      tone: "error",
+      badgeText: zh ? "响应中断 · 校验未成功" : "Response Interrupted · Incomplete",
+      detailText:
+        result.message ||
+        (zh
+          ? `已收到匹配请求（HTTP ${result.status}），但响应在完成前中断或密钥失效，本次连通校验未成功，请重试探针。`
+          : `Received a matching request (HTTP ${result.status}), but the response was interrupted or invalidated before completion. Connectivity verification did not succeed; please retry.`),
     };
   }
   switch (result.errorKind) {
@@ -532,7 +635,11 @@ export function collectGroupModelIds(
     defaultModel?: string;
     models?: ReadonlyArray<{ id: string }>;
     endpoints?: Partial<Record<GatewayProtocol, ProviderProtocolEndpoint>>;
-    virtualModels?: ReadonlyArray<{ id: string; exposed?: boolean }>;
+    virtualModels?: ReadonlyArray<{
+      id: string;
+      exposed?: boolean;
+      routes?: ReadonlyArray<{ gatewayId: string; model?: string; enabled?: boolean }>;
+    }>;
     routes?: ReadonlyArray<{ gatewayId: string; model?: string; enabled?: boolean }>;
   },
   allGateways: ReadonlyArray<{
@@ -559,8 +666,10 @@ export function collectGroupModelIds(
     defaultModel?: string;
     models?: ReadonlyArray<{ id: string }>;
     endpoints?: Partial<Record<GatewayProtocol, ProviderProtocolEndpoint>>;
-  }) => {
-    for (const m of collectProviderCatalogModelsUi(target)) push(m.id);
+  }): number => {
+    const models = collectProviderCatalogModelsUi(target);
+    for (const m of models) push(m.id);
+    return models.length;
   };
 
   // Provider default single-route model group projection
@@ -569,26 +678,48 @@ export function collectGroupModelIds(
     return out;
   }
 
+  const byId = new Map(allGateways.map((g) => [g.id, g]));
+  const isProviderTarget = (gatewayId: string): boolean => {
+    const target = byId.get(gatewayId);
+    return Boolean(target && target.entryKind !== "group" && target.entryKind !== "external");
+  };
+
   if (group.virtualModels?.length) {
     for (const vm of group.virtualModels) {
-      if (vm.exposed !== false) push(vm.id);
+      if (vm.exposed === false) continue;
+      const hasRoutableProvider = (vm.routes ?? []).some(
+        (route) => route.enabled !== false && isProviderTarget(route.gatewayId),
+      );
+      if (!hasRoutableProvider) continue;
+      push(vm.id);
     }
     return out;
   }
 
-  const byId = new Map(allGateways.map((g) => [g.id, g]));
+  let hasDefaultProvider = false;
   for (const route of group.routes ?? []) {
     if (route.enabled === false) continue;
     const target = byId.get(route.gatewayId);
     if (!target || target.entryKind === "group" || target.entryKind === "external") continue;
     if (route.model) {
+      hasDefaultProvider = true;
       push(route.model);
     } else {
-      pushProviderModels(target);
+      const count = pushProviderModels(target);
+      if (count === 0) hasDefaultProvider = true;
     }
   }
-  push(group.defaultModel);
+  if (hasDefaultProvider) push(group.defaultModel);
   return out;
+}
+
+export function resolveExportDefaultModel(
+  defaultModel: string | undefined,
+  availableModels: readonly string[],
+): string | undefined {
+  const trimmed = defaultModel?.trim();
+  if (trimmed && availableModels.includes(trimmed)) return trimmed;
+  return availableModels[0];
 }
 
 export interface ExternalConfigGuardInput {

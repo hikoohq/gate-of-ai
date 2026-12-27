@@ -24,6 +24,7 @@ import {
   type GatewayListItem,
   type ProviderAdapterInfo,
 } from "../gateway-draft.js";
+import { resolveExportDefaultModel } from "../external-config-model.js";
 import { gt } from "../i18n.js";
 import { DiagnosticsUsageSection, TestResultDialog, type GatewayTestResultView } from "./DiagnosticsUsageSection.js";
 import { GroupExportKeysSection } from "./GroupExportKeysSection.js";
@@ -97,7 +98,7 @@ export function DefaultModelGroupDetail({
   );
   const models = useMemo(() => collectProviderCatalogModels(provider), [provider]);
   const availableModelIds = useMemo(() => models.map((m) => m.id), [models]);
-  const defaultExportModel = provider.defaultModel || availableModelIds[0];
+  const defaultExportModel = resolveExportDefaultModel(provider.defaultModel, availableModelIds);
   const defaultModelNativeProtocols = useMemo(
     () => resolveGroupModelNativeProtocols(provider, allGateways, defaultExportModel),
     [allGateways, defaultExportModel, provider],

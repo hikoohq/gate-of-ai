@@ -6,6 +6,7 @@ import {
   formatProxyHostPort,
   fourPartProtocolValue,
   normalizeDomainPatterns,
+  parseFourPartProxyLine,
   resolveEffectiveDefaultEgressMode,
   splitProxyUrlCredentials,
   type FourPartProtocolOption,
@@ -152,6 +153,27 @@ export function sameNodes(a: readonly ProxyNode[], b: readonly ProxyNode[]): boo
 
 export function applyNodeUrlInputChange(prev: NodeEditorDraft, raw: string): NodeEditorDraft {
   const split = splitProxyUrlCredentials(raw, prev.fourPartProtocol);
+  if (split && (split.username || split.password)) {
+    return {
+      ...prev,
+      url: raw,
+      fourPartDetected: Boolean(split.fourPart),
+    };
+  }
+  const splitProtocol =
+    split?.fourPart && split.protocol === "socks5" ? fourPartProtocolValue("socks5") : split?.protocol;
+  return {
+    ...prev,
+    url: raw,
+    fourPartDetected: false,
+    ...(splitProtocol ? { protocol: splitProtocol } : {}),
+    ...(split?.host ? { host: split.host } : {}),
+    ...(split?.port ? { port: String(split.port) } : {}),
+  };
+}
+
+export function commitNodeUrlCredentials(prev: NodeEditorDraft, raw = prev.url): NodeEditorDraft {
+  const split = splitProxyUrlCredentials(raw, prev.fourPartProtocol);
   const splitProtocol =
     split?.fourPart && split.protocol === "socks5" ? fourPartProtocolValue("socks5") : split?.protocol;
   if (split && (split.username || split.password)) {
@@ -170,12 +192,29 @@ export function applyNodeUrlInputChange(prev: NodeEditorDraft, raw: string): Nod
       fourPartDetected: Boolean(split.fourPart),
     };
   }
+  return raw === prev.url ? prev : applyNodeUrlInputChange(prev, raw);
+}
+
+export function applyFourPartProtocolChange(
+  prev: NodeEditorDraft,
+  nextProto: FourPartProtocolOption,
+): NodeEditorDraft {
+  const nextProtocol = fourPartProtocolValue(nextProto);
+  if (parseFourPartProxyLine(prev.url, nextProto)) {
+    return {
+      ...prev,
+      fourPartProtocol: nextProto,
+      protocol: nextProtocol,
+    };
+  }
+  const nextUrl =
+    prev.host && prev.port
+      ? `${nextProtocol}://${formatProxyHostPort(prev.host, Number(prev.port))}`
+      : prev.url.replace(/^(?:https?|socks5h?):\/\//i, `${nextProtocol}://`);
   return {
     ...prev,
-    url: raw,
-    fourPartDetected: false,
-    ...(splitProtocol ? { protocol: splitProtocol } : {}),
-    ...(split?.host ? { host: split.host } : {}),
-    ...(split?.port ? { port: String(split.port) } : {}),
+    fourPartProtocol: nextProto,
+    protocol: nextProtocol,
+    url: nextUrl,
   };
 }

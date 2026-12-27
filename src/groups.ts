@@ -109,7 +109,9 @@ export function collectGroupModelIds(
   group: Pick<ModelGroupGateway, "defaultModel" | "routes" | "virtualModels">,
   allGateways: readonly Gateway[],
 ): string[] {
-  return collectGroupModels(group, allGateways).map(({ id }) => id);
+  return collectGroupModels(group, allGateways)
+    .filter(model => !group.virtualModels?.length || model.providerId !== undefined)
+    .map(({ id }) => id);
 }
 
 export type GatewayModelLimits = Pick<GatewayModelMapping, "contextLength" | "maxOutputTokens">;
@@ -181,7 +183,7 @@ export function canRunModel(byId: ReadonlyMap<string, Gateway>, { gatewayId, mod
   }
   const group = { gatewayName, entryKind: "group" as const };
   if (gateway.virtualModels?.length) {
-    return collectGroupModelIds(gateway, []).includes(modelId)
+    return collectGroupModelIds(gateway, [...byId.values()]).includes(modelId)
       ? { ...group, status: "supported", reasonCode: "GROUP_VIRTUAL_MATCH" }
       : { ...group, status: "unsupported", reasonCode: "GROUP_VIRTUAL_MISS" };
   }

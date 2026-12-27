@@ -718,7 +718,9 @@ export const GATE_MESSAGES = {
   "gate.cred.kPass": { "zh-CN": "密码", en: "Pass" },
   "gate.cred.foldTitle": { "zh-CN": "代理账号与密码（可选 · Vault 加密隔离）", en: "Proxy Username & Password (Optional · Vault Encrypted)" },
   "gate.cred.foldSaved": { "zh-CN": "已存密", en: "Stored" },
+  "gate.cred.foldPending": { "zh-CN": "待保存", en: "Pending save" },
   "gate.cred.foldEmpty": { "zh-CN": "未配置", en: "Not set" },
+  "gate.cred.pendingBadge": { "zh-CN": "已填入凭据（保存后写入 Vault）", en: "Credentials entered (saved to Vault on save)" },
 
   // Headers & Models + Remote Models
   "gate.models.card.title": { "zh-CN": "默认模型与单层模型映射", en: "Default Model & Mappings" },
@@ -1143,6 +1145,10 @@ export const GATE_MESSAGES = {
   "gate.proxyTab.nodeUrlPh": {
     "zh-CN": "http://127.0.0.1:7890 或 198.51.100.10:6011:user:pass",
     en: "http://127.0.0.1:7890 or 198.51.100.10:6011:user:pass",
+  },
+  "gate.proxyTab.nodeUrlHint": {
+    "zh-CN": "支持直接粘贴四段式或手动完整输入；粘贴、失焦或保存时自动拆分账密存入本地 Vault。",
+    en: "Paste or type host:port:user:pass in full; credentials split into local Vault on paste, blur, or save.",
   },
   "gate.proxyTab.fourPartProtoLabel": { "zh-CN": "四段式默认协议", en: "Four-part Default Protocol" },
   "gate.proxyTab.encryptedMetaTitle": { "zh-CN": "加密节点参数（只读）", en: "Encrypted Node Config (Read-only)" },
@@ -2308,7 +2314,30 @@ export const GATE_MESSAGES = {
   "gate.export.snippetOpenai": { "zh-CN": "OpenAI 兼容", en: "OpenAI Compatible" },
   "gate.export.copiedSnippet": { "zh-CN": "已复制片段", en: "Copied Snippet" },
   "gate.export.copySnippet": { "zh-CN": "复制配置", en: "Copy Config" },
+  "gate.export.copyTemplate": { "zh-CN": "复制占位模板", en: "Copy Template" },
   "gate.export.snippetLabel": { "zh-CN": "开箱配置片段", en: "quick-start snippet" },
+  "gate.export.templateLabel": { "zh-CN": "占位配置模板", en: "placeholder template" },
+  "gate.export.disabledKeyCopyTip": {
+    "zh-CN": "已停用的 Key 不可复制，请先重新启用。",
+    en: "Disabled keys cannot be copied. Re-enable this key first.",
+  },
+  "gate.export.uncertainKeyActionTip": {
+    "zh-CN": "该 Key 吊销结果尚未确认，已清除缓存明文并禁止复制或查看；请重试吊销或刷新状态。",
+    en: "Revoke status is unconfirmed; cached plaintext has been cleared and copying or viewing is disabled. Retry revoke or refresh.",
+  },
+  "gate.export.allDisabledSnippetHint": {
+    "zh-CN": "当前全部导出 Key 均已停用；下方命令仅展示占位符模板，不会嵌入停用密钥。请先启用或新增 Key 后再复制含密钥配置。",
+    en: "All export keys are currently disabled. The snippet below uses a placeholder only and never embeds a disabled key. Enable or add a key to copy a live config.",
+  },
+  "gate.export.revokeUncertainBadge": { "zh-CN": "吊销结果未确认", en: "Revoke Unconfirmed" },
+  "gate.export.revokeUncertainHint": {
+    "zh-CN": "部分导出 Key 吊销结果尚未确认，已立即清除其缓存明文并从示例与复制中排除；若无其他已确认启用的 Key，下方仅输出占位符模板。",
+    en: "Revoke status is unconfirmed for one or more export keys; cached plaintext was cleared and excluded from snippets and copy. A placeholder template is shown if no confirmed active key remains.",
+  },
+  "gate.export.revokeUncertainErr": {
+    "zh-CN": "吊销请求未返回确认结果，已清除缓存明文并禁用带 Key 复制。",
+    en: "Revoke did not return confirmation; cached plaintext was cleared and key-bearing copy is disabled.",
+  },
   "gate.export.keyLabel": { "zh-CN": "Key「{name}」", en: "key \"{name}\"" },
   "gate.export.copiedStatus": { "zh-CN": "已复制{label}。", en: "Copied {label}." },
   "gate.export.copyFailStatus": { "zh-CN": "复制{label}失败，请手动选中复制。", en: "Failed to copy {label}; please select and copy manually." },
@@ -2320,6 +2349,10 @@ export const GATE_MESSAGES = {
   },
   "gate.export.rotatedStatus": { "zh-CN": "已轮换「{name}」，旧 Key 已立即失效。", en: "Rotated \"{name}\"; the previous key is now invalid." },
   "gate.export.revokedStatus": { "zh-CN": "已永久吊销「{name}」。", en: "Permanently revoked \"{name}\"." },
+  "gate.export.revokedCleanupFailedStatus": {
+    "zh-CN": "已永久吊销「{name}」并立即阻断鉴权，但本机 Vault 密文清理失败；旧密钥已失效且已从示例与复制中移除。",
+    en: "Permanently revoked \"{name}\" and blocked authentication, but local Vault cleanup failed. The old key is invalid and removed from snippets and copy.",
+  },
   "gate.export.confirmRotateTitle": { "zh-CN": "轮换 Key「{name}」？", en: "Rotate key \"{name}\"?" },
   "gate.export.confirmRotateText": {
     "zh-CN": "将生成全新密钥写入 Vault 并立即令旧密钥失效，使用旧密钥的外部工具需更新配置。",
