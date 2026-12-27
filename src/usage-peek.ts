@@ -1,8 +1,8 @@
 import { Transform } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import { baseRespStatusCode } from "./adapter-http.js";
-import { scanResponsesFrame } from "./responses-frame.js";
+import { scanUsageFrame } from "./responses-frame.js";
+import { createSseEvents } from "./sse-events.js";
 
 export interface ExtractedUsage {
   inputTokens?: number;
@@ -16,8 +16,8 @@ export interface ExtractedUsage {
 
 const JSON_FULL_PARSE_LIMIT = 256 * 1024;
 const JSON_TAIL_WINDOW = 32 * 1024;
-const SSE_MAX_LINE_BYTES = 64 * 1024;
-const RESPONSES_MAX_SSE_LINE_BYTES = 256 * 1024;
+const SSE_MAX_EVENT_BYTES = 64 * 1024;
+const RESPONSES_MAX_SSE_EVENT_BYTES = 256 * 1024;
 
 function hasBusinessError(response: Record<string, unknown>): boolean {
   const code = baseRespStatusCode(response);
@@ -145,22 +145,20 @@ export function createUsagePeek(
   contentType: string,
   onFirstToken?: (at: number) => void,
   recognizeMiniMaxErrors = false,
+  expectedChoices = 1,
 ) {
   const lower = contentType.toLowerCase();
   const isSse = lower.includes("text/event-stream");
   const isJson = lower.includes("application/json") || (!isSse && !lower);
-  const decoder = new StringDecoder("utf8");
-  const maxSseLine = protocol === "openai-responses" ? RESPONSES_MAX_SSE_LINE_BYTES : SSE_MAX_LINE_BYTES;
+  const maxEventBytes = protocol === "openai-responses" ? RESPONSES_MAX_SSE_EVENT_BYTES : SSE_MAX_EVENT_BYTES;
 
   let usage: ExtractedUsage | undefined;
   let anthropicOutputReported = false;
   let protocolError = false;
   let sawTerminal = false;
-  let lineBuf = "";
-  let lineSize = 0;
-  let lineOverflow = false;
-  let overflowFrame: ReturnType<typeof scanResponsesFrame> | undefined;
-  let currentEvent = "";
+  // Bound unsolicited indices independently of frame size. Do not allocate an array from request.n.
+  const choiceBudget = Math.max(1024, expectedChoices);
+  const finishedChoices = new Set<number>();
   const terminalEvent = /^(?:response\.(?:completed|incomplete|failed)|error)$/;
   const handleResponsesEvent = (type: unknown, rawUsage: unknown) => {
     if (typeof type !== "string" || !terminalEvent.test(type)) return;
@@ -180,84 +178,74 @@ export function createUsagePeek(
     onFirstToken?.(firstTokenAt);
   };
 
-  const handleSseLine = (rawLine: string) => {
-    if (!rawLine) { currentEvent = ""; return; }
-    if (rawLine.startsWith("event:")) { currentEvent = rawLine.slice(6).trim(); return; }
-    if (!rawLine.startsWith("data:")) return;
-    const payload = rawLine.slice(5).trim();
-    if (!payload || payload === "[DONE]") return;
-    let parsed: Record<string, unknown>;
-    try {
-      const value = JSON.parse(payload) as unknown;
-      if (!value || typeof value !== "object" || Array.isArray(value)) return;
-      parsed = value as Record<string, unknown>;
-    } catch { return; }
-
-    if (recognizeMiniMaxErrors && hasBusinessError(parsed)) protocolError = true;
+  function handleEvent(event: string, parsed?: Record<string, unknown>) {
+    if (!parsed) {
+      if (event === "error") protocolError = true;
+      return;
+    }
+    if (typeof parsed.type !== "string") parsed.type = event;
+    const type = parsed.type;
+    if (type === "error" || parsed.error || (recognizeMiniMaxErrors && hasBusinessError(parsed))) protocolError = true;
     if (firstTokenAt === undefined && hasStreamToken(protocol, parsed)) markFirstToken();
     if (protocol === "anthropic-messages") {
-      if (parsed.type === "message_start" && parsed.message && typeof parsed.message === "object") {
-        usage = mergeUsage(usage, readUsageParts(protocol, (parsed.message as Record<string, unknown>).usage));
-      } else if (parsed.type === "message_delta") {
+      if (type === "message_start") {
+        usage = mergeUsage(usage, readUsageParts(protocol, asRecord(parsed.message)?.usage));
+      } else if (type === "message_delta") {
+        const reason = asRecord(parsed.delta)?.stop_reason;
+        if (typeof reason === "string" && reason.trim()) sawTerminal = true;
         const delta = readUsageParts(protocol, parsed.usage);
         if (delta?.outputTokens !== undefined) anthropicOutputReported = true;
         usage = mergeUsage(usage, delta);
-      } else if (parsed.type === "error") protocolError = true;
+      } else if (type === "message_stop") sawTerminal = true;
     } else if (protocol === "openai-responses") {
-      handleResponsesEvent(parsed.type, asRecord(parsed.response)?.usage);
+      handleResponsesEvent(type, asRecord(parsed.response)?.usage);
     } else {
-      if (parsed.error) protocolError = true;
+      if (Array.isArray(parsed.choices)) parsed.choices.forEach((value, position) => {
+        const choice = asRecord(value);
+        const index = typeof choice?.index === "number" && Number.isSafeInteger(choice.index) && choice.index >= 0
+          ? choice.index : position;
+        expectedChoices = Math.max(expectedChoices, index + 1);
+        if (index < choiceBudget && typeof choice?.finish_reason === "string" && choice.finish_reason.trim())
+          finishedChoices.add(index);
+      });
       usage = mergeUsage(usage, readUsageParts(protocol, parsed.usage));
     }
-  };
+  }
 
-  const appendSseLine = (segment: string) => {
-    if (!lineOverflow) {
-      lineSize += protocol === "openai-responses" ? Buffer.byteLength(segment) : segment.length;
-      if (lineSize <= maxSseLine) {
-        lineBuf += segment;
-        return;
+  let data = "", bytes = 0;
+  let overflow: ReturnType<typeof scanUsageFrame> | undefined;
+  const events = createSseEvents(segment => {
+    bytes += Buffer.byteLength(segment);
+    if (bytes <= maxEventBytes) {
+      data += segment;
+    } else {
+      if (!overflow) {
+        overflow = scanUsageFrame(choiceBudget);
+        overflow.feed(data);
+        data = "";
       }
-      lineOverflow = true;
-      if (protocol === "openai-responses") {
-        const prefixMissing = Math.max(0, 5 - lineBuf.length);
-        if (lineBuf.slice(0, 5) + segment.slice(0, prefixMissing) === "data:") {
-          overflowFrame = scanResponsesFrame();
-          overflowFrame.feed(lineBuf.slice(5));
-          overflowFrame.feed(segment.slice(prefixMissing));
-        }
+      overflow.feed(segment);
+    }
+  }, event => {
+    if (!overflow && protocol === "openai-chat" && data.trim() === "[DONE]") {
+      sawTerminal = true;
+    } else {
+      let parsed = overflow?.result();
+      if (!overflow) {
+        try { parsed = asRecord(JSON.parse(data)); } catch { /* Ignore malformed payloads. */ }
       }
-      lineBuf = "";
-    } else overflowFrame?.feed(segment);
-  };
-
-  const finishSseLine = () => {
-    if (lineOverflow) {
-      const result = overflowFrame?.result();
-      if (result) handleResponsesEvent(terminalEvent.test(currentEvent) ? currentEvent : result.type, result.usage);
+      handleEvent(event, parsed);
     }
-    else handleSseLine(lineBuf.replace(/\r$/, ""));
-    lineBuf = "";
-    overflowFrame = undefined;
-    lineSize = 0;
-    lineOverflow = false;
-  };
-
-  const feedSseText = (text: string) => {
-    let start = 0;
-    for (let end = text.indexOf("\n", start); end !== -1; end = text.indexOf("\n", start)) {
-      appendSseLine(text.slice(start, end));
-      finishSseLine();
-      start = end + 1;
-    }
-    if (start < text.length) appendSseLine(text.slice(start));
-  };
+    data = "";
+    bytes = 0;
+    overflow = undefined;
+  });
 
   const transform = new Transform({
     transform(chunk, _enc, cb) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       if (isSse) {
-        feedSseText(decoder.write(buf));
+        events.write(buf);
       } else if (isJson) {
         if (!jsonOverflow && jsonBytes + buf.byteLength <= JSON_FULL_PARSE_LIMIT) {
           jsonChunks.push(buf);
@@ -274,9 +262,7 @@ export function createUsagePeek(
     },
     flush(cb) {
       if (isSse) {
-        const rest = decoder.end();
-        if (rest) feedSseText(rest);
-        if (lineOverflow || lineBuf) finishSseLine();
+        events.end();
       } else if (isJson) {
         if (!jsonOverflow && jsonChunks.length > 0) {
           try {
@@ -297,7 +283,7 @@ export function createUsagePeek(
   return {
     transform,
     hasProtocolError: () => protocolError,
-    hasTerminalEvent: () => sawTerminal,
+    hasTerminalEvent: () => sawTerminal || (protocol === "openai-chat" && finishedChoices.size === expectedChoices),
     getUsage(): ExtractedUsage | undefined {
       if (protocol === "anthropic-messages" && isSse && (!anthropicOutputReported || protocolError)) return;
       const normalized = normalizeTokenUsage(usage);

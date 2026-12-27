@@ -641,3 +641,47 @@ for (const action of ["abort", "revoke"]) test("W4-25 a 200 stream cannot report
   assert.equal(f.results.length, 1);
   assert.ok(!JSON.stringify(final).includes(f.token));
 });
+
+test("W5-20/21 exported keys isolate Chat tool context by key, provider and round without session headers", async t => {
+  let response: object = {};
+  const requests: Record<string, unknown>[][] = [];
+  const origin = await http(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    requests.push(JSON.parse(raw).messages);
+    json(res, { choices: [{ message: response, finish_reason: "tool_calls" }] });
+  });
+  const { app, base, create, reveal } = await team(t, origin);
+  const row = await create(), token = await reveal(row), other = await reveal(await create());
+  const url = await base() + "/v1/responses";
+  const send = async (input: object[], key = token, status = 200) => {
+    const result = await fetch(url, { method: "POST", headers: auth(key), body: JSON.stringify({ model: "fixture", input }) });
+    assert.equal(result.status, status);
+    const text = await result.text();
+    assert.ok(!text.includes("hidden") && !text.includes("signature"));
+    return JSON.parse(text).output;
+  };
+  const call = (id: string) => ({ id, type: "function", function: { name: "tool", arguments: "{}" },
+    extra_content: { google: { thought_signature: "signature-" + id } } });
+  const history: object[] = [{ role: "user", content: "start" }];
+  for (const [id, reasoning] of [["first", "hidden"], ["second", ""], ["third", undefined]]) {
+    response = { role: "assistant", tool_calls: [call(id!)], reasoning_content: reasoning };
+    history.push(...await send(history), { type: "function_call_output", call_id: id, output: "ok" });
+  }
+  response = { content: "done" };
+  const context = () => requests.at(-1)!.filter(m => m.role === "assistant").map(m => m.reasoning_content);
+  await send(history);
+  assert.deepEqual(context(), ["hidden", "", undefined]);
+  assert.ok(JSON.stringify(requests.at(-1)).includes("signature-first"));
+  await send(history, other);
+  assert.deepEqual(context(), [undefined, undefined, undefined]);
+  assert.ok(!JSON.stringify(requests.at(-1)).includes("signature"));
+  await app.save("backup", provider(origin));
+  await app.save("team", group(["backup"]));
+  await send(history);
+  assert.deepEqual(context(), [undefined, undefined, undefined]);
+  const ledger = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger", { externalKeyId: row.keyId }, ui);
+  assert.ok(ledger.entries.length && ledger.entries.every(e => e.externalKeyId === row.keyId));
+  await app.call("gateways.exportKeys.revoke", { groupId: row.groupId, keyId: row.keyId }, ui);
+  await send(history, token, 401);
+});

@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Transform } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   anthropicOutput, argumentsText, chatTool, finishReason, object, outputItemId, protocolError, readUsage, renderUsage,
   responseItem, responseMessagePartText, responsesOutput, responseText, rows, string, toolPart, type JsonObject, type ModelOutput, type ModelPart,
 } from "./protocol-content.js";
+import { thoughtSignature, type CaptureToolContext } from "./protocol-tool-history.js";
+import { createSseEvents } from "./sse-events.js";
 import { normalizeTokenUsage, readUsageParts, type ExtractedUsage } from "./usage-peek.js";
 
 type ToolPart = Extract<ModelPart, { type: "tool" }>;
@@ -15,6 +16,8 @@ class ModelStream {
   private readonly partIndices = new Map<string, number>();
   private readonly toolIndices = new Map<number, number>();
   private readonly toolsWithArgs = new Set<number>();
+  private readonly chatTools = new Map<string, { id: string; signature?: string }>();
+  private reasoningContent?: string;
   private usageParts?: ExtractedUsage;
   private started = false;
   failed = false;
@@ -26,6 +29,7 @@ class ModelStream {
     private readonly to: GatewayProtocol,
     private readonly model: string | undefined,
     private readonly write: (frame: string) => void,
+    private readonly captureTool?: CaptureToolContext,
   ) {
     this.output = { id: randomUUID(), model: model ?? "", created: Math.floor(Date.now() / 1000), parts: [] };
   }
@@ -148,6 +152,9 @@ class ModelStream {
   private complete(): void {
     if (this.ended) return;
     this.begin();
+    for (const call of this.chatTools.values()) {
+      this.captureTool?.(call.id, { thoughtSignature: call.signature, reasoningContent: this.reasoningContent });
+    }
     for (const [key, index] of this.partIndices) {
       if (this.output.parts[index].type === "tool" && !this.toolsWithArgs.has(index)) this.args(key, "{}");
     }
@@ -202,7 +209,7 @@ class ModelStream {
 
   accept(eventName: string, data: string): void {
     if (this.ended) return;
-    if (data === "[DONE]" && this.from === "openai-chat") {
+    if (this.from === "openai-chat" && data.trim() === "[DONE]") {
       this.complete();
       return;
     }
@@ -226,14 +233,23 @@ class ModelStream {
     this.begin(payload);
     const choice = rows(payload.choices).find(({ index }) => index === undefined || index === 0);
     const delta = object(choice?.delta);
+    if (this.captureTool && typeof delta?.reasoning_content === "string")
+      this.reasoningContent = (this.reasoningContent ?? "") + delta.reasoning_content;
     const text = string(delta?.content) ?? string(delta?.refusal);
     if (text !== undefined) this.text("text", text);
     rows(delta?.tool_calls).forEach((call, offset) => {
       const key = "tool:" + (call.index ?? offset);
       const fn = object(call.function);
       const args = string(fn?.arguments) ?? "";
-      if (this.partIndices.has(key)) this.args(key, args);
-      else this.openTool(key, toolPart(call.id, fn?.name, args));
+      const tool = this.chatTools.get(key);
+      if (tool) {
+        tool.signature ??= thoughtSignature(call);
+        this.args(key, args);
+      } else {
+        const part = toolPart(call.id, fn?.name, args);
+        this.chatTools.set(key, { id: part.id, signature: thoughtSignature(call) });
+        this.openTool(key, part);
+      }
     });
     this.output.finish = string(choice?.finish_reason) ?? this.output.finish;
   }
@@ -312,59 +328,25 @@ class ModelStream {
 }
 
 export function createSseBridgeTransform(
-  from: GatewayProtocol, to: GatewayProtocol, logicalModel?: string,
+  from: GatewayProtocol, to: GatewayProtocol, logicalModel?: string, captureTool?: CaptureToolContext,
 ): Transform & { hasProtocolError(): boolean } {
   if (from === to) return Object.assign(new Transform({
     transform(chunk, _encoding, done) { done(null, chunk); },
   }), { hasProtocolError: () => false });
-  const decoder = new StringDecoder("utf8");
-  let pending = "";
-  let event = "";
-  let data: string[] = [];
-  let firstLine = true;
-  const bridge = new ModelStream(from, to, logicalModel, (frame) => transform.push(frame));
-
-  function flushFrame(): void {
-    if (data.length) bridge.accept(event, data.join("\n"));
-    event = "";
-    data = [];
-  }
-
-  function line(value: string): void {
-    if (firstLine) { value = value.replace(/^\uFEFF/, ""); firstLine = false; }
-    if (!value) { flushFrame(); return; }
-    const separator = value.indexOf(":");
-    const field = separator === -1 ? value : value.slice(0, separator);
-    const content = separator === -1 ? "" : value.slice(separator + 1).replace(/^ /, "");
-    if (field === "data") data.push(content);
-    if (field === "event") event = content;
-  }
-
-  function consume(input: string, final = false): void {
-    pending += input;
-    const newline = /\r\n|\r|\n/g;
-    let cursor = 0;
-    for (const match of pending.matchAll(newline)) {
-      const end = match.index + match[0].length;
-      if (!final && match[0] === "\r" && end === pending.length) break;
-      line(pending.slice(cursor, match.index));
-      cursor = end;
-    }
-    pending = pending.slice(cursor);
-    if (final) {
-      if (pending) line(pending);
-      flushFrame();
-      bridge.end();
-    }
-  }
+  const bridge = new ModelStream(from, to, logicalModel, (frame) => transform.push(frame), captureTool);
+  let data = "";
+  const events = createSseEvents(segment => { data += segment; }, event => {
+    bridge.accept(event, data);
+    data = "";
+  });
 
   const transform = new Transform({
     transform(chunk: Buffer, _encoding, done) {
-      try { consume(decoder.write(chunk)); done(); }
+      try { events.write(chunk); done(); }
       catch (error) { done(error as Error); }
     },
     flush(done) {
-      try { consume(decoder.end(), true); done(); }
+      try { events.end(); bridge.end(); done(); }
       catch (error) { done(error as Error); }
     },
   });

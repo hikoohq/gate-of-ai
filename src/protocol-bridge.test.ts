@@ -165,3 +165,85 @@ test("SSE skips malformed frames and orders Anthropic blocks without losing inte
     "response.failed", "failed", { code: "upstream_error", message: "Connection lost" },
   ]);
 });
+
+test("W5-24 both OpenAI protocols preserve optional strict and parallel flags on the wire", () => {
+  const fn = { name: "calc", parameters: { type: "object" } };
+  const functions = [{ ...fn, strict: true }, { ...fn, name: "two", strict: false }, { ...fn, name: "three" }];
+  const chatTools = functions.map(f => ({ type: "function", function: f }));
+  const responseTools = functions.map(f => ({ type: "function", ...f }));
+  for (const parallel of [true, false, undefined]) {
+    for (const [from, to, tools, expected] of [[chat, responses, chatTools, responseTools], [responses, chat, responseTools, chatTools]] as const) {
+      const sent = wire(translateRequestBody(from, to, { tools, parallel_tool_calls: parallel }));
+      assert.deepEqual(sent.tools, expected);
+      assert.equal(sent.parallel_tool_calls, parallel);
+    }
+  }
+  const messages = wire(translateRequestBody(chat, anthropic, { tools: chatTools, parallel_tool_calls: false }));
+  assert.ok(!("parallel_tool_calls" in messages) && !("strict" in messages.tools[0]));
+});
+
+test("W5-25 reasoning effort preserves non-empty strings and omits unrepresentable fields", () => {
+  const gateway: ProviderGateway = { kind: "gateway", id: "plan", name: "Plan", tags: [], document: {},
+    authMode: "subscription", protocol: responses, upstreamUrl: "https://example.test" };
+  for (const effort of ["low", "high", "xhigh", "future", undefined, null]) {
+    const request = translateRequestBody(chat, responses, { reasoning_effort: effort });
+    const sent = JSON.parse(upstreamRequestBody(gateway, "", request));
+    assert.deepEqual(sent.reasoning, effort == null ? undefined : { effort });
+    const reverse = wire(translateRequestBody(responses, chat, { reasoning: { effort, summary: "auto" } }));
+    assert.equal(reverse.reasoning_effort, effort ?? undefined);
+    assert.equal(reverse.reasoning, undefined);
+  }
+  for (const from of [chat, responses]) {
+    const body = (effort: unknown) => from === chat ? { reasoning_effort: effort } : { reasoning: { effort } };
+    const to = from === chat ? responses : chat;
+    for (const effort of [" ", 1, {}, null, undefined]) {
+      const result = wire(translateRequestBody(from, to, body(effort)));
+      assert.equal(result.reasoning_effort ?? result.reasoning, undefined);
+    }
+    const omitted = wire(translateRequestBody(from, anthropic, body("high")));
+    assert.ok(!("reasoning_effort" in omitted) && !("reasoning" in omitted));
+    const same = body(" ");
+    assert.equal(translateRequestBody(from, from, same), same);
+  }
+});
+
+test("W5-23 bridge joins SSE data at event boundaries including a split BOM, CRLF and EOF", async () => {
+  const input = Buffer.from('\uFEFFdata: {"choices":\r\ndata: [{"delta":{"content":"你好"}}]}\r\rdata: [DONE]');
+  const transform = createSseBridgeTransform(chat, responses);
+  let wire = "";
+  for await (const chunk of Readable.from([...input].map(b => Buffer.from([b]))).pipe(transform)) wire += chunk;
+  assert.match(wire, /response.completed/);
+  assert.match(wire, /"delta":"你好"/);
+  assert.equal(transform.hasProtocolError(), false);
+});
+
+test("W5-20/21 DeepSeek adapter preserves max_tokens and never exposes private context on the public wire", () => {
+  const gateway: ProviderGateway = { kind: "gateway", id: "deep", name: "Deep", tags: [], document: {},
+    authMode: "api-key", protocol: chat, adapter: "deepseek", upstreamUrl: "https://example.test" };
+  const message = { role: "assistant", reasoning_content: "private thought", tool_calls: [{ id: "c",
+    function: { name: "run", arguments: "{}" }, extra_content: { google: { thought_signature: "opaque" } } }] };
+  const sent = JSON.parse(upstreamRequestBody(gateway, "", { messages: [message], max_completion_tokens: 256 }));
+  assert.deepEqual(sent, { messages: [message], max_tokens: 256 });
+  for (const protocol of [responses, anthropic]) {
+    const output = translateJsonResponse(chat, protocol, { choices: [{ message, finish_reason: "tool_calls" }] });
+    assert.doesNotMatch(JSON.stringify(output), /private thought|opaque/);
+  }
+});
+
+test("W5-20/21 opens a tool on the first delta and captures its published ID even if the upstream ID arrives late", async () => {
+  for (const to of [responses, anthropic]) {
+    const captured: string[] = [];
+    const stream = createSseBridgeTransform(chat, to, undefined, id => captured.push(id));
+    let text = "";
+    stream.on("data", chunk => { text += chunk; });
+    const delta = (call: unknown) => "data: " + JSON.stringify({ choices: [{ delta: { tool_calls: [call] } }] }) + "\n\n";
+    stream.write(delta({ index: 0, function: { arguments: '{"x":' } }));
+    const id = text.match(/"(?:call_id|id)":"(call_[^"]+)"/)?.[1];
+    assert.ok(id);
+    assert.match(text, /function_call_arguments\.delta|input_json_delta/);
+    stream.end(delta({ index: 0, id: "late", function: { name: "fn", arguments: "1}" } }) + "data: [DONE]\n\n");
+    await new Promise<void>(resolve => stream.once("end", resolve));
+    assert.deepEqual(captured, [id]);
+    assert.ok(!text.includes('"late"'));
+  }
+});

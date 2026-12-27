@@ -211,6 +211,7 @@ export interface GatewayDiagnosticEntry {
   upstreamProtocol?: GatewayProtocol;
   bridged?: boolean;
   outputLimitWarning?: boolean;
+  omittedField?: "reasoning_effort" | "reasoning.effort";
   logicalModel?: string;
   upstreamModel?: string;
   upstreamOrigin: string;

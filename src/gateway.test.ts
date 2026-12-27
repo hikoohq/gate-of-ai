@@ -608,3 +608,174 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.deepEqual(hits, ["/drop/chat/completions", "/drop/chat/completions"]);
   });
 }
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  for (const protocol of ["openai-responses", "anthropic-messages"] as const) for (const stream of [false, true]) {
+    test("W5-20/21 Chat tool history round trip to " + protocol + (stream ? " SSE" : " JSON"), async t => {
+      const signature = "opaque+/==", reasoning = " thought\n continued ";
+      const extra = { google: { thought_signature: signature } };
+      const calls = ["a", "b"].map((id, n) => ({ id, type: "function", function: { name: "lookup", arguments: JSON.stringify({ n }) },
+        ...(n === 0 && { extra_content: extra }) }));
+      const message = { role: "assistant", content: "visible", reasoning_content: reasoning, tool_calls: calls };
+      const attempts: unknown[] = [];
+      const origin = await http(t, async (req, res) => {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        const body = JSON.parse(raw);
+        if (body.messages.length > 1) {
+          const assistant = body.messages[1];
+          attempts.push(body.messages.slice(1));
+          const ok = assistant.tool_calls[0].extra_content?.google?.thought_signature === signature &&
+            assistant.reasoning_content === reasoning;
+          return ok ? json(res, { choices: [{ message: { content: "accepted" }, finish_reason: "stop" }] })
+            : json(res, { error: { message: "Missing tool context" } }, 400);
+        }
+        if (!stream) return json(res, { choices: [{ message, finish_reason: "tool_calls" }] });
+        const delta = (value: unknown) => "data: " + JSON.stringify({ choices: [{ delta: value }] }) + "\n\n";
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(delta({ reasoning_content: " thought\n" }) + delta({ reasoning_content: " continued ", content: "visible" }));
+        res.write(delta({ tool_calls: [{ index: 0, function: { name: "lookup", arguments: '{"n":' } }] }));
+        res.write(delta({ tool_calls: [{ index: 0, id: "a", function: { arguments: "0}" } }, { ...calls[1], index: 1 }] }));
+        res.end(delta({ tool_calls: [{ index: 0, extra_content: extra }] }) + "data: [DONE]\n\n");
+      });
+      const app = await setup(t), route = await app.save("tools", provider(origin));
+      const { endpoint } = await app.issue(route, undefined, protocol);
+      const responses = protocol === "openai-responses";
+      const user = { role: "user", content: "question" };
+      const send = async (ep: HarnessModelEndpoint, history: unknown[], session = "one", model = "fixture") => {
+        const reply = await fetch(ep.baseUrl + (responses ? "/responses" : "/v1/messages"), {
+          method: "POST", headers: { authorization: "Bearer " + ep.apiKey, "x-opencode-session": session },
+          body: JSON.stringify({ model, stream: !history.length && stream, [responses ? "input" : "messages"]: [user, ...history] }),
+        });
+        const text = await reply.text();
+        assert.ok(!text.includes(signature) && !text.includes("thought") && !text.includes("continued"));
+        return { status: reply.status, text };
+      };
+      const first = await send(endpoint, []);
+      assert.equal(first.status, 200);
+      const frames = stream ? [...first.text.matchAll(/^data: (.+)$/gm)].map(m => JSON.parse(m[1])) : [];
+      const result = stream ? frames.at(-1).response : JSON.parse(first.text);
+      const blocks = responses ? result.output : !stream ? result.content :
+        frames.filter(f => f.content_block).map(f => {
+          const values = frames.filter(x => x.index === f.index && x.delta).map(x => x.delta.text ?? x.delta.partial_json).join("");
+          return f.content_block.type === "text" ? { type: "text", text: values } : { ...f.content_block, input: JSON.parse(values) };
+        });
+      const ids = blocks.filter((b: { type: string }) => b.type === (responses ? "function_call" : "tool_use"))
+        .map((b: { call_id?: string; id?: string }) => b.call_id ?? b.id);
+      if (stream) assert.match(ids[0], /^call_/);
+      else assert.equal(ids[0], "a");
+      assert.deepEqual(ids.slice(1), ["b"]);
+      const history = responses ? [...blocks, ...ids.map((call_id: string) => ({ type: "function_call_output", call_id, output: "ok" }))]
+        : [{ role: "assistant", content: blocks },
+          { role: "user", content: ids.map((tool_use_id: string) => ({ type: "tool_result", tool_use_id, content: "ok" })) }];
+      const other = (await app.issue(route, undefined, protocol)).endpoint;
+      assert.equal((await send(other, history)).status, 400);
+      assert.equal((await send(endpoint, history, "two")).status, 400);
+      assert.equal((await send(endpoint, history, "one", "other")).status, 400);
+      assert.equal((await send(endpoint, history)).status, 200);
+      assert.deepEqual(attempts.at(-1), [{ ...message, tool_calls: calls.map((call, i) => ({ ...call, id: ids[i] })) },
+        ...ids.map((tool_call_id: string) => ({ role: "tool", tool_call_id, content: "ok" }))]);
+      const audit = JSON.stringify(await app.call("gateway.status")) + await readFile(join(app.home, "usage-ledger.jsonl"), "utf8");
+      for (const value of [signature, "continued", endpoint.apiKey]) assert.ok(!audit.includes(value));
+    });
+  }
+
+  test("W5-20/21 failed tool streams never enter history and the 501st call evicts only the oldest", async t => {
+    const call = (id: string) => ({ id, type: "function", function: { name: "f", arguments: "{}" },
+      extra_content: { google: { thought_signature: "secret-" + id } } });
+    const requests: string[] = [];
+    const origin = await http(t, async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      requests.push(body);
+      if (requests.length === 1) {
+        const delta = { reasoning_content: "uncommitted", tool_calls: [call("failed")] };
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        return res.end("data: " + JSON.stringify({ choices: [{ delta }] }) + "\n\ndata: " +
+          JSON.stringify({ error: { message: "interrupted" } }) + "\n\n");
+      }
+      const message = requests.length === 3 ? { tool_calls: Array.from({ length: 501 }, (_, i) => call("c" + i)) }
+        : { content: "ok" };
+      json(res, { choices: [{ message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }] });
+    });
+    const app = await setup(t);
+    const { endpoint } = await app.issue(await app.save("limited", provider(origin)), undefined, "openai-responses");
+    const replay = (id: string) => ({ type: "function_call", call_id: id, name: "f", arguments: "{}" });
+    assert.match(await (await post(endpoint, { input: "go", stream: true })).text(), /response.failed/);
+    await (await post(endpoint, { input: [replay("failed")] })).text();
+    assert.doesNotMatch(requests[1], /uncommitted|secret-failed/);
+    await (await post(endpoint, { input: "batch" })).text();
+    await (await post(endpoint, { input: ["c0", "c1", "c500"].map(replay) })).text();
+    const assistant = JSON.parse(requests[3]).messages[0];
+    assert.equal(assistant.reasoning_content, undefined);
+    assert.deepEqual(assistant.tool_calls, [{ id: "c0", type: "function", function: call("c0").function }, call("c1"), call("c500")]);
+  });
+
+  for (const stream of [false, true]) {
+    test("W5-20/21 generated IDs restore private fields and reused IDs cannot overwrite an earlier round, stream=" + stream, async t => {
+      const requests: string[] = [];
+      const origin = await http(t, async (req, res) => {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        requests.push(raw);
+        const index = requests.length;
+        const message = { reasoning_content: "private-" + index, tool_calls: [{
+          ...(index > 2 && { id: "same" }), function: { name: "lookup", arguments: "{}" },
+          extra_content: { google: { thought_signature: "signature-" + index } },
+        }] };
+        if (!stream) return json(res, { choices: [{ message, finish_reason: "tool_calls" }] });
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end("data: " + JSON.stringify({ choices: [{ delta: message, finish_reason: "tool_calls" }] }) + "\n\ndata: [DONE]\n\n");
+      });
+      const app = await setup(t);
+      const { endpoint } = await app.issue(await app.save("rounds", provider(origin)), undefined, "openai-responses");
+      const send = async (input: unknown) => {
+        const response = await post(endpoint, { input, stream });
+        assert.equal(response.status, 200);
+        const body = await response.text();
+        assert.doesNotMatch(body, /private-|signature-/);
+        return stream ? JSON.parse([...body.matchAll(/^data: (.+)$/gm)].at(-1)![1]).response.output[0] : JSON.parse(body).output[0];
+      };
+      const generated = await send("start");
+      assert.match(generated.call_id, /^call_/);
+      await send([generated]);
+      await t.test("the generated ID is the lookup key", () => {
+        assert.match(requests[1], /signature-1/);
+        assert.match(requests[1], /private-1/);
+      });
+      const old = await send("old");
+      const next = await send([old]);
+      assert.match(requests[3], /signature-3/);
+      await send([old, { type: "function_call_output", call_id: "same", output: "ok" }, next]);
+      assert.doesNotMatch(requests[4], /signature-4|private-4/);
+      await send([old]);
+      assert.doesNotMatch(requests[5], /signature-5|private-5/);
+    });
+  }
+
+  test("W5-20/21 an in-place gateway destination change isolates private Chat context", async t => {
+    const requests: { path: string; raw: string }[] = [];
+    const origin = await http(t, async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      requests.push({ path: req.url!, raw });
+      const message = requests.length === 1 ? { reasoning_content: "old-thought", tool_calls: [
+        { id: "dest", function: { name: "f", arguments: "{}" }, extra_content: { google: { thought_signature: "old-signature" } } },
+      ] } : { content: "ok" };
+      json(res, { choices: [{ message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }] });
+    });
+    const app = await setup(t);
+    const { endpoint } = await app.issue(await app.save("move", provider(origin + "/first")), undefined, "openai-responses");
+    const input = (await (await post(endpoint, { input: "start" })).json() as { output: unknown[] }).output;
+    await (await post(endpoint, { input })).text();
+    assert.match(requests[1].raw, /old-signature/);
+    assert.match(requests[1].raw, /old-thought/);
+    await app.save("move", provider(origin + "/second"), { create: false });
+    const reply = await post(endpoint, { input });
+    assert.equal(reply.status, 200);
+    await reply.text();
+    assert.match(requests[1].path, /^\/first/);
+    assert.match(requests[2].path, /^\/second/);
+    assert.doesNotMatch(requests[2].raw, /old-signature|old-thought/);
+  });
+}

@@ -21,6 +21,7 @@ import { matchesToken, type ExportKeys } from "./export-keys.js";
 import type { Gateways } from "./gateways.js";
 import { collectGroupModelIds, defaultVirtualModel, deriveGroupProtocol, groupModelLimits, providerModelLimits } from "./groups.js";
 import type { HealthTracker } from "./health.js";
+import { ToolHistory } from "./protocol-tool-history.js";
 import type { QuotaTracker } from "./quota.js";
 import { GatewayRouter } from "./router.js";
 import { DEFAULT_LISTEN_PORT, listenPortSchema, type SettingsStore } from "./settings.js";
@@ -117,6 +118,7 @@ export class GatewayProxy {
   private readonly loopbackProbes = new Map<string, LoopbackProbe>();
   private readonly diagnostics: GatewayDiagnosticEntry[] = [];
   private readonly router: GatewayRouter;
+  private readonly toolHistory = new ToolHistory();
   private readonly sameRouteRetryDelayMs: number;
   private port = 0;
   private configuredPort = DEFAULT_LISTEN_PORT;
@@ -134,7 +136,8 @@ export class GatewayProxy {
     options?: { sameRouteRetryDelayMs?: number },
   ) {
     this.sameRouteRetryDelayMs = options?.sameRouteRetryDelayMs ?? SAME_ROUTE_RETRY_DELAY_MS;
-    this.router = new GatewayRouter(gateways, adapters, health, usage, quota, { sameRouteRetryDelayMs: this.sameRouteRetryDelayMs });
+    this.router = new GatewayRouter(gateways, adapters, health, usage, quota, this.toolHistory,
+      { sameRouteRetryDelayMs: this.sameRouteRetryDelayMs });
   }
 
   async start(): Promise<void> {
@@ -483,6 +486,8 @@ export class GatewayProxy {
 
       const result = await executeRouteAttempt({
         provider: gateway,
+        toolHistory: this.toolHistory,
+        sessionScope: access.attribution.externalKeyId ?? access.token,
         savedProvider: savedGateway,
         clientProtocol: protocol,
         search: url.search,

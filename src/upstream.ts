@@ -19,6 +19,7 @@ import type { GatewayModelListResult, GatewayTestResult } from "./contract.js";
 import type { GatewayProviderClassification } from "./health.js";
 import { createSseBridgeTransform, translateJsonResponse } from "./protocol-bridge.js";
 import { object, protocolError, readUsage } from "./protocol-content.js";
+import type { CaptureToolContext } from "./protocol-tool-history.js";
 import { BUILTIN_BY_ID, builtinAdapterFor } from "./provider-adapters/index.js";
 import { resolveProviderEndpoint } from "./provider-adapters/base.js";
 import { isMiniMaxGateway, miniMaxBusinessErrorPrefix } from "./provider-adapters/providers/minimax.js";
@@ -260,6 +261,8 @@ export async function relayModelResponse(
     stream: boolean; secrets: ReadonlyArray<string | undefined>; rememberResponseId?: (id: string) => void;
     rememberBridgedResponseId?: (id: string) => void;
     clientProtocol?: GatewayProtocol; logicalModel?: string; waitForBody?: boolean;
+    captureTool?: CaptureToolContext;
+    expectedChoices?: number;
     startedAt: number; onTtft?: (ms: number) => void;
   },
 ): Promise<{ usage?: ExtractedUsage; errorCode?: string; ttftMs?: number }> {
@@ -309,7 +312,7 @@ export async function relayModelResponse(
       return { errorCode: UPSTREAM_STREAM_FAILED };
     }
     if (clientProtocol) {
-      const translated = translateJsonResponse(protocol, clientProtocol, response, options.logicalModel);
+      const translated = translateJsonResponse(protocol, clientProtocol, response, options.logicalModel, options.captureTool);
       rememberBridged(translated);
       endBridgedJson(translated);
     } else {
@@ -344,19 +347,19 @@ export async function relayModelResponse(
       endBridgedJson(protocolError(clientProtocol, { message: "Upstream returned an invalid model response." }), 502);
       return { errorCode: UPSTREAM_INVALID_RESPONSE };
     }
-    const translated = translateJsonResponse(protocol, clientProtocol, response, options.logicalModel);
+    const translated = translateJsonResponse(protocol, clientProtocol, response, options.logicalModel, options.captureTool);
     rememberBridged(translated);
     endBridgedJson(translated);
     return { usage: readUsage(protocol, response.usage), ...(response.error ? { errorCode: UPSTREAM_STREAM_FAILED } : {}) };
   }
 
-  const usage = createUsagePeek(protocol, contentType, firstToken, isMiniMaxGateway(gateway));
+  const usage = createUsagePeek(protocol, contentType, firstToken, isMiniMaxGateway(gateway), options.expectedChoices);
   const peeks = [usage.transform];
   if (secrets) peeks.push(createSecretRedactor(secrets));
   if (protocol === "openai-responses" && options.rememberResponseId) {
     peeks.push(createResponsesAffinityPeek(contentType, options.rememberResponseId));
   }
-  const bridge = clientProtocol ? createSseBridgeTransform(protocol, clientProtocol, options.logicalModel) : undefined;
+  const bridge = clientProtocol ? createSseBridgeTransform(protocol, clientProtocol, options.logicalModel, options.captureTool) : undefined;
   if (bridge) {
     peeks.push(bridge);
     if (clientProtocol === "openai-responses" && options.rememberBridgedResponseId) {
@@ -364,7 +367,7 @@ export async function relayModelResponse(
     }
   }
   await relaySuccessResponse(outgoing, res, clientSignal, peeks, secrets, options.waitForBody);
-  const missingTerminal = authMode === "subscription" && protocol === "openai-responses" && contentType.includes("text/event-stream") && !usage.hasTerminalEvent();
+  const missingTerminal = contentType.includes("text/event-stream") && !usage.hasTerminalEvent();
   return { usage: usage.getUsage(), ttftMs,
     errorCode: usage.hasProtocolError() || bridge?.hasProtocolError() || missingTerminal ? UPSTREAM_STREAM_FAILED : undefined };
 }
