@@ -1144,6 +1144,10 @@ export const GATE_MESSAGES = {
     "zh-CN": "http://127.0.0.1:7890 或 198.51.100.10:6011:user:pass",
     en: "http://127.0.0.1:7890 or 198.51.100.10:6011:user:pass",
   },
+  "gate.proxyTab.nodeUrlHint": {
+    "zh-CN": "支持直接粘贴四段式或手动完整输入；粘贴、失焦或保存时自动拆分账密存入本地 Vault。",
+    en: "Paste or type host:port:user:pass in full; credentials split into local Vault on paste, blur, or save.",
+  },
   "gate.proxyTab.fourPartProtoLabel": { "zh-CN": "四段式默认协议", en: "Four-part Default Protocol" },
   "gate.proxyTab.encryptedMetaTitle": { "zh-CN": "加密节点参数（只读）", en: "Encrypted Node Config (Read-only)" },
   "gate.proxyTab.advancedKernelSummary": { "zh-CN": "高级 · 加密代理内核（Xray / VLESS 等）", en: "Advanced · Encrypted Proxy Kernel (Xray / VLESS)" },
@@ -2308,7 +2312,17 @@ export const GATE_MESSAGES = {
   "gate.export.snippetOpenai": { "zh-CN": "OpenAI 兼容", en: "OpenAI Compatible" },
   "gate.export.copiedSnippet": { "zh-CN": "已复制片段", en: "Copied Snippet" },
   "gate.export.copySnippet": { "zh-CN": "复制配置", en: "Copy Config" },
+  "gate.export.copyTemplate": { "zh-CN": "复制占位模板", en: "Copy Template" },
   "gate.export.snippetLabel": { "zh-CN": "开箱配置片段", en: "quick-start snippet" },
+  "gate.export.templateLabel": { "zh-CN": "占位配置模板", en: "placeholder template" },
+  "gate.export.disabledKeyCopyTip": {
+    "zh-CN": "已停用的 Key 不可复制，请先重新启用。",
+    en: "Disabled keys cannot be copied. Re-enable this key first.",
+  },
+  "gate.export.allDisabledSnippetHint": {
+    "zh-CN": "当前全部导出 Key 均已停用；下方命令仅展示占位符模板，不会嵌入停用密钥。请先启用或新增 Key 后再复制含密钥配置。",
+    en: "All export keys are currently disabled. The snippet below uses a placeholder only and never embeds a disabled key. Enable or add a key to copy a live config.",
+  },
   "gate.export.keyLabel": { "zh-CN": "Key「{name}」", en: "key \"{name}\"" },
   "gate.export.copiedStatus": { "zh-CN": "已复制{label}。", en: "Copied {label}." },
   "gate.export.copyFailStatus": { "zh-CN": "复制{label}失败，请手动选中复制。", en: "Failed to copy {label}; please select and copy manually." },

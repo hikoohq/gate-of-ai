@@ -29,7 +29,7 @@ import {
   type SubscriptionTargetInfo,
 } from "./gateway-summary.js";
 import { gt, type GateMessageKey } from "./i18n.js";
-import type { EgressPreset, GatewayVirtualModel } from "./network-types.js";
+import { splitProxyUrlCredentials, type EgressPreset, type GatewayVirtualModel } from "./network-types.js";
 
 export * from "./gateway-summary.js";
 
@@ -2438,10 +2438,14 @@ export function buildGatewayPayload(
     if (draft.adapter) doc.adapter = draft.adapter; else delete doc.adapter;
   }
 
+  const customProxySplit =
+    draft.proxyMode === "custom" ? splitProxyUrlCredentials(draft.proxyUrl) : null;
+  const customProxyHasUrlCreds = Boolean(customProxySplit && (customProxySplit.username || customProxySplit.password));
+
   if (draft.proxyMode === "node" && draft.proxyNodeId.trim()) {
     doc.proxy = { mode: "node", nodeId: draft.proxyNodeId.trim() };
   } else if (draft.proxyMode === "custom") {
-    doc.proxy = { mode: "custom", url: draft.proxyUrl.trim() };
+    doc.proxy = { mode: "custom", url: customProxyHasUrlCreds ? customProxySplit!.cleanUrl : draft.proxyUrl.trim() };
   } else if (draft.proxyMode === "direct") {
     doc.proxy = { mode: "direct" };
   } else if (draft.hadExplicitDefaultProxy) {
@@ -2500,6 +2504,13 @@ export function buildGatewayPayload(
   }
 
   const isCustomProxy = draft.proxyMode === "custom";
+  const effectiveProxyUsername = customProxyHasUrlCreds
+    ? (customProxySplit?.username ?? "")
+    : draft.proxyUsername;
+  const effectiveProxyPassword = customProxyHasUrlCreds
+    ? (customProxySplit?.password ?? "")
+    : draft.proxyPassword;
+  const effectiveClearProxyAuth = customProxyHasUrlCreds ? false : draft.clearProxyAuth;
   const allowDraftApiKey =
     draft.authMode === "api-key" &&
     Boolean(draft.apiKey) &&
@@ -2515,9 +2526,9 @@ export function buildGatewayPayload(
     ...(draft.clearApiKey ? { clearApiKey: true } : {}),
     ...(canUseOpenRouterMgmt && trimmedMgmtKey && !draft.clearManagementKey ? { managementKey: trimmedMgmtKey } : {}),
     ...(canUseOpenRouterMgmt && draft.clearManagementKey ? { clearManagementKey: true } : {}),
-    ...(isCustomProxy && draft.proxyUsername ? { proxyUsername: draft.proxyUsername } : {}),
-    ...(isCustomProxy && draft.proxyPassword ? { proxyPassword: draft.proxyPassword } : {}),
-    ...(isCustomProxy && draft.clearProxyAuth ? { clearProxyAuth: true } : {}),
+    ...(isCustomProxy && effectiveProxyUsername ? { proxyUsername: effectiveProxyUsername } : {}),
+    ...(isCustomProxy && effectiveProxyPassword ? { proxyPassword: effectiveProxyPassword } : {}),
+    ...(isCustomProxy && effectiveClearProxyAuth ? { clearProxyAuth: true } : {}),
   };
 }
 

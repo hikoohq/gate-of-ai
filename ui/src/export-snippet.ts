@@ -6,7 +6,7 @@ export function shellQuote(value: string): string {
 
 export function buildExportSnippet(kind: SnippetKind, baseUrl: string, apiKey: string, model: string): string {
   const key = apiKey || "<YOUR_EXPORT_API_KEY>";
-  const m = model || "default";
+  const m = model.trim() || "<MODEL_ID>";
   if (kind === "claude") {
     return [
       `export ANTHROPIC_BASE_URL=${shellQuote(baseUrl)}`,

@@ -12,6 +12,7 @@ import {
   StatusBadge,
   usePaperToast,
   useUiBridge,
+  useUiEvent,
   useUiLocale,
   type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -19,9 +20,16 @@ import type { GatewayExportKey } from "../../../src/contract.js";
 import { errorText, gateErrorOverrides } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 import {
+  EXPORT_KEY_PROBE_FINISHED_EVENT,
   EXTERNAL_CONFIG_CLIENTS,
   EXTERNAL_CONFIG_L3_SPECS,
+  INITIAL_EXPORT_PROBE_STATE,
+  applyExportProbeFinishedEvent,
+  applyExportProbeRpcError,
+  applyExportProbeRpcResult,
+  beginExportProbeState,
   buildExternalConfigL3ScopeKey,
+  createExportProbeId,
   defaultProtocolForClientAndGroup,
   formatExternalConfigPreviewJson,
   formatLoopbackEndpointForProtocol,
@@ -33,8 +41,10 @@ import {
   getExternalConfigL3Specs,
   getExternalConfigL4Boundaries,
   isExternalConfigTargetSaved,
+  resolveExportDefaultModel,
   resolveExternalConfigGuard,
   type ExportKeyProbeResult,
+  type ExportProbeUiState,
   type ExternalConfigClient,
   type ExternalConfigL3AdapterTargetId,
   type ExternalConfigL3Target,
@@ -58,6 +68,7 @@ export interface ExternalConfigDialogProps {
   routeNativeProtocols?: readonly GatewayProtocol[];
   baseUrl?: string;
   keys: readonly GatewayExportKey[];
+  defaultModel?: string;
   availableModels: readonly string[];
   onClose: () => void;
   onCreateDefaultKey: () => Promise<GatewayExportKey | null>;
@@ -101,6 +112,7 @@ export function ExternalConfigDialog({
   routeNativeProtocols,
   baseUrl = "http://127.0.0.1:18321",
   keys,
+  defaultModel,
   availableModels,
   onClose,
   onCreateDefaultKey,
@@ -149,10 +161,10 @@ export function ExternalConfigDialog({
   const [l3WizardResultKey, setL3WizardResultKey] = useState<string>("");
 
   // Independent 15s connectivity probe state (scoped strictly to selected target + key + model + protocol)
-  const [probing, setProbing] = useState(false);
+  const [probeState, setProbeState] = useState<ExportProbeUiState>(INITIAL_EXPORT_PROBE_STATE);
+  const probeStateRef = useRef<ExportProbeUiState>(INITIAL_EXPORT_PROBE_STATE);
   const [probeSecondsLeft, setProbeSecondsLeft] = useState(0);
-  const [probeResult, setProbeResult] = useState<ExportKeyProbeResult | null>(null);
-  const [probeFailed, setProbeFailed] = useState(false);
+  const configSavedRef = useRef(false);
 
   // Copy feedback for non-sensitive URL/model + sensitive concealed clipboard state for L3 fallback key
   const [copiedTag, setCopiedTag] = useState<string | null>(null);
@@ -184,7 +196,11 @@ export function ExternalConfigDialog({
       { value: "L1L4", label: gt("gate.extcfg.tierL1L4") },
     ];
   }, [locale]);
-  const effectiveModelId = modelId.trim() || availableModels[0] || "";
+  const preferredModel = useMemo(
+    () => resolveExportDefaultModel(defaultModel, availableModels) ?? "",
+    [availableModels, defaultModel],
+  );
+  const effectiveModelId = modelId.trim() || preferredModel;
   const loopbackEndpoint = useMemo(
     () => formatLoopbackEndpointForProtocol(baseUrl, l3Protocol),
     [baseUrl, l3Protocol],
@@ -237,10 +253,9 @@ export function ExternalConfigDialog({
   const resetProbeState = useCallback(() => {
     probeSeqRef.current += 1;
     stopProbeCountdown();
-    setProbing(false);
+    probeStateRef.current = INITIAL_EXPORT_PROBE_STATE;
+    setProbeState(INITIAL_EXPORT_PROBE_STATE);
     setProbeSecondsLeft(0);
-    setProbeResult(null);
-    setProbeFailed(false);
   }, [stopProbeCountdown]);
 
   const resetL3State = useCallback(() => {
@@ -271,7 +286,7 @@ export function ExternalConfigDialog({
       setClient("workbuddy");
       setProtocol(defaultProtocolForClientAndGroup("workbuddy", preferredIngressProtocol));
       setKeyId(enabledKeys[0]?.keyId ?? "");
-      setModelId(availableModels[0] ?? "");
+      setModelId(preferredModel);
       setDisplayName("");
       setPreview(null);
       setPreviewError("");
@@ -288,13 +303,14 @@ export function ExternalConfigDialog({
       resetL3State();
     }
     wasOpenRef.current = open;
-  }, [availableModels, enabledKeys, open, preferredIngressProtocol, resetL3State, resetProbeState]);
+  }, [enabledKeys, open, preferredIngressProtocol, preferredModel, resetL3State, resetProbeState]);
 
   useEffect(() => {
     if (!open) return;
     if (keyId && enabledKeys.some((k) => k.keyId === keyId)) return;
+    resetProbeState();
     setKeyId(enabledKeys[0]?.keyId ?? "");
-  }, [enabledKeys, keyId, open]);
+  }, [enabledKeys, keyId, open, resetProbeState]);
 
   const handleTierChange = (next: ExternalConfigTier) => {
     if (busy || next === tier) return;
@@ -505,6 +521,33 @@ export function ExternalConfigDialog({
   const currentL3WizardMatches = Boolean(l3WizardResult && l3WizardResultKey === currentL3ScopeKey);
   const currentL3Saved = Boolean(currentL3WizardMatches && l3WizardResult?.saved);
   const currentL3Copied = Boolean(l3SensitiveCopiedInfo && l3SensitiveCopiedInfo.scopeKey === currentL3ScopeKey);
+  configSavedRef.current = tier === "L2" ? currentL2Saved : currentL3Saved;
+
+  const notifyProbeFinalized = useCallback(
+    (result: ExportKeyProbeResult) => {
+      const presented = formatProbeResultPresentation(result, {
+        configSaved: configSavedRef.current,
+      });
+      onStatus(presented.badgeText, !result.connected && !result.timedOut);
+      toast.push({
+        tone: presented.tone === "ok" ? "ok" : presented.tone === "error" ? "error" : "warn",
+        title: presented.badgeText,
+        text: presented.detailText,
+      });
+    },
+    [onStatus, toast],
+  );
+
+  useUiEvent<ExportKeyProbeResult>(EXPORT_KEY_PROBE_FINISHED_EVENT, (payload) => {
+    if (!open) return;
+    const { next, finalized } = applyExportProbeFinishedEvent(probeStateRef.current, payload);
+    if (!finalized || !next.result) return;
+    stopProbeCountdown();
+    setProbeSecondsLeft(0);
+    probeStateRef.current = next;
+    setProbeState(next);
+    notifyProbeFinalized(next.result);
+  });
 
   const effectivePortConflict = preview?.portConflict ?? listPortConflict;
   const effectiveRestartRequired =
@@ -671,16 +714,17 @@ export function ExternalConfigDialog({
   };
 
   const handleStartProbe = async (targetProtocol: GatewayProtocol, targetModel: string) => {
-    if (!bridge || !groupId || !keyId || probing) return;
+    if (!bridge || !groupId || !keyId || probeStateRef.current.status === "listening") return;
     const seq = ++probeSeqRef.current;
+    const probeId = createExportProbeId();
     stopProbeCountdown();
-    setProbing(true);
-    setProbeResult(null);
-    setProbeFailed(false);
+    const listeningState = beginExportProbeState(probeId);
+    probeStateRef.current = listeningState;
+    setProbeState(listeningState);
     setProbeSecondsLeft(Math.ceil(PROBE_TIMEOUT_MS / 1000));
     const deadline = Date.now() + PROBE_TIMEOUT_MS;
     probeTimerRef.current = window.setInterval(() => {
-      if (seq !== probeSeqRef.current) return;
+      if (seq !== probeSeqRef.current || probeStateRef.current.status !== "listening") return;
       const remain = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
       setProbeSecondsLeft(remain);
     }, 1000);
@@ -688,31 +732,40 @@ export function ExternalConfigDialog({
       const result = await bridge.invoke<ExportKeyProbeResult>("gateways.exportKeys.probe", {
         groupId,
         keyId,
+        probeId,
         timeoutMs: PROBE_TIMEOUT_MS,
         ...(targetModel.trim() ? { modelId: targetModel.trim() } : {}),
         protocol: targetProtocol,
       });
       if (seq !== probeSeqRef.current) return;
-      setProbeResult(result);
-      const presented = formatProbeResultPresentation(result, {
-        configSaved: tier === "L2" ? currentL2Saved : currentL3Saved,
-      });
-      onStatus(presented.badgeText, !result.connected && !result.timedOut);
-      toast.push({
-        tone: presented.tone === "ok" ? "ok" : presented.tone === "error" ? "error" : "warn",
-        title: presented.badgeText,
-        text: presented.detailText,
-      });
+      const { next, finalized, responding } = applyExportProbeRpcResult(probeStateRef.current, probeId, result);
+      if (next === probeStateRef.current) return;
+      stopProbeCountdown();
+      setProbeSecondsLeft(0);
+      probeStateRef.current = next;
+      setProbeState(next);
+      if (responding && next.result) {
+        const presented = formatProbeResultPresentation(next.result, {
+          configSaved: configSavedRef.current,
+        });
+        onStatus(presented.badgeText, false);
+      } else if (finalized && next.result) {
+        notifyProbeFinalized(next.result);
+      }
     } catch (err) {
       if (seq !== probeSeqRef.current) return;
+      const { next, errored } = applyExportProbeRpcError(probeStateRef.current, probeId);
+      if (!errored) return;
+      stopProbeCountdown();
+      setProbeSecondsLeft(0);
+      probeStateRef.current = next;
+      setProbeState(next);
       const msg = errorText(err);
-      setProbeFailed(true);
       toast.push({ tone: "error", text: msg });
       onStatus(msg, true);
     } finally {
-      if (seq === probeSeqRef.current) {
+      if (seq === probeSeqRef.current && probeStateRef.current.status === "listening") {
         stopProbeCountdown();
-        setProbing(false);
         setProbeSecondsLeft(0);
       }
     }
@@ -761,18 +814,20 @@ export function ExternalConfigDialog({
     targetProtocol: GatewayProtocol,
     targetModel: string,
   ) => {
-    const presentation = probeResult
-      ? formatProbeResultPresentation(probeResult, { configSaved: savedReady })
+    const isListening = probeState.status === "listening";
+    const isResponding = probeState.status === "responding";
+    const presentation = probeState.result
+      ? formatProbeResultPresentation(probeState.result, { configSaved: savedReady })
       : null;
     return (
-      <div className="gate-extcfg-probe-card" data-external-config-probe="">
+      <div className="gate-extcfg-probe-card" data-external-config-probe="" data-probe-status={probeState.status}>
         <div className="gate-extcfg-preview-head">
           <span className="gate-extcfg-section-label">{gt("gate.extcfg.probeTitle")}</span>
           <div className="gate-extcfg-probe-badges">
             <StatusBadge tone={savedReady ? "ok" : "idle"} plain>
               {savedReady ? savedLabel : unsavedLabel}
             </StatusBadge>
-            {probing ? (
+            {isListening ? (
               <StatusBadge tone="working" plain>
                 {gt("gate.extcfg.probeListening", { sec: probeSecondsLeft })}
               </StatusBadge>
@@ -780,7 +835,7 @@ export function ExternalConfigDialog({
               <StatusBadge tone={presentation.tone} plain>
                 {presentation.badgeText}
               </StatusBadge>
-            ) : probeFailed ? (
+            ) : probeState.status === "error" ? (
               <StatusBadge tone="error" plain>
                 {gt("gate.extcfg.probeErrorBadge")}
               </StatusBadge>
@@ -796,18 +851,24 @@ export function ExternalConfigDialog({
           {gt("gate.extcfg.probeDesc", { model: targetModel || gt("gate.extcfg.probeFallbackModel") })}
         </p>
 
+        {presentation && (
+          <p className="gate-extcfg-muted" data-external-config-probe-detail="" role="status">
+            {presentation.detailText}
+          </p>
+        )}
+
         <div className="gate-extcfg-probe-actions">
           <Button
             size="small"
             variant={savedReady ? "primary" : "default"}
-            busy={probing}
-            disabled={!keyId || !targetModel.trim() || busy}
+            busy={isListening}
+            disabled={!keyId || !targetModel.trim() || busy || isListening}
             data-action="start-export-key-probe"
             onClick={() => void handleStartProbe(targetProtocol, targetModel)}
           >
-            {probing
+            {isListening
               ? gt("gate.extcfg.probeBtnWaiting", { sec: probeSecondsLeft })
-              : probeResult
+              : isResponding || probeState.result
                 ? gt("gate.extcfg.probeBtnRetry")
                 : gt("gate.extcfg.probeBtnStart")}
           </Button>
@@ -948,7 +1009,7 @@ export function ExternalConfigDialog({
                   className="sp-input gate-extcfg-mono-input"
                   disabled={busy}
                   value={modelId}
-                  placeholder={availableModels[0] || gt("gate.extcfg.modelPh")}
+                  placeholder={preferredModel || gt("gate.extcfg.modelPh")}
                   spellCheck={false}
                   autoComplete="off"
                   onChange={(e) => {
@@ -993,7 +1054,7 @@ export function ExternalConfigDialog({
                   disabled={busy}
                   value={displayName}
                   maxLength={80}
-                  placeholder={gt("gate.extcfg.displayNamePh", { name: modelId.trim() || availableModels[0] || groupName || groupId })}
+                  placeholder={gt("gate.extcfg.displayNamePh", { name: modelId.trim() || preferredModel || groupName || groupId })}
                   onChange={(e) => {
                     setDisplayName(e.target.value);
                   }}
@@ -1220,7 +1281,7 @@ export function ExternalConfigDialog({
                   className="sp-input gate-extcfg-mono-input"
                   disabled={busy}
                   value={modelId}
-                  placeholder={availableModels[0] || gt("gate.extcfg.modelPh")}
+                  placeholder={preferredModel || gt("gate.extcfg.modelPh")}
                   spellCheck={false}
                   autoComplete="off"
                   onChange={(e) => {

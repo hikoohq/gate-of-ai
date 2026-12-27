@@ -3,6 +3,7 @@ import { Button, ConfigSectionCard, ConfirmDialog, HelpTip, Notice, PaperSegment
 import type { GatewayProtocol } from "@hikoo-core/ai-law-contracts";
 import type { GatewayExportKey, GatewayRuntimeStatus } from "../../../src/contract.js";
 import { buildExportSnippet, type SnippetKind } from "../export-snippet.js";
+import { resolveExportDefaultModel } from "../external-config-model.js";
 import { PROTOCOL_SHORT, errorText } from "../gateway-draft.js";
 import { gt } from "../i18n.js";
 import { ExternalConfigDialog } from "./ExternalConfigDialog.js";
@@ -71,7 +72,22 @@ export function GroupExportKeysSection({
     try {
       const res = await bridge.invoke<{ keys: GatewayExportKey[] }>("gateways.exportKeys.list", { groupId });
       if (scopeRef.current !== seq) return;
-      setKeys(res?.keys ?? []);
+      const nextKeys = res?.keys ?? [];
+      setKeys(nextKeys);
+      setRevealed((prev) => {
+        const byId = new Map(nextKeys.map((row) => [row.keyId, row]));
+        let changed = false;
+        const next: Record<string, string> = {};
+        for (const [id, plain] of Object.entries(prev)) {
+          const row = byId.get(id);
+          if (row && row.enabled && row.suffix && plain.endsWith(row.suffix)) {
+            next[id] = plain;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
     } catch (err) { if (scopeRef.current === seq) toast.push({ tone: "error", text: errorText(err) }); }
     finally { if (scopeRef.current === seq) setLoading(false); }
   }, [bridge, groupId, toast]);
@@ -135,6 +151,14 @@ export function GroupExportKeysSection({
   const handleToggleEnabled = (item: GatewayExportKey) => runKeyOp(`toggle:${item.keyId}`, async (seq) => {
     const updated = await bridge!.invoke<GatewayExportKey>("gateways.exportKeys.update", { groupId, keyId: item.keyId, enabled: !item.enabled });
     if (scopeRef.current !== seq) return;
+    if (!updated.enabled) {
+      setRevealed((prev) => {
+        if (!Object.hasOwn(prev, item.keyId)) return prev;
+        const next = { ...prev };
+        delete next[item.keyId];
+        return next;
+      });
+    }
     setKeys((prev) => prev.map((k) => (k.keyId === item.keyId ? updated : k)));
     onStatus(
       updated.enabled
@@ -164,9 +188,17 @@ export function GroupExportKeysSection({
     });
   };
 
-  const firstActiveKey = keys.find((k) => k.enabled) ?? keys[0];
+  const firstActiveKey = useMemo(() => keys.find((k) => k.enabled) ?? null, [keys]);
+  const hasDisabledOnlyKeys = keys.length > 0 && !firstActiveKey;
   const activePlaintext = firstActiveKey ? (revealed[firstActiveKey.keyId] ?? "") : "";
-  const snippetText = useMemo(() => buildExportSnippet(snippetKind, baseUrl, activePlaintext, defaultModel ?? ""), [snippetKind, baseUrl, activePlaintext, defaultModel]);
+  const effectiveDefaultModel = useMemo(
+    () => resolveExportDefaultModel(defaultModel, availableModels),
+    [availableModels, defaultModel],
+  );
+  const snippetText = useMemo(
+    () => buildExportSnippet(snippetKind, baseUrl, activePlaintext, effectiveDefaultModel ?? ""),
+    [snippetKind, baseUrl, activePlaintext, effectiveDefaultModel],
+  );
   const snippetProtocol = SNIPPET_PROTOCOL_MAP[snippetKind];
   const effectiveNativeProtos = useMemo<readonly GatewayProtocol[]>(
     () => (routeNativeProtocols && routeNativeProtocols.length > 0 ? routeNativeProtocols : groupProtocol ? [groupProtocol] : []),
@@ -252,7 +284,19 @@ export function GroupExportKeysSection({
                     <Button size="small" variant="quiet" busy={busyId === `reveal:${item.keyId}`} onClick={() => plain ? setRevealed((p) => { const n = { ...p }; delete n[item.keyId]; return n; }) : void revealKey(item.keyId)}>
                       {plain ? gt("gate.common.hide") : gt("gate.export.viewBtn")}
                     </Button>
-                    <Button size="small" variant="quiet" className="gate-copy-btn" onClick={async () => { const s = await revealKey(item.keyId); if (s) await copyText(`key:${item.keyId}`, s, gt("gate.export.keyLabel", { name: item.name })); }}>
+                    <Button
+                      size="small"
+                      variant="quiet"
+                      className="gate-copy-btn"
+                      data-action="copy-export-key"
+                      disabled={!item.enabled || Boolean(busyId)}
+                      title={!item.enabled ? gt("gate.export.disabledKeyCopyTip") : undefined}
+                      onClick={async () => {
+                        if (!item.enabled || busyId) return;
+                        const s = await revealKey(item.keyId);
+                        if (s) await copyText(`key:${item.keyId}`, s, gt("gate.export.keyLabel", { name: item.name }));
+                      }}
+                    >
                       {copiedId === `key:${item.keyId}` ? gt("gate.common.copied") : gt("gate.export.copyKeyBtn")}
                     </Button>
                     <Button size="small" variant="quiet" busy={busyId === `toggle:${item.keyId}`} onClick={() => void handleToggleEnabled(item)}>
@@ -284,10 +328,37 @@ export function GroupExportKeysSection({
                 { value: "openai", label: gt("gate.export.snippetOpenai") },
               ]}
             />
-            <Button size="small" variant="quiet" className="gate-copy-btn" onClick={async () => { let text = snippetText; if (!activePlaintext && firstActiveKey) { const s = await revealKey(firstActiveKey.keyId); if (s) text = buildExportSnippet(snippetKind, baseUrl, s, defaultModel ?? ""); } await copyText("snippet", text, gt("gate.export.snippetLabel")); }}>
-              {copiedId === "snippet" ? gt("gate.export.copiedSnippet") : gt("gate.export.copySnippet")}
+            <Button
+              size="small"
+              variant="quiet"
+              className="gate-copy-btn"
+              data-action="copy-export-snippet"
+              disabled={Boolean(busyId)}
+              onClick={async () => {
+                if (busyId) return;
+                let text = snippetText;
+                if (!activePlaintext && firstActiveKey?.enabled) {
+                  const s = await revealKey(firstActiveKey.keyId);
+                  if (!s) return;
+                  text = buildExportSnippet(snippetKind, baseUrl, s, effectiveDefaultModel ?? "");
+                }
+                await copyText(
+                  "snippet",
+                  text,
+                  firstActiveKey ? gt("gate.export.snippetLabel") : gt("gate.export.templateLabel"),
+                );
+              }}
+            >
+              {copiedId === "snippet"
+                ? gt("gate.export.copiedSnippet")
+                : firstActiveKey
+                  ? gt("gate.export.copySnippet")
+                  : gt("gate.export.copyTemplate")}
             </Button>
           </div>
+          {hasDisabledOnlyKeys && (
+            <Notice tone="warn" text={gt("gate.export.allDisabledSnippetHint")} />
+          )}
           {effectiveNativeProtos.length > 0 && (
             <div className={`gate-export-bridge-pill ${snippetIsNative ? "gate-export-bridge-pill--native" : "gate-export-bridge-pill--bridged"}`}>
               <StatusBadge tone={snippetIsNative ? "ok" : "idle"} plain>
@@ -311,6 +382,7 @@ export function GroupExportKeysSection({
         routeNativeProtocols={effectiveNativeProtos}
         baseUrl={baseUrl}
         keys={keys}
+        defaultModel={effectiveDefaultModel}
         availableModels={availableModels}
         onClose={() => setExternalConfigOpen(false)}
         onCreateDefaultKey={handleCreateDefaultKeyForDialog}
