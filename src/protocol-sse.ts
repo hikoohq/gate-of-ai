@@ -6,7 +6,7 @@ import {
   anthropicOutput, argumentsText, chatTool, finishReason, object, outputItemId, protocolError, readUsage, renderUsage,
   responseItem, responseMessagePartText, responsesOutput, responseText, rows, string, toolPart, type JsonObject, type ModelOutput, type ModelPart,
 } from "./protocol-content.js";
-import { normalizeTokenUsage, readUsageParts, type ExtractedUsage } from "./usage-peek.js";
+import { chatStreamUsage, normalizeTokenUsage, readUsageParts, type ExtractedUsage } from "./usage-peek.js";
 
 type ToolPart = Extract<ModelPart, { type: "tool" }>;
 
@@ -222,7 +222,7 @@ class ModelStream {
   }
 
   private acceptChat(payload: JsonObject): void {
-    this.usage(payload.usage);
+    this.usage(chatStreamUsage(payload));
     this.begin(payload);
     const choice = rows(payload.choices).find(({ index }) => index === undefined || index === 0);
     const delta = object(choice?.delta);

@@ -33,7 +33,7 @@ export interface ResolvedProviderAdapter {
   resolveEndpoint(gateway: ProviderGateway, models?: boolean): string;
   resolveConsoleUrl(gateway: ConsoleGateway): string | undefined;
   buildHeaders(gateway: ProviderGateway, context?: AdapterHeaderContext): Record<string, string> | undefined;
-  transformRequestBody?(gateway: ProviderGateway, body: Record<string, unknown>): Record<string, unknown> | undefined;
+  transformRequestBody?(gateway: ProviderGateway, body: Record<string, unknown>, bridged?: boolean): Record<string, unknown> | undefined;
   planListModels(gateway: AdapterGateway, cursor?: string): Promise<AdapterRequestPlan>;
   parseModels(gateway: AdapterGateway, response: AdapterHttpResponse): Promise<ProviderModelListParseResult>;
   planQuotaQuery?(gateway: AdapterGateway): Promise<AdapterRequestPlan | undefined>;
@@ -117,7 +117,7 @@ export interface BaseProviderAdapter {
   planQuotaQuery?(gateway: AdapterGateway): Promise<AdapterRequestPlan | undefined>;
   parseQuota?(gateway: AdapterGateway, response: AdapterHttpResponse): Promise<unknown>;
   resolveQuotaLookup?(url: string): Promise<LookupFunction>;
-  transformRequestBody?(gateway: ProviderGateway, body: Record<string, unknown>): Record<string, unknown> | undefined;
+  transformRequestBody?(gateway: ProviderGateway, body: Record<string, unknown>, bridged?: boolean): Record<string, unknown> | undefined;
 }
 
 export abstract class BaseProviderAdapter implements ResolvedProviderAdapter {

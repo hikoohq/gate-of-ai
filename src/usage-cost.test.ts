@@ -381,3 +381,20 @@ test("own UI pricing and reports validate input and export only escaped statisti
   assert.match(md.content, /2 次未定价请求/);
   for (const secret of [apiKey, endpoint.apiKey, prompt]) assert.ok(![csv.content, md.content].some(text => text.includes(secret)));
 });
+
+test("W10-29 Ollama Cloud and mapped cloud models stay unpriced without a price", async t => {
+  const app = await setup(t), store = new UsageStore(app.home);
+  await store.load();
+  try {
+    for (const [id, url, upstreamModel] of [["remote", "https://ollama.com/v1", "unknown"],
+      ["mapped", "http://localhost:11434/v1", "unknown:cloud"], ["local", "http://localhost:11434/v1", "unknown"]]) {
+      const gateway = validateGateway(id, provider(url, { adapter: "ollama", authMode: id === "remote" ? "api-key" : "none" }));
+      store.record({ gatewayId: id, model: "alias", upstreamModel, pricingGateway: gateway,
+        usage: { inputTokens: 4, outputTokens: 6 }, error: false });
+      const expected = id === "local" ? ["ollama-free", 0, 0] : ["unpriced", null, 1];
+      for (const row of [store.summary({ gatewayId: id }).rows[0], store.queryLedger({ gatewayId: id }).entries[0]])
+        assert.deepEqual([row.priceSource, row.estimatedCostUsd, row.unpricedRequests], expected, id);
+      assert.equal(resolveBucketPrice({ gatewayId: id, model: "alias", upstreamModel }, [], gateway).priceSource, expected[0]);
+    }
+  } finally { await store.dispose(); }
+});

@@ -138,7 +138,10 @@ export class HealthTracker {
       ...(nextMessage ? { message: nextMessage } : {}),
     };
 
-    if (preserveExhausted || isQuotaExhausted) {
+    if (isQuotaExhausted && classification.quotaResetAtMs && classification.quotaResetAtMs > now) {
+      base.status = "cooldown";
+      base.cooldownUntil = classification.quotaResetAtMs;
+    } else if (preserveExhausted || isQuotaExhausted) {
       base.status = "exhausted";
       delete base.cooldownUntil;
     } else if (isRateLimited) {

@@ -9,6 +9,7 @@ import {
   defaultClassifyHttpError,
   extractErrorSummary,
   includeJsonEscapes,
+  parseRetryAfterMs,
   redactSecrets,
   sanitizeAdapterPlan,
   sanitizeResponseHeadersForAdapter,
@@ -93,9 +94,10 @@ export async function classifyUpstreamError(
   secrets: ReadonlyArray<string | undefined>,
 ): Promise<{ classified: GatewayProviderClassification; code: string }> {
   const classified: GatewayProviderClassification = await adapters.classifyError(provider, status, headers, bodySnippet, secrets);
-  if (status === 429 && classified.kind === "rate_limited") {
+  if (classified.kind === "rate_limited") {
     const nowMs = Date.now();
-    const quotaResetAtMs = Date.parse(parseQuotaResponseHeaders(headers, { status, nowMs })?.resetsAt ?? "");
+    classified.retryAfterMs ??= parseRetryAfterMs(headers);
+    const quotaResetAtMs = Date.parse(parseQuotaResponseHeaders(headers, { status: 429, nowMs })?.resetsAt ?? "");
     if (quotaResetAtMs > nowMs) classified.quotaResetAtMs = quotaResetAtMs;
   }
   return { classified, code: errorCodeFromClassification(classified) };
@@ -381,7 +383,7 @@ export function selectModel(gateway: Pick<ProviderGateway, "models" | "defaultMo
 }
 
 export function upstreamRequestBody(
-  gateway: ProviderGateway, raw: string, body: Record<string, unknown>, model?: string,
+  gateway: ProviderGateway, raw: string, body: Record<string, unknown>, model?: string, bridged = false,
 ): string {
   const mapped = (body.model === undefined || typeof body.model === "string") && model !== body.model
     ? { ...body, model } : body;
@@ -394,7 +396,7 @@ export function upstreamRequestBody(
     if (Array.isArray(request.tools) && request.tools.length && request.tool_choice == null) request.tool_choice = "auto";
     return JSON.stringify({ ...request, instructions, store: false, stream: true });
   }
-  const adapted = builtinAdapterFor(gateway)?.transformRequestBody?.(gateway, mapped) ?? mapped;
+  const adapted = builtinAdapterFor(gateway)?.transformRequestBody?.(gateway, mapped, bridged) ?? mapped;
   return adapted === body ? raw : JSON.stringify(adapted);
 }
 
@@ -620,7 +622,9 @@ export async function probeUpstream(
       ? { input: "ping", max_output_tokens: 16 }
       : requireChatCompletion
         ? { messages: [{ role: "user", content: "Reply with OK." }] }
-        : { messages: [{ role: "user", content: "ping" }], max_tokens: 1 };
+        : { messages: [{ role: "user", content: "ping" }],
+          ...(gateway.protocol === "openai-chat" && gateway.adapter === "openai" && new URL(testedUrl).origin === "https://api.openai.com"
+            ? { max_completion_tokens: 1 } : { max_tokens: 1 }) };
     const request = { ...input, model: modelUsed, stream: false };
     const body = modelUsed === undefined ? undefined : upstreamRequestBody(gateway, JSON.stringify(request), request, modelUsed);
     const headersFor = (token?: string) =>

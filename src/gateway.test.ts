@@ -607,4 +607,21 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.equal((await post(dropEp, { model: "v", input: "hi", stream: false })).status, 200);
     assert.deepEqual(hits, ["/drop/chat/completions", "/drop/chat/completions"]);
   });
+
+  test("W10-28 only official OpenAI Chat probes use max_completion_tokens", async t => {
+    const bodies: Record<string, unknown>[] = [];
+    routeFixtureHttps(t, await http(t, async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      bodies.push(JSON.parse(body));
+      json(res, { id: "probe", choices: [{ message: { content: "OK" } }] });
+    }));
+    const app = await setup(t);
+    for (const [host, protocol] of [["api.openai.com", "openai-chat"], ["compat.test", "openai-chat"], ["api.openai.com", "openai-responses"]]) {
+      const document = provider("https://" + host + "/v1", { adapter: "openai", protocol, defaultModel: "o3", authMode: "api-key", proxy: { mode: "direct" } });
+      await app.call("gateways.test", { document, apiKey }, ui);
+    }
+    assert.deepEqual(bodies.map(b => [b.max_tokens, b.max_completion_tokens, b.max_output_tokens]),
+      [[undefined, 1, undefined], [1, undefined, undefined], [undefined, undefined, 16]]);
+  });
 }

@@ -38,6 +38,7 @@ export const chinaAndLocalProviders = {
       "dashscope-intl.aliyuncs.com",
       "dashscope-us.aliyuncs.com",
       "cn-hongkong.dashscope.aliyuncs.com",
+      "*.cn-hongkong.maas.aliyuncs.com",
     ],
     supportedProtocols: ["openai-chat", "openai-responses", "anthropic-messages"],
     defaultUpstreamUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -80,7 +81,12 @@ export const chinaAndLocalProviders = {
       {
         id: "hk",
         label: "中国香港",
-        upstreamUrl: "https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1",
+        upstreamUrl: "https://cn-hongkong.maas.aliyuncs.com/compatible-mode/v1",
+        protocolUpstreamUrls: {
+          "openai-chat": "https://cn-hongkong.maas.aliyuncs.com/compatible-mode/v1",
+          "openai-responses": "https://cn-hongkong.maas.aliyuncs.com/compatible-mode/v1",
+          "anthropic-messages": "https://cn-hongkong.maas.aliyuncs.com/apps/anthropic",
+        },
       },
     ],
     quotaMode: "manual-only",
@@ -137,7 +143,8 @@ export const chinaAndLocalProviders = {
     regionalConsoleUrls: [{ hosts: ["api.z.ai"], url: "https://z.ai/manage-apikey/billing" }],
     errorRules: [
       { code: "1113", kind: "quota_exhausted", message: "智谱 BigModel 余额不足或无可用资源包（1113）。" },
-      { code: ["1309", "1310"], kind: "quota_exhausted", message: "智谱 GLM Coding Plan 套餐已过期或周期额度已耗尽（{code}）。" },
+      { code: "1309", kind: "quota_exhausted", message: "智谱 GLM Coding Plan 套餐已过期（1309）。" },
+      { code: "1310", kind: "rate_limited", message: "智谱 GLM Coding Plan 周期额度已耗尽（1310）。" },
       { code: ["1000", "1001", "1002", "1003", "1005", "1220"], kind: "auth_error", message: "智谱 BigModel 鉴权失败或无权限（{code}）。" },
       { code: ["1302", "1303", "1305", "1308"], kind: "rate_limited", message: "智谱 BigModel 触发并发或窗口速率限制（{code}）。" },
       { code: "1211", kind: "client_error", message: "智谱 BigModel 找不到指定模型（1211），请核对模型 ID。" },

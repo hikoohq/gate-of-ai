@@ -2,6 +2,7 @@ import * as assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import type { ProviderGateway } from "@hikoo-core/ai-scroll-spec";
+import { group, http, json, post, provider, setup } from "./gateway.test.js";
 import { normalizeRemoteModels } from "./adapter-presets.js";
 import { createSseBridgeTransform, translateJsonResponse, translateRequestBody } from "./protocol-bridge.js";
 import { selectModel, upstreamRequestBody } from "./upstream.js";
@@ -164,4 +165,24 @@ test("SSE skips malformed frames and orders Anthropic blocks without losing inte
   assert.deepEqual([failure.type, failure.response.status, failure.response.error], [
     "response.failed", "failed", { code: "upstream_error", message: "Connection lost" },
   ]);
+});
+
+test("W10-24 DeepSeek Chat disables thinking from the first bridged tool turn only", async t => {
+  const sent: { tools?: unknown[]; thinking?: { type: string }; messages: { tool_call_id?: string }[] }[] = [];
+  const origin = await http(t, async (req, res) => {
+    let data = "";
+    for await (const chunk of req) data += chunk;
+    sent.push(JSON.parse(data));
+    json(res, { choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+  });
+  const app = await setup(t);
+  const ds = await app.save("ds", provider(origin, { adapter: "deepseek" }));
+  const virtual = await app.save("bridge", group([], { virtualModels: [{ id: "v", routes: [{ gatewayId: "ds", model: "real" }] }] }));
+  const { endpoint } = await app.issue(virtual, undefined, responses);
+  await post(endpoint, { model: "v", input: "hi", tools: [{ type: "function", name: "lookup", parameters: { type: "object" } }] });
+  await post(endpoint, { model: "v", input: [{ type: "function_call", call_id: "one", name: "lookup", arguments: "{}" },
+    { type: "function_call_output", call_id: "one", output: "ok" }] });
+  await post((await app.issue(ds)).endpoint, { tools: sent[0].tools, thinking: { type: "enabled" } });
+  assert.deepEqual(sent.map(body => body.thinking?.type), ["disabled", "disabled", "enabled"]);
+  assert.equal(sent[1].messages.at(-1)?.tool_call_id, "one");
 });

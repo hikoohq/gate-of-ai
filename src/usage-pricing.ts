@@ -16,7 +16,7 @@ export function resolveBucketPrice(
   rules: readonly GatewayCustomPriceRule[] | undefined,
   gateway?: Gateway,
 ) {
-  const isLocalFree = bucket.localFree ?? Boolean(gateway && isProviderGateway(gateway) && isLocalUsageFree(gateway));
+  const isLocalFree = bucket.localFree ?? Boolean(gateway && isProviderGateway(gateway) && isLocalUsageFree(gateway, bucket.upstreamModel ?? bucket.model));
   return resolveEffectiveModelPrice({ ...bucket, isLocalFree }, rules);
 }
 
