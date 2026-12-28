@@ -2,7 +2,8 @@ import * as assert from "node:assert/strict";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { test } from "node:test";
-import { createUsagePeek } from "./usage-peek.js";
+import { createUsageEntry } from "./usage-ledger.js";
+import { createUsagePeek, parseUsageObject } from "./usage-peek.js";
 
 test("oversized Responses frames recover nested terminal usage across chunks and at EOF", async () => {
   const usage = { input_tokens: 18, output_tokens: 12, input_tokens_details: { cached_tokens: 5 },
@@ -131,5 +132,26 @@ test("W5-22/23 large content marks the first token once and preserves candidate 
     ];
     await pipeline(Readable.from(data.map(frame)), peek.transform, new Writable({ write(_c, _e, cb) { cb(); } }));
     assert.deepEqual([first, peek.hasTerminalEvent(), peek.hasProtocolError()], [1, true, true]);
+  }
+});
+
+test("W10-30 Chat adds separate reasoning only when confirmed by total tokens", () => {
+  for (const [total, completion] of [[103, 3], [103, 13], [undefined, 13]]) {
+    const usage = parseUsageObject("openai-chat", { prompt_tokens: 90, completion_tokens: completion,
+      completion_tokens_details: { reasoning_tokens: 10 }, total_tokens: total });
+    const entry = createUsageEntry({ error: false, usage }, new Date());
+    assert.deepEqual([entry.totalTokens, entry.visibleOutputTokens, entry.reasoningTokens], [103, 3, 10]);
+  }
+});
+
+test("W10-31 Groq stream usage falls back to x_groq exactly once", async () => {
+  const x_groq = { usage: { prompt_tokens: 4, completion_tokens: 6 } };
+  for (const [frame, total] of [[{ x_groq }, 10], [{ x_groq, usage: { prompt_tokens: 1, completion_tokens: 2 } }, 3], [{}, 0]] as const) {
+    const peek = createUsagePeek("openai-chat", "text/event-stream");
+    await pipeline(Readable.from(["data: " + JSON.stringify(frame) + "\n\ndata: [DONE]\n\n"]),
+      peek.transform, new Writable({ write(_chunk, _encoding, done) { done(); } }));
+    const usage = peek.getUsage();
+    assert.equal(createUsageEntry({ error: false, usage }, new Date()).totalTokens, total);
+    if (!total) assert.equal(usage, undefined);
   }
 });

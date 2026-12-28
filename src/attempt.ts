@@ -224,7 +224,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
     }
     throw error;
   }
-  const outgoing = upstreamRequestBody(provider, bridged ? JSON.stringify(request) : rawBody, request, input.upstreamModel);
+  const outgoing = upstreamRequestBody(provider, bridged ? JSON.stringify(request) : rawBody, request, input.upstreamModel, bridged);
 
   const syncSafeModels = () => {
     diagBase.logicalModel = safeText(diagBase.logicalModel);
@@ -328,7 +328,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
         const shouldRetry = transientHttp && retryableHttp && canRetrySameRoute(sameRetry);
         if (quotaCurrent()) {
           if (!shouldRetry) health.recordFailure(provider.id, classified, upstream.status, code, cooldownMs);
-          quota.observeHeaders(savedProvider, upstream.headers, upstream.status, secrets);
+          quota.observeHeaders(savedProvider, upstream.headers, upstream.status, secrets, classified.kind === "rate_limited");
         }
         if (shouldRetry) {
           errRead.rest?.destroy();

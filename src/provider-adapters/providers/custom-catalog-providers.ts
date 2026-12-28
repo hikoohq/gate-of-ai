@@ -1,5 +1,5 @@
 import type { ProviderErrorClassification } from "@hikoo-core/ai-law-contracts";
-import { extractErrorSummary } from "../../adapter-http.js";
+import { extractErrorSummary, parseRetryAfterMs } from "../../adapter-http.js";
 import { parseProviderBalance, parseStepFunQuota } from "../../quota-parsers.js";
 import { anthropicBase, BaseProviderAdapter, bearerOverride, builtinAdapterInfo, planOfficialBalance, stripSlash, type ConsoleGateway, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
 import { regionalConsoleUrl } from "../declarative.js";
@@ -74,7 +74,7 @@ export class GiteeAiAdapter extends BaseProviderAdapter {
   override async classifyError(gateway: AdapterGateway, status: number, headers: Headers, body: string): Promise<ProviderErrorClassification> {
     const message = extractErrorSummary(body).message ?? "";
     if (status === 400 && /free API access limit exceeded|已达到最大当日免费 API 使用次数/i.test(message)) {
-      return { kind: "quota_exhausted", retryable: true, message: "模力方舟当日免费额度已用尽。" };
+      return { kind: "rate_limited", retryable: true, retryAfterMs: parseRetryAfterMs(headers), message: "模力方舟当日免费额度已用尽。" };
     }
     return await super.classifyError(gateway, status, headers, body);
   }

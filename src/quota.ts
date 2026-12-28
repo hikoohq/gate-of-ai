@@ -555,13 +555,14 @@ export class QuotaTracker {
     this.catalog = catalog;
   }
 
-  observeHeaders(gateway: ProviderGateway, headers: Headers, status?: number, secrets?: Secrets): void {
+  observeHeaders(gateway: ProviderGateway, headers: Headers, status?: number, secrets?: Secrets, rateLimited = false): void {
     if (this.disposed) return;
     const gatewayId = gateway.id;
     const fingerprint = this.checkFingerprint(gateway);
     this.catalog.set(gatewayId, gateway);
     const nowMs = Date.now();
-    const values = parseQuotaResponseHeaders(headers, { status, nowMs });
+    const limited = status === 429 || rateLimited;
+    const values = parseQuotaResponseHeaders(headers, { status: limited ? 429 : status, nowMs });
     if (!values) {
       if (status !== undefined && status >= 200 && (status < 300 || status >= 500) &&
           this.headerResults.get(gatewayId)?.snapshot.state === "rate_limited") {
@@ -571,11 +572,11 @@ export class QuotaTracker {
       return;
     }
     const health = this.health.get(gatewayId, nowMs);
-    if (status === 429 && health.status === "cooldown" && health.lastHttpStatus === 429 && health.cooldownUntil !== undefined) {
+    if (limited && health.status === "cooldown" && health.lastHttpStatus === status && health.cooldownUntil !== undefined) {
       values.resetsAt = new Date(health.cooldownUntil).toISOString();
     }
     const observed = snapshot(gatewayId, values, "response-header", new Date(nowMs).toISOString());
-    const hardLimit = status !== 429 && (status === 402 || isUnifiedQuotaRejected(headers));
+    const hardLimit = !limited && (status === 402 || isUnifiedQuotaRejected(headers));
     this.fingerprints.set(gatewayId, fingerprint);
     const previous = this.store.get(gatewayId)?.headerSnapshot;
     const windows = mergePeriodicHeaderWindows(previous?.windows, observed.windows);
@@ -585,7 +586,7 @@ export class QuotaTracker {
       this.store.recordHeaders(fingerprint, observed, nowMs, status !== undefined && status >= 200 && status < 300, secrets);
     }
     const history = this.store.get(gatewayId)?.headerSnapshot?.sampleHistory;
-    const sampleHistory = status === 429 ? sampleHistoryForRateLimit(history, observed.windows) : history;
+    const sampleHistory = limited ? sampleHistoryForRateLimit(history, observed.windows) : history;
     this.headerResults.set(gatewayId, { snapshot: {
       ...observed, ...(windows && { windows }), ...(resetsAt && { resetsAt }), ...(sampleHistory && { sampleHistory }),
     }, status, hardLimit, freshWindows: observed.windows });
@@ -595,7 +596,7 @@ export class QuotaTracker {
     const last = this.lastHeaderPublishAt.get(gatewayId);
     const published = this.published.get(gatewayId);
     if (last !== undefined && nowMs - last < HEADER_PUBLISH_INTERVAL_MS && published?.state === next.state &&
-      (status !== 429 || isDeepStrictEqual(published.sampleHistory, next.sampleHistory))) return;
+      (!limited || isDeepStrictEqual(published.sampleHistory, next.sampleHistory))) return;
     const burnRate = !next.stale && !next.errorKind ? this.burnRates.get(gatewayId)?.predict(nowMs) : undefined;
     if (this.publish(burnRate ? { ...next, burnRate } : next)) {
       this.lastHeaderPublishAt.set(gatewayId, nowMs);
@@ -654,7 +655,7 @@ export class QuotaTracker {
     if (this.disposed || this.syncingHealthIds.has(id)) return;
     const header = this.headerResults.get(id);
     const rateLimitEnded = header?.snapshot.state === "rate_limited" &&
-      (health.status === "healthy" ? header.status === 429 : health.lastHttpStatus !== 429);
+      (health.status === "healthy" ? (header.status ?? 0) >= 400 : health.lastHttpStatus !== header.status);
     if (rateLimitEnded) this.headerResults.delete(id);
     const cached = this.results.get(id);
     // A newer inference rejection takes precedence over a cached balance error until recovery.

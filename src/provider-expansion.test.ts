@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { isProviderGateway, validateGateway, type GatewayProtocol, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
+import { provider, setup } from "./gateway.test.js";
 import { BUILTIN_BY_ID } from "./adapter-presets.js";
 import { fetchUpstreamModels, probeUpstream, upstreamHeaders, upstreamUrl } from "./upstream.js";
 
@@ -197,4 +198,18 @@ test("classifies documented auth, quota and throttling errors independently", as
   const infini = adapter("infini-ai");
   assert.equal((await infini.classifyError(gateway("infini-ai"), 403, new Headers(), '{"code":10024}')).kind,
     "quota_exhausted");
+});
+
+test("W10-27 DashScope HK needs a workspace host and the correct protocol base", async t => {
+  const app = await setup(t), hk = adapter("dashscope").info.regionalEndpoints!.find(r => r.id === "hk")!;
+  const base = "https://space.cn-hongkong.maas.aliyuncs.com";
+  const doc = (url: string) => provider(url, { adapter: "dashscope", protocol: "anthropic-messages" });
+  for (const url of [hk.upstreamUrl, base + "/compatible-mode/v1"]) {
+    await assert.rejects(app.save("hk", doc(url)), /香港/);
+  }
+  const url = hk.protocolUpstreamUrls!["anthropic-messages"]!.replace("https://", "https://space.");
+  await app.save("hk", doc(url));
+  const gw = gateway("dashscope", "anthropic-messages", url);
+  assert.equal(upstreamUrl(gw), base + "/apps/anthropic/v1/messages");
+  assert.equal((await adapter("dashscope").planListModels(gw)).url, base + "/compatible-mode/v1/models");
 });

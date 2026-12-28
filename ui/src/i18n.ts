@@ -546,6 +546,25 @@ export const GATE_MESSAGES = {
   "gate.adapter.cap.modelsManual": { "zh-CN": "手动填写模型", en: "Manual Models" },
   "gate.adapter.cap.regionLabel": { "zh-CN": "官方区域端点", en: "Official Regions" },
   "gate.adapter.cap.regionHint": { "zh-CN": "切换区域会自动同步当前协议的官方接口地址", en: "Switching region syncs the official URL for the selected protocol" },
+  "gate.region.dashscope.cnBeijing": { "zh-CN": "国内北京", en: "China (Beijing)" },
+  "gate.region.dashscope.sg": { "zh-CN": "国际新加坡", en: "Singapore" },
+  "gate.region.dashscope.us": { "zh-CN": "美区弗吉尼亚", en: "US (Virginia)" },
+  "gate.region.dashscope.hk": { "zh-CN": "中国香港", en: "Hong Kong" },
+  "gate.region.dashscopeHk.label": { "zh-CN": "中国香港业务空间 ID", en: "Hong Kong Workspace ID" },
+  "gate.region.dashscopeHk.placeholder": { "zh-CN": "例如 ws-xxxxxxxx", en: "e.g. ws-xxxxxxxx" },
+  "gate.region.dashscopeHk.apply": { "zh-CN": "应用香港地址", en: "Apply HK URLs" },
+  "gate.region.dashscopeHk.hint": {
+    "zh-CN": "百炼中国香港区须填写有效业务空间 ID 才会生成地址，缺失时不会自动启用或发送推理。",
+    en: "DashScope Hong Kong requires a valid Workspace ID before applying URLs; it will not auto-enable or send requests without one.",
+  },
+  "gate.region.dashscopeHk.invalid": {
+    "zh-CN": "业务空间 ID 仅能包含字母、数字和连字符（-），不含空格或点号，且首尾须为字母或数字，例如 ws-xxxxxxxx。",
+    en: "Workspace ID can only use letters, digits, and hyphens (-) with no spaces or dots, starting and ending with a letter or digit (e.g. ws-xxxxxxxx).",
+  },
+  "gate.region.dashscopeHk.preview": {
+    "zh-CN": "将写入 {host}",
+    en: "Will apply {host}",
+  },
   "gate.adapter.cap.console": { "zh-CN": "官方控制台", en: "Console" },
 
   // Provider Preset Quick Wall
@@ -1097,6 +1116,14 @@ export const GATE_MESSAGES = {
   "gate.proto.urlInvalidErr": {
     "zh-CN": "{proto} 接口地址格式无效，请输入以 http:// 或 https:// 开头的完整地址（例如 https://api.example.com/v1）。",
     en: "{proto} endpoint URL is invalid. Enter a full URL starting with http:// or https:// (e.g. https://api.example.com/v1).",
+  },
+  "gate.proto.dashscopeHkWorkspaceErr": {
+    "zh-CN": "百炼中国香港区 {proto} 需在地址前补充有效业务空间 ID，例如 https://<WorkspaceId>.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1（Anthropic 为 /apps/anthropic）。",
+    en: "DashScope Hong Kong {proto} requires a valid Workspace ID subdomain, e.g. https://<WorkspaceId>.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1 (or /apps/anthropic for Anthropic).",
+  },
+  "gate.proto.dashscopeHkProtocolPathErr": {
+    "zh-CN": "百炼中国香港区 {proto} 需使用 HTTPS 地址且路径为 {expectedPath}。",
+    en: "DashScope Hong Kong {proto} requires an HTTPS URL ending in {expectedPath}.",
   },
   "gate.proxyTab.card1.pill": { "zh-CN": "节点操作即时生效", en: "Node changes live" },
   "gate.proxyTab.addNode": { "zh-CN": "新增单节点", en: "Add Node" },

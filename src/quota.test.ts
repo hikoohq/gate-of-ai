@@ -2333,3 +2333,53 @@ test("W5-22 non-MiniMax base_resp metadata cannot complete a Chat stream without
   assert.deepEqual([health.lastErrorCode, health.consecutiveFailures, Boolean(health.lastSuccessAt)],
     ["GATEWAY_UPSTREAM_STREAM_FAILED", 1, false]);
 });
+
+test("W10-25 OpenRouter budget and in-flight errors switch routes until recovery, unlike auth failures", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let status = 403, metadata: object = {};
+  const hits: string[] = [];
+  const origin = await http(t, (req, res) => {
+    const id = req.url!.split("/")[1];
+    hits.push(id);
+    if (id === "backup" || status === 200) return json(res, { id });
+    if (status === 402) res.setHeader("Retry-After", "2");
+    json(res, { error: { metadata } }, status);
+  });
+  const app = await setup(t);
+  await app.save("primary", openRouter(origin + "/primary"), { apiKey });
+  await app.save("backup", provider(origin + "/backup"));
+  const { endpoint } = await app.issue(await app.save("routes", group(["primary", "backup"])));
+  for (const [code, limit_source, wait] of [[403, "openrouter_workspace_budget", 3600000], [402, "openrouter_in_flight_budget", 2000]] as const) {
+    status = code;
+    metadata = { limit_source, ...(code === 403 && { resets_at: new Date(Date.now() + wait).toISOString() }) };
+    hits.length = 0;
+    assert.equal((await post(endpoint)).status, 200);
+    const { health, quota } = await app.get("primary");
+    assert.deepEqual([health.lastHttpStatus, health.cooldownUntil], [code, Date.now() + wait]);
+    if (code === 402) assert.equal(quota?.state, "rate_limited");
+    status = 200;
+    t.mock.timers.tick(wait - 1);
+    await post(endpoint);
+    t.mock.timers.tick(1);
+    await post(endpoint);
+    assert.deepEqual(hits, ["primary", "backup", "backup", "primary"]);
+  }
+  status = 403;
+  metadata = {};
+  assert.equal((await post(endpoint)).status, 403);
+});
+
+test("W10-26 periodic limits reopen BigModel and Gitee AI routes", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const health = new HealthTracker();
+  for (const [id, status, error, wait] of [["bigmodel", 429, { code: 1310 }, 60000],
+    ["gitee-ai", 400, { message: "free API access limit exceeded" }, 3000]] as const) {
+    const headers = new Headers(status === 400 ? { "Retry-After": "3" } : {});
+    const result = await BUILTIN_BY_ID.get(id)!.classifyError({ id, name: id, protocol: "openai-chat", upstreamUrl: "https://fixture.test" },
+      status, headers, JSON.stringify({ error }));
+    health.recordFailure(id, result, status);
+    assert.deepEqual(health.evaluateRoute(id), { state: "cooldown", cooldownUntil: Date.now() + wait });
+    t.mock.timers.tick(wait);
+    assert.equal(health.evaluateRoute(id).state, "half-open");
+  }
+});

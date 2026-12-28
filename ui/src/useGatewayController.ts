@@ -872,7 +872,11 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         presetMetaRef.current = applied.meta;
         candidate = applied.draft;
       } else {
-        const updated = { ...prev, adapter: nextAdapterId };
+        const updated = {
+          ...prev,
+          adapter: nextAdapterId,
+          pendingRegionId: nextAdapterId === prev.adapter ? prev.pendingRegionId : undefined,
+        };
         candidate = updated;
         if (creatingRef.current && nextAdapterId && preset) {
           const applied = applyAdapterPresetToDraft(updated, preset, presetMetaRef.current);

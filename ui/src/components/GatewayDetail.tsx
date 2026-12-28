@@ -227,6 +227,14 @@ export function GatewayDetail(props: GatewayDetailProps) {
       setEndpointUrlError(null);
       return true;
     }
+    if (urlErr.code === "dashscope_hk_workspace_required" && draft.pendingRegionId === "hk") {
+      setSubmitAttempted(true);
+      setEndpointUrlError(null);
+      if (!creating) setSubTab("conn");
+      toast.push({ tone: "error", text: urlErr.message });
+      queueMicrotask(() => focusFormField("gate-dashscope-hk-workspace"));
+      return false;
+    }
     setEndpointUrlError((prev) => ({
       protocol: urlErr.protocol,
       message: urlErr.message,
@@ -235,6 +243,11 @@ export function GatewayDetail(props: GatewayDetailProps) {
     if (!creating) setSubTab("conn");
     toast.push({ tone: "error", text: urlErr.message });
     return false;
+  };
+
+  const handleGuardedTest = (protocol?: GatewayProtocol) => {
+    if (!isGroup && !validateEndpointsOrFocus()) return;
+    onTest(protocol);
   };
 
   const handleCreateSave = () => {
@@ -317,6 +330,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const routingDirty = !creating && (sectionDirty.proxy || sectionDirty.headers);
   const metaDirty = !creating && sectionDirty.tags;
 
+  const isPendingDashscopeHk = draft.adapter === "dashscope" && draft.pendingRegionId === "hk";
   const liveEndpointUrlError = useMemo(() => validateProviderEndpointsForSave(draft), [draft]);
   const showLiveEndpointUrlError = creating
     ? submitAttempted || endpointUrlTouched
@@ -324,10 +338,10 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const effectiveUrlError = useMemo(
     () =>
       endpointUrlError ??
-      (liveEndpointUrlError && showLiveEndpointUrlError
+      (liveEndpointUrlError && showLiveEndpointUrlError && !(isPendingDashscopeHk && liveEndpointUrlError.code === "dashscope_hk_workspace_required")
         ? { protocol: liveEndpointUrlError.protocol, message: liveEndpointUrlError.message, seq: 0 }
         : null),
-    [endpointUrlError, liveEndpointUrlError, showLiveEndpointUrlError],
+    [endpointUrlError, isPendingDashscopeHk, liveEndpointUrlError, showLiveEndpointUrlError],
   );
   const liveIdCheck = useMemo(
     () => (creating ? validateHikooIdInput(draft.id, { required: true, existingIds: existingGatewayIds }) : { valid: true as const, message: "" }),
@@ -377,12 +391,21 @@ export function GatewayDetail(props: GatewayDetailProps) {
       });
     }
     if (!isGroup && liveEndpointUrlError && (creating || dirty)) {
-      list.push({
-        fieldId: `${subtabPrefix}-url-${liveEndpointUrlError.protocol}`,
-        label: gt("gate.proto.urlLabel", { proto: PROTOCOL_SHORT[liveEndpointUrlError.protocol] }),
-        message: cleanIssue(liveEndpointUrlError.message),
-        tabId: `${PROTO_TAB_PREFIX}${liveEndpointUrlError.protocol}`,
-      });
+      if (isPendingDashscopeHk && liveEndpointUrlError.code === "dashscope_hk_workspace_required") {
+        list.push({
+          fieldId: "gate-dashscope-hk-workspace",
+          label: gt("gate.region.dashscopeHk.label"),
+          message: cleanIssue(liveEndpointUrlError.message),
+          tabId: creating ? undefined : "conn",
+        });
+      } else {
+        list.push({
+          fieldId: `${subtabPrefix}-url-${liveEndpointUrlError.protocol}`,
+          label: gt("gate.proto.urlLabel", { proto: PROTOCOL_SHORT[liveEndpointUrlError.protocol] }),
+          message: cleanIssue(liveEndpointUrlError.message),
+          tabId: `${PROTO_TAB_PREFIX}${liveEndpointUrlError.protocol}`,
+        });
+      }
     }
     if (!isGroup && backendGroupError) {
       list.push({
@@ -411,7 +434,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
       }
     }
     return list;
-  }, [backendGroupError, creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, groupRouteErrors, idFieldId, isGroup, liveEndpointUrlError, liveIdCheck, locale, submitAttempted, subtabPrefix]);
+  }, [backendGroupError, creating, dirty, groupExternalBlocked, groupExternalBlockedMessage, groupRouteErrors, idFieldId, isGroup, isPendingDashscopeHk, liveEndpointUrlError, liveIdCheck, locale, submitAttempted, subtabPrefix]);
 
   const connHasError =
     (submitAttempted || Boolean(endpointUrlError) || dirty) &&
@@ -641,7 +664,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 {gt("gate.quota.refreshGroupAll")}
               </Button>
             )}
-            <Button size="small" data-action="test" busy={testing && !testingProtocol} onClick={() => onTest()}>
+            <Button size="small" data-action="test" busy={testing && !testingProtocol} onClick={() => handleGuardedTest()}>
               <svg className="icon" aria-hidden="true"><use href="#i-zap" /></svg>
               <span>
                 {isGroup
@@ -889,6 +912,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               showIdEmptyError={submitAttempted}
               idResetKey={`${editorKey}:${presetResetTick}`}
               timeoutError={!isGroup && backendGroupError?.fieldId === "gate-provider-timeout" ? backendGroupError.message : undefined}
+              showHkWorkspaceError={Boolean(isPendingDashscopeHk && (submitAttempted || (!creating && dirty)))}
               subscriptionTargets={subscriptionTargets}
               subscriptionStatus={subscriptionStatus}
               subscriptionLoading={subscriptionLoading}
@@ -930,7 +954,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               onClearUrlError={() => setEndpointUrlError(null)}
               onUrlBlur={() => setEndpointUrlTouched(true)}
               onDraftChange={onDraftChange}
-              onTestProtocol={(proto) => onTest(proto)}
+              onTestProtocol={(proto) => handleGuardedTest(proto)}
               collectRemoteDraft={collectRemoteDraft}
               onModelsFetched={onModelsFetched}
               onPickDefault={onPickDefault}
@@ -992,6 +1016,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 draft={draft}
                 adapters={adapters}
                 timeoutError={!isGroup && backendGroupError?.fieldId === "gate-provider-timeout" ? backendGroupError.message : undefined}
+                showHkWorkspaceError={Boolean(isPendingDashscopeHk && (submitAttempted || dirty))}
                 subscriptionTargets={subscriptionTargets}
                 subscriptionStatus={subscriptionStatus}
                 subscriptionLoading={subscriptionLoading}
@@ -1033,7 +1058,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 onClearUrlError={() => setEndpointUrlError(null)}
                 onUrlBlur={() => setEndpointUrlTouched(true)}
                 onDraftChange={onDraftChange}
-                onTestProtocol={(proto) => onTest(proto)}
+                onTestProtocol={(proto) => handleGuardedTest(proto)}
                 collectRemoteDraft={collectRemoteDraft}
                 onModelsFetched={onModelsFetched}
                 onPickDefault={onPickDefault}

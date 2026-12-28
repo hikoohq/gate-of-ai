@@ -57,6 +57,10 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
+export function chatStreamUsage(frame: Record<string, unknown>): unknown {
+  return frame.usage ?? asRecord(frame.x_groq)?.usage;
+}
+
 export function readUsageParts(protocol: GatewayProtocol, raw: unknown): ExtractedUsage | undefined {
   const u = asRecord(raw);
   if (!u) return;
@@ -77,9 +81,13 @@ export function readUsageParts(protocol: GatewayProtocol, raw: unknown): Extract
     : nonNegInt(outDetails?.reasoning_tokens) ?? nonNegInt(outDetails?.reasoning_output_tokens)
       ?? nonNegInt(u.reasoning_tokens) ?? nonNegInt(u.reasoning_output_tokens);
   if ([input, output, read, write, reasoning].every(value => value === undefined)) return;
+  // Some Chat endpoints (xAI) report visible completion and reasoning separately.
+  const total = nonNegInt(u.total_tokens);
+  const separate = chat && total !== undefined && input !== undefined && output !== undefined &&
+    reasoning !== undefined && total - input === output + reasoning;
   return {
     ...(input !== undefined && (anthropic ? { freshInputTokens: input } : { inputTokens: input })),
-    ...(output !== undefined && { outputTokens: output }),
+    ...(output !== undefined && { outputTokens: separate ? total - input : output }),
     ...(read !== undefined && { cacheReadTokens: read }),
     ...(write !== undefined && { cacheWriteTokens: write }),
     ...(reasoning !== undefined && { reasoningTokens: reasoning }),
@@ -208,7 +216,7 @@ export function createUsagePeek(
         if (index < choiceBudget && typeof choice?.finish_reason === "string" && choice.finish_reason.trim())
           finishedChoices.add(index);
       });
-      usage = mergeUsage(usage, readUsageParts(protocol, parsed.usage));
+      usage = mergeUsage(usage, readUsageParts(protocol, chatStreamUsage(parsed)));
     }
   }
 

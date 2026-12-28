@@ -50,7 +50,7 @@ export function createUsageEntry(
     ? input.protocol : undefined;
   const gateway = input.pricingGateway;
   const localFree = typeof input.localFree === "boolean" ? input.localFree
-    : gateway && isProviderGateway(gateway) ? isLocalUsageFree(gateway) : undefined;
+    : gateway && isProviderGateway(gateway) ? isLocalUsageFree(gateway, input.upstreamModel ?? input.model) : undefined;
   return {
     id, ts: now.toISOString(), source: "gateway",
     gatewayId: text(input.gatewayId), groupId: text(input.groupId), targetId: text(input.targetId),

@@ -9,6 +9,7 @@ const SHORT_RATE_LIMIT_WINDOW_MS = 15 * 60_000;
 const SHORT_RATE_LIMIT_KEYS = new Set(["rpm", "tpm", "itpm", "otpm"]);
 const LONG_QUOTA_KEYS = new Set(["5h", "7d", "30d"]);
 const RATE_LIMIT_TEXT_RE = /rate[_ -]?limit|too many requests|\b429\b|限流|请求(?:过于)?频繁/i;
+const QUOTA_COOLDOWN_CODE_RE = /rate[_ -]?limit|quota[_ -]?exhausted/i;
 const PERIODIC_MIN_MINUTES = 60;
 
 function isZhLocale(): boolean {
@@ -42,9 +43,12 @@ export function isActiveCooldownHealth(health?: GatewayProviderHealth, nowMs = D
 
 export function isRateLimitCooldownHealth(health?: GatewayProviderHealth, nowMs = Date.now()): boolean {
   if (!isActiveCooldownHealth(health, nowMs) || !health) return false;
+  if (health.lastErrorCode) {
+    return QUOTA_COOLDOWN_CODE_RE.test(health.lastErrorCode);
+  }
   if (health.lastHttpStatus === 429) return true;
-  if (health.lastHttpStatus !== undefined && health.lastHttpStatus !== 429) return false;
-  return RATE_LIMIT_TEXT_RE.test(`${health.lastErrorCode ?? ""} ${health.message ?? ""}`);
+  if (health.lastHttpStatus !== undefined) return false;
+  return RATE_LIMIT_TEXT_RE.test(health.message ?? "");
 }
 
 export function isOutageCooldownHealth(health?: GatewayProviderHealth, nowMs = Date.now()): boolean {
@@ -52,11 +56,11 @@ export function isOutageCooldownHealth(health?: GatewayProviderHealth, nowMs = D
 }
 
 export function isHardExhaustedHealth(health?: GatewayProviderHealth): boolean {
-  return health?.status === "exhausted" || health?.lastHttpStatus === 402;
+  return health?.status === "exhausted";
 }
 
 export function isConfirmedBillingExhaustedHealth(health?: GatewayProviderHealth): boolean {
-  return health?.lastHttpStatus === 402;
+  return health?.status === "exhausted" && health.lastHttpStatus === 402;
 }
 
 export function isPeriodicQuotaWindowUi(

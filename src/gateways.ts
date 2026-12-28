@@ -63,13 +63,16 @@ function draftGateway(id: string, document: unknown): { gateway: ManagedGateway;
   const row = document as { entryKind?: unknown; proxy?: { mode?: unknown; url?: unknown } } | undefined;
   if (row?.entryKind === "external") throw externalReadOnly();
   validateGroupDraftFields(document);
+  let gateway: ManagedGateway;
+  let pastedAuth: ProviderProxyAuthInput["pastedAuth"];
   try {
     const { proxy } = row ?? {};
     if (proxy?.mode === "custom" && typeof proxy.url === "string") {
       const { url, auth } = splitProxyUrl(proxy.url);
-      return { gateway: validateGateway(id, { ...row, proxy: { ...proxy, url } }) as ManagedGateway, pastedAuth: auth };
+      pastedAuth = auth;
+      document = { ...row, proxy: { ...proxy, url } };
     }
-    return { gateway: validateGateway(id, document) as ManagedGateway };
+    gateway = validateGateway(id, document) as ManagedGateway;
   } catch (error) {
     if (isVortexError(error)) {
       if (error.details?.code === "GATEWAY_FORBIDDEN_HEADER" ||
@@ -81,6 +84,23 @@ function draftGateway(id: string, document: unknown): { gateway: ManagedGateway;
     }
     throw invalidArgument("网关配置无效。请检查地址、协议、请求头、模型、代理和路线后重试。");
   }
+  if (isProviderGateway(gateway) && (gateway.adapter === "dashscope" || gateway.adapter === undefined)) {
+    const domain = "cn-hongkong.maas.aliyuncs.com";
+    for (const { protocol, upstreamUrl } of resolveProviderProtocolEndpoints(gateway)) {
+      const url = new URL(upstreamUrl), host = url.hostname;
+      if (host === domain || host.endsWith("." + domain)) {
+        if (host === domain || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host.slice(0, -domain.length - 1))) {
+          throw invalidArgument("百炼香港区需要业务空间 ID，请填写完整的业务空间域名。");
+        }
+      } else if (host !== "cn-hongkong.dashscope.aliyuncs.com") continue;
+      const base = protocol === "anthropic-messages" ? "/apps/anthropic" : "/compatible-mode/v1";
+      const path = url.pathname.replace(/\/+$/, "");
+      if (url.protocol !== "https:" || (path !== base && !(protocol === "anthropic-messages" && path === base + "/v1"))) {
+        throw invalidArgument(`百炼香港区的 ${protocol} 接口需要 HTTPS 地址，路径应为 ${base}。`);
+      }
+    }
+  }
+  return { gateway, pastedAuth };
 }
 
 function savedGateway(id: string, path: string, bytes: Buffer, allowLegacyRepair = false): Gateway | undefined {
