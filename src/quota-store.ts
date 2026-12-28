@@ -4,7 +4,7 @@ import { mkdir, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
-  classifyQuotaState, isPeriodicQuotaWindow, isValidQuotaBucket, quotaWindowSeriesKey, recordQuotaSnapshotSamples, sanitizeQuotaSampleHistory,
+  classifyQuotaState, isPeriodicQuotaWindow, isSubscriptionTimestamp, isValidQuotaBucket, quotaWindowSeriesKey, recordQuotaSnapshotSamples, sanitizeQuotaSampleHistory,
 } from "@hikoo-core/ai-law-contracts";
 import { gatewayDestinationDigest, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { redactLogText, redactSecrets, SerialQueue, hikooIdSchema, writeJsonAtomic, z } from "@hikoo-core/ai-tide-core";
@@ -28,6 +28,8 @@ const quotaWindow = z.object({
 });
 export const quotaValuesSchema = z.object({
   state: z.enum(["ok", "low", "exhausted", "unknown", "unsupported"]),
+  planLabel: z.string().trim().min(1).max(64).optional().catch(undefined),
+  subscriptionExpiresAt: z.string().refine(isSubscriptionTimestamp).optional().catch(undefined),
   unit: quotaUnit.optional(),
   remaining: quotaAmount.optional(),
   limit: quotaAmount.optional(),
@@ -105,6 +107,7 @@ function sanitize(id: string, raw: unknown, source: "adapter-query" | "response-
   const parsed = snapshotSchema.safeParse(raw);
   if (!parsed.success) return;
   const { message, balanceBreakdown, consoleUrl, windows, sampleHistory: rawHistory, ...value } = parsed.data;
+  if (value.planLabel && cleanText(value.planLabel, secrets) !== value.planLabel) delete value.planLabel;
   if (value.gatewayId !== id || value.scopeId !== id || value.source !== source) return;
   const safeWindows = safeQuotaWindows(windows, secrets);
   const storedHistory = restoring && !value.errorKind && value.state !== "unsupported"

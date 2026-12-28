@@ -21,6 +21,7 @@ import { PLUGIN_ID, usesOpenCodeGoQuota, type GatewayListItem, type GatewayModel
   type GatewayQuotaQueryResult, type GatewayQuotaSnapshot, type GatewayTestResult } from "./contract.js";
 import { apiKey, group, http, json, post, provider, routeFixtureHttps, setup, ui } from "./gateway.test.js";
 import { parseQuotaResponseHeaders } from "./quota-headers.js";
+import { quotaValuesSchema } from "./quota-store.js";
 import {
   parseDeepSeekQuota, parseMiniMaxQuota, parseMoonshotQuota, parseOpenCodeGoQuota, parseOpenRouterCredits,
   parseOpenRouterQuota, parseStepFunQuota, QuotaTracker, type QuotaValues,
@@ -1409,6 +1410,20 @@ test("group quota tracks only observed routes, preserves health on failures, and
   assert.deepEqual([aggregate.checkedAt, (await app.get("group")).quota?.checkedAt], [checkedAt, checkedAt]);
 });
 
+test("gateway subscription changes publish even without a quota observation", { timeout: 5000 }, async t => {
+  const scopeId = "work", scope = "gateway", value = { date: "2027-02-28", renewalMode: "once" };
+  const app = await setup(t, undefined, { subscriptionAuthorized: () => false,
+    handle: (_, method) => method === "quota.subscription.list" ? { items: [{ scope, scopeId, ...value }] } : undefined });
+  await app.save(scopeId, provider("https://work.example/v1"));
+  const [snapshot] = await quotas(app, [scopeId]);
+  assert.deepEqual([snapshot.subscriptionOverride, Date.parse(snapshot.checkedAt), snapshot.state, snapshot.source],
+    [value, 0, "unknown", "adapter-query"]);
+  const cleared = nextQuota(app, scopeId, row => !row.subscriptionOverride);
+  app.events.emit("core.quota.changed", { scope, scopeId, snapshot: null });
+  await cleared;
+  assert.equal((await quotas(app, [scopeId]))[0].subscriptionOverride, undefined);
+});
+
 test("group quota returns one representative route while keeping group state and reset information", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
   const app = await setup(t);
@@ -1432,6 +1447,13 @@ test("group quota returns one representative route while keeping group state and
     { key: "30d", usedPercent: 40, windowMinutes: 43200 },
   ];
   const zero = { state: "exhausted", remaining: 0, unit: "usd" } as const;
+
+  await t.test("subscription metadata follows the same representative as the balance", async () => {
+    const subscriptionExpiresAt = "2027-02-01T00:00:00.000Z";
+    setRoutes({ ...zero, planLabel: "Old" }, quotaValuesSchema.parse({ state: "ok", remaining: 1, planLabel: "Plus", subscriptionExpiresAt }));
+    const snapshot = await read();
+    assert.deepEqual([snapshot.planLabel, snapshot.subscriptionExpiresAt], ["Plus", subscriptionExpiresAt]);
+  });
 
   await t.test("a healthy route supplies 5h, 7d and 30d windows after the first route exhausts", async () => {
     setRoutes(zero, { state: "ok", windows, bucketsGrouped: false, planLabel: "Fixture", paidCreditsAvailable: true, paidCreditsFallback: false,

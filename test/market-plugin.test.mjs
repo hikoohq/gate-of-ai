@@ -41,6 +41,7 @@ test("gateway deletion keeps model group references and cleans receipts only for
       throw new Error("Market receipt cleanup failed.");
     },
   });
+  assert.deepEqual(receipts.splice(0), [{ capability: "hikoo.core", method: "quota.subscription.list", params: { scope: "gateway" } }]);
   const id = "adopted", groupId = "using-adopted";
   const document = provider("https://example.test/v1", { authMode: "none" });
   await app.call("market.gateways.create", { id, document }, marketCaller);

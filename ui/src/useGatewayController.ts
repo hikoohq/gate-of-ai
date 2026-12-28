@@ -270,6 +270,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     quotaRefreshing,
     quotaRefreshingIds,
     applySnapshots,
+    applySubscriptionSnapshot,
     markObservedIds,
     handleRefreshQuota,
     handleRefreshProviderQuota,
@@ -1361,7 +1362,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     handleLocalAdapterSaved, handleLocalAdapterDeleted,
     handleTest,
     handleConfirmDelete, handleCooldownExpired, handleModelsFetched, handlePickDefault, handlePickMapping, handleAutoAssignModels, handleMergedProviders, collectRemoteDraft,
-    handleNetworkRoutingSaved, handleProxyStatusUpdated, handleRefreshQuota, handleRefreshProviderQuota, handleRefreshPoolProviders, handleSubscriptionStart, handleSubscriptionCancel, handleSubscriptionLogout,
+    handleNetworkRoutingSaved, handleProxyStatusUpdated, handleRefreshQuota, handleRefreshProviderQuota, handleRefreshPoolProviders, applySubscriptionSnapshot, handleSubscriptionStart, handleSubscriptionCancel, handleSubscriptionLogout,
   };
 }
 

@@ -1,6 +1,7 @@
 import type { GatewayGroupStrategy, GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
   formatGatewayProtocolsShort,
+  isUnobservedQuotaTimestamp,
   type QuotaDisplaySnapshot,
   type QuotaDisplayState,
   type QuotaInlinePoolItem,
@@ -341,6 +342,7 @@ export function resolveProviderQuotaView(
   );
   const hideCheckedAt =
     unsupportedReason === "not-queried" ||
+    isUnobservedQuotaTimestamp(quota?.checkedAt) ||
     Boolean(quota?.errorKind && !hasPriorData);
 
   const baseRest = quota

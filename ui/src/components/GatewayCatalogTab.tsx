@@ -674,6 +674,7 @@ export function GatewayCatalogTab({
                   onBack={tier === "mobile" ? () => ctrl.setMobileView("list") : undefined}
                   onTest={() => void ctrl.handleTest()}
                   onRefreshQuota={() => ctrl.handleRefreshQuota()}
+                  onSubscriptionSaved={(gatewayId, snap) => ctrl.applySubscriptionSnapshot(gatewayId, snap)}
                   onDeriveCustomGroup={(provider) => onDeriveCustomGroup?.(provider)}
                   onEditProvider={(provider) => onEditUnderlyingProvider?.(provider)}
                   onOpenGlobalProxy={onOpenProxyTab}
@@ -732,6 +733,7 @@ export function GatewayCatalogTab({
                 onRefreshQuota={() => ctrl.handleRefreshQuota()}
                 onRefreshProviderQuota={(providerId) => ctrl.handleRefreshProviderQuota(providerId)}
                 onRefreshPoolProviders={(providerIds) => ctrl.handleRefreshPoolProviders(providerIds)}
+                onSubscriptionSaved={(gatewayId, snap) => ctrl.applySubscriptionSnapshot(gatewayId, snap)}
                 apiKeyEditSeq={ctrl.apiKeyEditSeq}
                 proxyCredEditSeq={ctrl.proxyCredEditSeq}
                 presetResetTick={ctrl.presetResetTick}

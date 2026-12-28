@@ -1,4 +1,5 @@
 import { useMemo, type RefObject } from "react";
+import type { UnifiedQuotaSnapshot } from "@hikoo-core/ai-law-contracts";
 import {
   Avatar,
   Button,
@@ -48,6 +49,7 @@ export interface DefaultModelGroupDetailProps {
   onBack?: () => void;
   onTest: () => void;
   onRefreshQuota: () => void | Promise<unknown>;
+  onSubscriptionSaved?: (gatewayId: string, snapshot: UnifiedQuotaSnapshot | null) => void;
   onDeriveCustomGroup: (provider: GatewayListItem) => void;
   onEditProvider: (provider: GatewayListItem) => void;
   onOpenGlobalProxy: () => void;
@@ -81,6 +83,7 @@ export function DefaultModelGroupDetail({
   onBack,
   onTest,
   onRefreshQuota,
+  onSubscriptionSaved,
   onDeriveCustomGroup,
   onEditProvider,
   onOpenGlobalProxy,
@@ -200,6 +203,12 @@ export function DefaultModelGroupDetail({
           refreshDisabledReason={gt("gate.quota.tipProvider")}
           refreshLabel={gt("gate.quota.queryBtn")}
           onRefresh={onRefreshQuota}
+          subscriptionTarget={{
+            scope: "gateway",
+            scopeId: provider.id,
+            subjectName: gatewayDisplayName(provider),
+            onSaved: (snap) => onSubscriptionSaved?.(provider.id, snap),
+          }}
           variant="overview"
           showHonestEmpty
         />

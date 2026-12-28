@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   QUOTA_AUTO_REFRESH_ONLINE_MS, QUOTA_BALANCE_SERIES_KEY, classifyQuotaState, hasQuotaResetCycleChanged, isPeriodicQuotaWindow, isVortexError,
   effectiveQuotaWindows, isIndefiniteGatewayExhaustion, projectExpiredPeriodicWindow, quotaWindowSeriesKey,
+  UNOBSERVED_QUOTA_AT, type SubscriptionOverride,
 } from "@hikoo-core/ai-law-contracts";
 import { isProviderGateway, type Gateway, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { proxyCredentialSecrets } from "@hikoo-core/ai-tide-core/net";
@@ -149,14 +150,18 @@ function representativeRoute(routes: GatewayQuotaSnapshot[], state: GatewayQuota
     !first || routeRecoveryMs(route, nowMs) < routeRecoveryMs(first, nowMs) ? route : first, undefined);
 }
 
+function subscriptionFields({ planLabel, subscriptionExpiresAt }: GatewayQuotaSnapshot) {
+  return { ...(planLabel !== undefined && { planLabel }), ...(subscriptionExpiresAt && { subscriptionExpiresAt }) };
+}
+
 function representativeFields(rep: GatewayQuotaSnapshot) {
-  const { windows, bucketsGrouped, balanceBreakdown, planLabel, paidCreditsAvailable, paidCreditsFallback, burnRate, stale } = rep;
+  const { windows, bucketsGrouped, balanceBreakdown, paidCreditsAvailable, paidCreditsFallback, burnRate, stale } = rep;
   return {
     ...balanceFields(rep),
     ...(windows && { windows }),
     ...(bucketsGrouped !== undefined && { bucketsGrouped }),
     ...(balanceBreakdown && { balanceBreakdown }),
-    ...(planLabel !== undefined && { planLabel }),
+    ...subscriptionFields(rep),
     ...(paidCreditsAvailable !== undefined && { paidCreditsAvailable }),
     ...(paidCreditsFallback !== undefined && { paidCreditsFallback }),
     ...(burnRate && { burnRate }),
@@ -207,7 +212,8 @@ function nextWindowReset(windows: GatewayQuotaSnapshot["windows"], nowMs: number
 
 function runtimeSnapshot(id: string, health: GatewayProviderHealth, previous?: GatewayQuotaSnapshot): GatewayQuotaSnapshot {
   return snapshot(id, {
-    ...(previous ? balanceFields(previous) : {}),
+    ...(previous && balanceFields(previous)),
+    ...(previous && subscriptionFields(previous)),
     state: "exhausted",
     ...(health.message ? { message: safeMessage(health.message) } : {}),
   }, "runtime-error", health.lastFailureAt);
@@ -235,6 +241,7 @@ export class QuotaTracker {
   }>();
   private readonly lastHeaderPublishAt = new Map<string, number>();
   private readonly published = new Map<string, GatewayQuotaSnapshot>();
+  private readonly subscriptionOverrides = new Map<string, SubscriptionOverride>();
   private readonly burnRates = new Map<string, BurnRateHistory>();
   private readonly inFlight = new Map<string, { done: Promise<void>; requests: number }>();
   private readonly backoff = new Map<string, { kind: "transient" | "parse"; delayMs: number; untilMs: number }>();
@@ -360,14 +367,34 @@ export class QuotaTracker {
         ...(!result.resetsAt && observed.resetsAt ? { resetsAt: observed.resetsAt } : {}) };
     }
     const resetsAt = current.resetsAt ?? (hasBalance ? result.resetsAt : undefined);
-    return { ...current, ...balance, state: hasBalance && statePriority[result.state] > statePriority[state] ? result.state : state,
+    return { ...current, ...balance, ...subscriptionFields(result), state: hasBalance && statePriority[result.state] > statePriority[state] ? result.state : state,
       ...(result.errorKind && { errorKind: result.errorKind }), ...(result.stale && { stale: result.stale }),
       ...(result.balanceBreakdown && { balanceBreakdown: result.balanceBreakdown }),
       ...(resetsAt ? { resetsAt } : {}), ...(result.message ? { message: result.message } : {}),
       checkedAt: result.stale || (rateLimited && hasBalance) ? result.checkedAt : observed.checkedAt > result.checkedAt ? observed.checkedAt : result.checkedAt };
   }
 
-  getSnapshot(gateway: QuotaGateway, catalog?: Catalog, includeHeaders = true, nowMs = Date.now()): GatewayQuotaSnapshot {
+  async setSubscription(id: string, value?: SubscriptionOverride, publish = true) {
+    if (isDeepStrictEqual(this.subscriptionOverrides.get(id), value)) return;
+    if (value) this.subscriptionOverrides.set(id, value);
+    else this.subscriptionOverrides.delete(id);
+    if (publish) await this.publishAffected(new Set([id]));
+  }
+
+  private withSubscription(row: GatewayQuotaSnapshot): GatewayQuotaSnapshot {
+    const subscriptionOverride = this.subscriptionOverrides.get(row.gatewayId);
+    if (!subscriptionOverride && !row.subscriptionExpiresAt) return row;
+    if (!row.checkedAt && !row.subscriptionExpiresAt)
+      return { ...snapshot(row.gatewayId, { state: "unknown" }, "adapter-query", UNOBSERVED_QUOTA_AT), subscriptionOverride };
+    return { ...row, checkedAt: row.checkedAt || UNOBSERVED_QUOTA_AT, ...(subscriptionOverride && { subscriptionOverride }) };
+  }
+
+  getSnapshot(gateway: QuotaGateway, catalog?: Catalog, includeHeaders = true, nowMs = Date.now(), asRoute = false): GatewayQuotaSnapshot {
+    const row = this.rawSnapshot(gateway, catalog, includeHeaders, nowMs);
+    return asRoute || gateway.entryKind === "external" ? row : this.withSubscription(row);
+  }
+
+  private rawSnapshot(gateway: QuotaGateway, catalog: Catalog | undefined, includeHeaders: boolean, nowMs: number): GatewayQuotaSnapshot {
     if (gateway.entryKind === "external") return snapshot(gateway.id, { state: "unknown" }, "adapter-query", "");
     if (gateway.entryKind !== "group") {
       const cached = this.providerSnapshot(gateway.id, includeHeaders, nowMs, gateway);
@@ -387,7 +414,7 @@ export class QuotaTracker {
     }
 
     const routes = enabledTargets(gateway, catalog)
-      .map((target) => target && this.getSnapshot(target, undefined, includeHeaders, nowMs));
+      .map((target) => target && this.getSnapshot(target, undefined, includeHeaders, nowMs, true));
     const single = routes.length === 1 && routes[0];
     if (single && (single.source !== "adapter-query" || this.results.has(single.gatewayId) || single.errorKind)) {
       const { gatewayId, scope, scopeId, source, checkedAt, resetsAt, ...values } = single;
@@ -598,7 +625,7 @@ export class QuotaTracker {
     if (last !== undefined && nowMs - last < HEADER_PUBLISH_INTERVAL_MS && published?.state === next.state &&
       (!limited || isDeepStrictEqual(published.sampleHistory, next.sampleHistory))) return;
     const burnRate = !next.stale && !next.errorKind ? this.burnRates.get(gatewayId)?.predict(nowMs) : undefined;
-    if (this.publish(burnRate ? { ...next, burnRate } : next)) {
+    if (this.publish(this.withSubscription(burnRate ? { ...next, burnRate } : next))) {
       this.lastHeaderPublishAt.set(gatewayId, nowMs);
       this.publishGroups(this.catalog, new Set([gatewayId]));
     }
@@ -689,6 +716,8 @@ export class QuotaTracker {
       && previous.remaining === next.remaining && previous.limit === next.limit && previous.unit === next.unit
       && previous.resetsAt === next.resetsAt && previous.message === next.message
       && previous.errorKind === next.errorKind && previous.stale === next.stale
+      && previous.planLabel === next.planLabel && previous.subscriptionExpiresAt === next.subscriptionExpiresAt
+      && isDeepStrictEqual(previous.subscriptionOverride, next.subscriptionOverride)
       && (!includeTimestamp || previous.checkedAt === next.checkedAt)
       && isDeepStrictEqual(previous.balanceBreakdown, next.balanceBreakdown)
       && isDeepStrictEqual(previous.sampleHistory, next.sampleHistory)
@@ -944,6 +973,7 @@ export class QuotaTracker {
       }));
       if (!parsed.success) return unknown("适配器返回的额度信息无效。");
       const values = parsed.data;
+      if (values.planLabel && cleanText(values.planLabel, secrets) !== values.planLabel) delete values.planLabel;
       if (managementKey && current()) {
         const balance = await this.fetchOpenRouterCredits(managementKey, proxy).catch(() => undefined);
         if (balance !== undefined) values.balanceBreakdown = [
