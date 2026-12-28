@@ -10,16 +10,22 @@ const { outputFiles } = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL("../ui/src", import.meta.url)),
     loader: "ts",
-    contents: `export * from "./gateway-draft.ts"; export * from "./export-keys-state.ts"; export * from "./external-config-model.ts";`,
+    contents: [
+      'export * from "./gateway-draft.ts";',
+      'export * from "./export-keys-state.ts";',
+      'export * from "./external-config-model.ts";',
+      'export { buildDocumentFromDraft, deriveDraftFromBuiltin, draftFromDocument, shouldShowRegionProtocolOverrides, toggleLocalAdapterDraftProtocol } from "./components/LocalAdapterLibraryDialog.tsx";',
+    ].join("\n"),
   },
   bundle: true,
   format: "esm",
   platform: "node",
+  jsx: "automatic",
   write: false,
   plugins: [{
     name: "resolve-hikoo-packages",
     setup(builder) {
-      builder.onResolve({ filter: /^@hikoo-core\// }, ({ path }) => ({
+      builder.onResolve({ filter: /^(react(?:-dom)?(?:\/|$)|@hikoo-core\/)/ }, ({ path }) => ({
         path: import.meta.resolve(path), external: true,
       }));
     },
@@ -33,11 +39,14 @@ const {
   applyExportKeysListError,
   applyExportKeysListSuccess,
   applySubscriptionTargetToDraft,
+  buildDocumentFromDraft,
   buildUniquePresetGatewayId,
   copyGatewaySection,
   createDraftFromGateway,
   createInitialAutoPresetMeta,
   createInitialExportKeysState,
+  deriveDraftFromBuiltin,
+  draftFromDocument,
   errorText,
   formatProbeFailureSummary,
   formatTestResultSummary,
@@ -47,7 +56,9 @@ const {
   resolveExportKeysViewMode,
   resolveExternalConfigGuard,
   resolveExternalConfigKeySlotState,
+  shouldShowRegionProtocolOverrides,
   suggestDerivedGroupId,
+  toggleLocalAdapterDraftProtocol,
   validateGroupRoutesForSave,
 } = await import(draftModuleUrl);
 
@@ -311,4 +322,42 @@ test("W7-19: gateway save lock blocks mutations on active saving scope without l
   assert.equal(isGatewaySaveMutationLocked(createScope, createScope), true);
   assert.equal(isGatewaySaveMutationLocked(createScope, { ...createScope, createSeq: 3 }), false);
   assert.equal(isGatewaySaveMutationLocked(createScope, { creating: false, createSeq: 2, editorGen: 6, gatewayId: "gw-1" }), false);
+});
+
+test("W8-25 R-4/R-6: preserves regional protocolUpstreamUrls across draft toggle undo, clips on save, and hides empty region override entry", () => {
+  const moonshot = {
+    id: "moonshot", name: "Moonshot", source: "builtin",
+    supportedProtocols: ["openai-chat", "openai-responses", "anthropic-messages"],
+    defaultUpstreamUrl: "https://api.moonshot.cn/v1",
+    protocolUpstreamUrls: { "openai-chat": "https://api.moonshot.cn/v1", "openai-responses": "https://api.moonshot.cn/v1", "anthropic-messages": "https://api.moonshot.cn/anthropic" },
+    regionalEndpoints: [
+      { id: "cn", label: "CN", upstreamUrl: "https://api.moonshot.cn/v1", protocolUpstreamUrls: { "openai-chat": "https://api.moonshot.cn/v1", "openai-responses": "https://api.moonshot.cn/v1", "anthropic-messages": "https://api.moonshot.cn/anthropic" } },
+      { id: "global", label: "Global", upstreamUrl: "https://api.moonshot.ai/v1", protocolUpstreamUrls: { "openai-chat": "https://api.moonshot.ai/v1", "openai-responses": "https://api.moonshot.ai/v1", "anthropic-messages": "https://api.moonshot.ai/anthropic" } },
+    ],
+    capabilities: { listModels: true, queryQuota: true, classifyError: true },
+  };
+
+  // Core capture: clone -> serialize -> reload -> unrelated edit keeps both regions' protocolUpstreamUrls
+  const cloned = buildDocumentFromDraft(deriveDraftFromBuiltin(moonshot, new Set()).draft);
+  const reloadedDraft = { ...draftFromDocument(cloned), description: "mirror" };
+  assert.deepEqual(buildDocumentFromDraft(reloadedDraft).regionalEndpoints, moonshot.regionalEndpoints);
+
+  // R-4: unchecking then re-checking a protocol in the same unsaved draft restores top-level and regional URLs; saving while unchecked clips them
+  const unchecked = toggleLocalAdapterDraftProtocol(reloadedDraft, "anthropic-messages");
+  const restored = buildDocumentFromDraft(toggleLocalAdapterDraftProtocol(unchecked, "anthropic-messages"));
+  assert.equal(restored.protocolUpstreamUrls["anthropic-messages"], "https://api.moonshot.cn/anthropic");
+  assert.deepEqual(restored.regionalEndpoints, moonshot.regionalEndpoints);
+  const clipped = buildDocumentFromDraft(unchecked);
+  assert.deepEqual(clipped.supportedProtocols, ["openai-chat", "openai-responses"]);
+  assert.equal("anthropic-messages" in (clipped.protocolUpstreamUrls ?? {}), false);
+  assert.ok(clipped.regionalEndpoints.every((r) => !("anthropic-messages" in (r.protocolUpstreamUrls ?? {}))));
+
+  // R-6 & legacy boundary: region without protocol overrides stays omitted on save and hides override entry
+  const legacyDraft = draftFromDocument({
+    specVersion: "1", id: "legacy-r", name: "Legacy", supportedProtocols: ["openai-chat", "anthropic-messages"],
+    regionalEndpoints: [{ id: "cn", label: "CN", upstreamUrl: "https://cn.example/v1" }],
+  });
+  assert.deepEqual(buildDocumentFromDraft(legacyDraft).regionalEndpoints, [{ id: "cn", label: "CN", upstreamUrl: "https://cn.example/v1" }]);
+  assert.equal(shouldShowRegionProtocolOverrides(legacyDraft.regionalEndpoints[0], legacyDraft.supportedProtocols), false);
+  assert.equal(shouldShowRegionProtocolOverrides(reloadedDraft.regionalEndpoints[0], reloadedDraft.supportedProtocols), true);
 });

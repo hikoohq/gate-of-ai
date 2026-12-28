@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   QUOTA_AUTO_REFRESH_ONLINE_MS, QUOTA_BALANCE_SERIES_KEY, classifyQuotaState, hasQuotaResetCycleChanged, isPeriodicQuotaWindow, isVortexError,
-  projectExpiredPeriodicWindow, quotaWindowSeriesKey,
+  effectiveQuotaWindows, isIndefiniteGatewayExhaustion, projectExpiredPeriodicWindow, quotaWindowSeriesKey,
 } from "@hikoo-core/ai-law-contracts";
 import { isProviderGateway, type Gateway, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import { proxyCredentialSecrets } from "@hikoo-core/ai-tide-core/net";
@@ -9,7 +9,7 @@ import type { PluginEventBus } from "@hikoo-core/ai-tide-core/plugin";
 import { includeJsonEscapes, redactSecrets, sanitizeAdapterPlan, sanitizeResponseHeadersForAdapter } from "./adapter-http.js";
 import { groupRoutes } from "./groups.js";
 import type { AdapterRegistry } from "./adapters.js";
-import { OPENCODE_GO_ADAPTER, usesOpenCodeGoQuota } from "./contract.js";
+import { OPENCODE_GO_ADAPTER } from "./contract.js";
 import type {
   GatewayListItem, GatewayProviderHealth, GatewayQuotaQueryInput, GatewayQuotaQueryResult, GatewayQuotaSnapshot, GatewayQuotaState,
 } from "./contract.js";
@@ -20,7 +20,7 @@ import { BurnRateHistory, smartResetRank } from "./quota-analysis.js";
 import {
   cleanText, mergePeriodicHeaderWindows, QuotaSnapshotStore, quotaFingerprint, quotaValuesSchema, safeQuotaWindows, skipsAutomaticQuota,
 } from "./quota-store.js";
-import { parseOpenRouterCredits, quotaBody, quotaQueryWindows, type QuotaValues } from "./quota-parsers.js";
+import { parseOpenRouterCredits, quotaBody, type QuotaValues } from "./quota-parsers.js";
 import { validateConsoleUrl, type ConsoleGateway } from "./provider-adapters/base.js";
 import { regionalConsoleUrl } from "./provider-adapters/declarative.js";
 import { chinaAndLocalProviders } from "./provider-adapters/presets/cn-and-local-providers.js";
@@ -125,8 +125,10 @@ function hasStructuredMetrics({ errorKind, windows, remaining, balanceBreakdown 
     Boolean(windows?.length || Number.isFinite(remaining) || balanceBreakdown?.length);
 }
 
-function routeRecoveryMs({ source, resetsAt, windows }: GatewayQuotaSnapshot, nowMs: number): number {
-  const relevant = source === "adapter-query" ? quotaQueryWindows(windows) : windows;
+function routeRecoveryMs(route: GatewayQuotaSnapshot, nowMs: number): number {
+  if (isIndefiniteGatewayExhaustion(route)) return Infinity;
+  const { source, resetsAt, windows } = route;
+  const relevant = source === "adapter-query" ? effectiveQuotaWindows(windows) : windows;
   // The route reset also carries the provider's 429 cooldown and Retry-After deadline.
   const routeReset = Date.parse(resetsAt ?? "");
   let latest = routeReset > nowMs ? routeReset : nowMs;
@@ -164,7 +166,7 @@ function representativeFields(rep: GatewayQuotaSnapshot) {
 
 function periodicExhaustionReset(snapshot?: GatewayQuotaSnapshot): number | undefined {
   if (snapshot?.source !== "adapter-query" || snapshot.state !== "exhausted" || snapshot.remaining === 0) return;
-  const blockers = quotaQueryWindows(snapshot.windows)?.filter(window => classifyQuotaState({ windows: [window] }) === "exhausted");
+  const blockers = effectiveQuotaWindows(snapshot.windows).filter(window => classifyQuotaState({ windows: [window] }) === "exhausted");
   if (!blockers?.length) return;
   let deadline = -Infinity;
   for (const window of blockers) {
@@ -188,10 +190,10 @@ function projectQuotaSnapshot(snapshot: GatewayQuotaSnapshot, nowMs: number): Ga
   });
   const expiredReset = Date.parse(resetsAt ?? "") <= nowMs;
   if (!expiredWindow && !expiredReset) return snapshot;
-  const reset = expiredReset || !resetsAt ? nextWindowReset(projected, nowMs) : resetsAt;
+  const windowsForState = observed.source === "adapter-query" ? effectiveQuotaWindows(projected) : projected;
+  const reset = expiredReset || !resetsAt ? nextWindowReset(windowsForState, nowMs) : resetsAt;
   let state = observed.state;
   if (expiredWindow && observed.source !== "runtime-error" && state !== "unsupported" && state !== "rate_limited") {
-    const windowsForState = observed.source === "adapter-query" ? quotaQueryWindows(projected) : projected;
     const classified = classifyQuotaState({ ...observed, windows: windowsForState });
     if (observed.remaining === 0 || statePriority[classified] < statePriority[state]) state = classified;
   }
@@ -318,10 +320,10 @@ export class QuotaTracker {
     const cachedHeader = includeHeaders ? this.store.get(id)?.headerSnapshot : undefined;
     const rawHeader = header?.snapshot ?? cachedHeader;
     const projectedHeader = rawHeader && projectQuotaSnapshot(rawHeader, nowMs);
-    const restoredHeader = header ? header.restored : cachedHeader !== undefined;
-    const observed = restoredHeader && !projectedHeader?.windows?.length ? undefined : projectedHeader;
-    const subscriptions = result?.source === "adapter-query" && !result.errorKind &&
-      gateway && usesOpenCodeGoQuota(gateway) ? result.windows : undefined;
+    const hardLimit = header?.hardLimit && Date.parse(header.snapshot.resetsAt ?? "") > nowMs;
+    const observed = projectedHeader && (projectedHeader.windows?.length || projectedHeader.remaining !== undefined ||
+      (projectedHeader.state === "rate_limited" && rateLimitUntil > nowMs) || hardLimit) ? projectedHeader : undefined;
+    const subscriptions = result?.source === "adapter-query" ? result.windows : undefined;
     const mergeWindows = (headers?: QuotaValues["windows"]) => subscriptions?.length
       ? [...subscriptions, ...(headers ?? []).filter(window => !subscriptions.some(primary => quotaWindowSeriesKey(primary) === quotaWindowSeriesKey(window)))]
       : headers;
@@ -329,16 +331,15 @@ export class QuotaTracker {
     if (health.status === "exhausted") {
       const exhausted = result?.state === "exhausted" ? result : runtimeSnapshot(id, health, result);
       if (!observed) return exhausted;
-      const resetsAt = observed.resetsAt ?? exhausted.resetsAt;
+      const resetsAt = isIndefiniteGatewayExhaustion(exhausted) ? undefined : observed.resetsAt ?? exhausted.resetsAt;
       const windows = mergeWindows(observed.windows);
       const { sampleHistory: _history, ...quota } = exhausted;
       return { ...quota, ...(windows && { windows }), ...(resetsAt ? { resetsAt } : {}), ...(sampleHistory && { sampleHistory }),
-        checkedAt: observed.checkedAt > exhausted.checkedAt ? observed.checkedAt : exhausted.checkedAt };
+        checkedAt: !exhausted.stale && observed.checkedAt > exhausted.checkedAt ? observed.checkedAt : exhausted.checkedAt };
     }
     if (!observed) return result;
     const rateLimited = observed.state === "rate_limited";
-    const hardReset = header?.hardLimit && header.snapshot.resetsAt;
-    const state: GatewayQuotaState = rateLimited ? "rate_limited" : hardReset && Date.parse(hardReset) > nowMs
+    const state: GatewayQuotaState = rateLimited ? "rate_limited" : hardLimit
       ? "exhausted" : observed.windows?.length ? classifyQuotaState(observed) : "ok";
     const { sampleHistory: _headerHistory, ...observedQuota } = observed;
     const current = { ...observedQuota, state, ...(sampleHistory && { sampleHistory }),
@@ -350,7 +351,7 @@ export class QuotaTracker {
       return { ...queryQuota, windows, state: statePriority[result.state] > statePriority[state] ? result.state : state,
         ...(sampleHistory && { sampleHistory }),
         resetsAt: current.resetsAt ?? result.resetsAt,
-        checkedAt: current.checkedAt > result.checkedAt ? current.checkedAt : result.checkedAt };
+        checkedAt: !result.stale && current.checkedAt > result.checkedAt ? current.checkedAt : result.checkedAt };
     }
     const balance = balanceFields(result);
     const hasBalance = Object.keys(balance).length > 0;
@@ -656,6 +657,10 @@ export class QuotaTracker {
       (health.status === "healthy" ? header.status === 429 : health.lastHttpStatus !== 429);
     if (rateLimitEnded) this.headerResults.delete(id);
     const cached = this.results.get(id);
+    // A newer inference rejection takes precedence over a cached balance error until recovery.
+    if (health.status === "exhausted" && cached?.errorKind && cached.errorKind !== "transient") {
+      this.results.set(id, { ...runtimeSnapshot(id, health), errorKind: cached.errorKind, message: cached.message });
+    }
     const recovered = health.status === "healthy" &&
       (this.published.get(id)?.state === "exhausted" || cached?.state === "exhausted" || header?.hardLimit);
     if (recovered) {

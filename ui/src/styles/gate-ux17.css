@@ -1727,6 +1727,65 @@ body:has(#gate-page) .sp-toast-viewport {
   min-width: 0;
 }
 
+.gate-lad-region-protos {
+  display: grid;
+  gap: 6px;
+  padding: 4px 0 2px 10px;
+  border-left: 2px solid var(--sp-line);
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.gate-lad-region-protos-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: start;
+  padding: 2px 4px;
+  border: none;
+  border-radius: var(--sp-radius-xs, 4px);
+  background: transparent;
+  color: var(--sp-ink-2);
+  font-size: var(--sp-text-data-tiny);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color var(--sp-dur-fast, 120ms) ease;
+}
+
+.gate-lad-region-protos-toggle:hover,
+.gate-lad-region-protos-toggle:focus-visible {
+  color: var(--sp-ink-1);
+}
+
+.gate-lad-region-protos-chevron {
+  flex: 0 0 auto;
+  transition: transform var(--sp-dur-fast, 120ms) ease;
+}
+
+.gate-lad-region-protos-toggle.is-open .gate-lad-region-protos-chevron {
+  transform: rotate(90deg);
+}
+
+.gate-lad-region-protos-grid {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gate-lad-region-proto-row {
+  display: grid;
+  grid-template-columns: minmax(76px, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gate-lad-region-proto-label {
+  font-size: var(--sp-text-data-tiny);
+  color: var(--sp-ink-2);
+  white-space: nowrap;
+}
+
 .gate-lad-quota-box {
   display: grid;
   gap: 10px;
@@ -1785,6 +1844,11 @@ body:has(#gate-page) .sp-toast-viewport {
     border: 1px solid var(--sp-line);
     border-radius: var(--sp-radius-s);
     background: var(--sp-paper-sunken);
+  }
+
+  .gate-lad-region-proto-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
   }
 
   .gate-lad-card-actions {

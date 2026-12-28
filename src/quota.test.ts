@@ -1237,6 +1237,25 @@ test("a periodic block expires independently of upstream cooldown and hard exhau
   assert.equal(health.recordFailure("rl3", { kind: "rate_limited", retryable: true, quotaResetAtMs: now429 + 120_000 }, 429).cooldownUntil, now429 + 120_000);
 });
 
+test("W8-06 RPM supplements MiniMax subscription windows only until its reset", async t => {
+  const now = Date.UTC(2026, 11, 1);
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const observe = captureHeaderObserver(t);
+  routeFixtureHttps(t, await http(t, (_req, res) => json(res, { model_remains: [
+    { model_name: "general", current_interval_remaining_percent: 10, end_time: now + 3_600_000 },
+  ] })));
+  const app = await setup(t);
+  await app.save("mm", provider("https://api.minimaxi.com/v1", { adapter: "minimax", authMode: "api-key" }), { apiKey });
+  const [initial] = await quotas(app, ["mm"], true);
+  observe("mm", { "x-ratelimit-remaining-requests": "49", "x-ratelimit-limit-requests": "50", "x-ratelimit-reset-requests": "1s" });
+  const [merged] = await quotas(app, ["mm"]);
+  assert.deepEqual([merged.state, merged.windows?.map(w => w.key)], ["low", ["text-5h", "rpm"]]);
+  t.mock.timers.tick(1100);
+  assert.deepEqual((await quotas(app, ["mm"]))[0].windows, initial.windows);
+  await app.restart();
+  assert.deepEqual((await quotas(app, ["mm"]))[0].windows, initial.windows);
+});
+
 test("MiniMax quota projection retains video rows without using them to classify text capacity", async t => {
   const now = Date.parse("2026-12-01T00:00:00Z");
   const origin = await http(t, (_req, res) => json(res, { model_remains: [
@@ -1568,6 +1587,26 @@ test("a changed representative window is published as a group quota event", asyn
   assert.deepEqual(published.at(-1), (await quotas(app, ["group"]))[0]);
 });
 
+test("W8-01 an inference 402 blocks events and full reads despite a prior balance 403, until success", async t => {
+  let status = 402;
+  const origin = await http(t, (req, res) => json(res, {}, req.method === "GET" ? 403 : status));
+  const app = await setup(t);
+  const { endpoint } = await app.issue(await app.save("first", openRouter(origin), { apiKey }));
+  const [denied] = await quotas(app, ["first"], true);
+  assert.deepEqual([denied.state, denied.errorKind], ["unknown", "auth"]);
+  const read = async () => (await app.call<GatewayQuotaQueryResult>("gateways.quota.get", {})).snapshots[0];
+  const blocked = nextQuota(app, "first", row => row.state === "exhausted");
+  assert.equal((await post(endpoint)).status, 402);
+  const current = await read();
+  assert.deepEqual([current.state, current.source, current.resetsAt, current.errorKind, current.message],
+    ["exhausted", "runtime-error", undefined, "auth", denied.message]);
+  assert.deepEqual(await blocked, current);
+  status = 200;
+  const recovered = nextQuota(app, "first", row => row.state !== "exhausted");
+  assert.equal((await post(endpoint)).status, 200);
+  assert.deepEqual([(await recovered).errorKind, (await read()).state], [undefined, "unknown"]);
+});
+
 test("upstream throttling preserves queried balances and expires independently of hard quota failure", async (t) => {
   const start = Date.parse("2026-12-01T00:00:00Z");
   t.mock.timers.enable({ apis: ["Date"], now: start });
@@ -1632,6 +1671,7 @@ test("upstream throttling preserves queried balances and expires independently o
   const hardLimit = await quota("first");
   assert.deepEqual([hardLimit.state, hardLimit.remaining, (await app.get("first")).health.lastHttpStatus], ["exhausted", 42.5, 402]);
   assert.equal(hardLimit.consoleUrl, consoleUrl);
+  assert.equal(hardLimit.resetsAt, undefined, "W8-01 a 402 must not inherit the RPM reset");
 });
 
 test("a successful request that uses the last short-window slot keeps the balance and throttling status", async t => {
