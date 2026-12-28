@@ -53,7 +53,6 @@ import {
   resolveNextPendingNodeAuth,
   resolvePastedInputValue,
   splitProxyUrlCredentials,
-  syncCustomRuleEditorNodeId,
   type FourPartProtocolOption,
   type EgressPreset,
   type NetworkRoutingConfig,
@@ -1590,15 +1589,7 @@ export function ProxyTabView({
                                 ...prev,
                                 rules: prev.rules.map((r) => (r.id === rule.id ? { ...r, nodeId } : r)),
                               }));
-                              setCustomRuleNodeId((prevNodeId) =>
-                                syncCustomRuleEditorNodeId({
-                                  customRuleOpen,
-                                  editingRuleId,
-                                  currentEditorNodeId: prevNodeId,
-                                  changedRuleId: rule.id,
-                                  nextNodeId: nodeId,
-                                }),
-                              );
+                              if (customRuleOpen && editingRuleId === rule.id) setCustomRuleNodeId(nodeId);
                             }}
                           />
                         </div>
