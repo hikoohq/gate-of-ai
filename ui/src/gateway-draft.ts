@@ -2550,6 +2550,29 @@ export function isGatewayDraftEqual(a: GatewayDraft, b: GatewayDraft): boolean {
   return sections.every((s) => isGatewaySectionEqual(s, a, b));
 }
 
+export interface GatewaySaveLockScope {
+  readonly creating: boolean;
+  readonly createSeq: number;
+  readonly editorGen: number;
+  readonly gatewayId: string | undefined;
+}
+
+/** Returns true while an in-flight save/refresh owns the currently active editor scope. */
+export function isGatewaySaveMutationLocked(
+  savingScope: GatewaySaveLockScope | null,
+  currentScope: GatewaySaveLockScope,
+): boolean {
+  if (!savingScope) return false;
+  if (savingScope.creating) {
+    return currentScope.creating && savingScope.createSeq === currentScope.createSeq;
+  }
+  return (
+    !currentScope.creating &&
+    savingScope.editorGen === currentScope.editorGen &&
+    savingScope.gatewayId === currentScope.gatewayId
+  );
+}
+
 export function computeGatewaySectionDirty(
   creating: boolean,
   draft: GatewayDraft,

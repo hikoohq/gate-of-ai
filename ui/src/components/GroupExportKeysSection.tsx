@@ -2,6 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, ConfigSectionCard, ConfirmDialog, HelpTip, Notice, PaperSegmented, StatusBadge, usePaperToast, useUiBridge, useUiLocale } from "@hikoo-core/ai-weaver-ui/react";
 import type { GatewayProtocol } from "@hikoo-core/ai-law-contracts";
 import type { GatewayExportKey, GatewayRuntimeStatus } from "../../../src/contract.js";
+import {
+  applyExportKeyCreated,
+  applyExportKeysListError,
+  applyExportKeysListSuccess,
+  createInitialExportKeysState,
+  resolveExportKeysViewMode,
+  type ExportKeysListState,
+} from "../export-keys-state.js";
 import { buildExportSnippet, type SnippetKind } from "../export-snippet.js";
 import { resolveExportDefaultModel } from "../external-config-model.js";
 import { PROTOCOL_SHORT, errorText } from "../gateway-draft.js";
@@ -44,7 +52,8 @@ export function GroupExportKeysSection({
   const locale = useUiLocale();
   const bridge = useUiBridge();
   const toast = usePaperToast();
-  const [keys, setKeys] = useState<GatewayExportKey[]>([]);
+  const [keyState, setKeyState] = useState<ExportKeysListState>(() => createInitialExportKeysState());
+  const keys = keyState.keys;
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
@@ -56,6 +65,7 @@ export function GroupExportKeysSection({
   const [confirmAction, setConfirmAction] = useState<{ kind: "rotate" | "revoke"; key: GatewayExportKey } | null>(null);
   const [externalConfigOpen, setExternalConfigOpen] = useState(false);
   const scopeRef = useRef(0);
+  const loadSeqRef = useRef(0);
 
   const actualPort = proxyStatus.actualPort ?? proxyStatus.port;
   const configuredPort = proxyStatus.configuredPort ?? actualPort;
@@ -63,25 +73,30 @@ export function GroupExportKeysSection({
 
   useEffect(() => {
     scopeRef.current += 1;
-    setKeys([]);
+    loadSeqRef.current += 1;
+    setKeyState(createInitialExportKeysState());
     setRevealed({});
     setUncertainRevokedIds(new Set());
     setCleanupWarning(null);
     setConfirmAction(null);
     setExternalConfigOpen(false);
     setBusyId(null);
-    return () => { scopeRef.current += 1; };
+    return () => {
+      scopeRef.current += 1;
+      loadSeqRef.current += 1;
+    };
   }, [groupId, active]);
 
   const loadKeys = useCallback(async () => {
     if (!bridge || !groupId) return;
     const seq = scopeRef.current;
+    const reqSeq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const res = await bridge.invoke<{ keys: GatewayExportKey[] }>("gateways.exportKeys.list", { groupId });
-      if (scopeRef.current !== seq) return;
+      if (scopeRef.current !== seq || loadSeqRef.current !== reqSeq) return;
       const nextKeys = res?.keys ?? [];
-      setKeys(nextKeys);
+      setKeyState(applyExportKeysListSuccess(nextKeys));
       setUncertainRevokedIds((prev) => {
         if (prev.size === 0) return prev;
         const present = new Set(nextKeys.map((row) => row.keyId));
@@ -107,9 +122,14 @@ export function GroupExportKeysSection({
         }
         return changed ? next : prev;
       });
-    } catch (err) { if (scopeRef.current === seq) toast.push({ tone: "error", text: errorText(err) }); }
-    finally { if (scopeRef.current === seq) setLoading(false); }
-  }, [bridge, groupId, toast]);
+    } catch (err) {
+      if (scopeRef.current === seq && loadSeqRef.current === reqSeq) {
+        setKeyState((prev) => applyExportKeysListError(prev, err));
+      }
+    } finally {
+      if (scopeRef.current === seq && loadSeqRef.current === reqSeq) setLoading(false);
+    }
+  }, [bridge, groupId]);
 
   useEffect(() => { if (active && groupId) void loadKeys(); }, [active, groupId, loadKeys]);
 
@@ -152,25 +172,34 @@ export function GroupExportKeysSection({
     const trimmed = (explicitName ?? newName).trim();
     const created = await bridge!.invoke<GatewayExportKey>("gateways.exportKeys.create", { groupId, ...(trimmed ? { name: trimmed } : {}) });
     if (scopeRef.current !== seq) return;
+    loadSeqRef.current += 1;
+    setKeyState((prev) => applyExportKeyCreated(prev, created));
     setNewName("");
+    onStatus(gt("gate.export.createdStatus", { name: created.name }));
     await loadKeys();
-    if (scopeRef.current === seq) onStatus(gt("gate.export.createdStatus", { name: created.name }));
   });
 
+  const viewMode = resolveExportKeysViewMode(keyState, loading);
+
   const handleCreateDefaultKeyForDialog = useCallback(async (): Promise<GatewayExportKey | null> => {
-    if (!bridge || !groupId) return null;
+    if (!bridge || !groupId || viewMode === "loading" || viewMode === "load-error") return null;
     const seq = scopeRef.current;
     const created = await bridge.invoke<GatewayExportKey>("gateways.exportKeys.create", { groupId });
     if (scopeRef.current !== seq) return null;
+    loadSeqRef.current += 1;
+    setKeyState((prev) => applyExportKeyCreated(prev, created));
+    onStatus(gt("gate.export.createdStatus", { name: created.name }));
     await loadKeys();
-    if (scopeRef.current === seq) onStatus(gt("gate.export.createdStatus", { name: created.name }));
     return created;
-  }, [bridge, groupId, loadKeys, onStatus]);
+  }, [bridge, groupId, loadKeys, onStatus, viewMode]);
 
   const handleToggleEnabled = (item: GatewayExportKey) => runKeyOp(`toggle:${item.keyId}`, async (seq) => {
     const updated = await bridge!.invoke<GatewayExportKey>("gateways.exportKeys.update", { groupId, keyId: item.keyId, enabled: !item.enabled });
     if (scopeRef.current !== seq) return;
-    if (!updated.enabled) {
+    const nextEnabled = updated ? updated.enabled : !item.enabled;
+    const nextName = updated?.name ?? item.name;
+    loadSeqRef.current += 1;
+    if (!nextEnabled) {
       setRevealed((prev) => {
         if (!Object.hasOwn(prev, item.keyId)) return prev;
         const next = { ...prev };
@@ -178,13 +207,19 @@ export function GroupExportKeysSection({
         return next;
       });
     }
-    setKeys((prev) => prev.map((k) => (k.keyId === item.keyId ? updated : k)));
+    setKeyState((prev) => ({
+      ...prev,
+      keys: prev.keys.map((k) =>
+        k.keyId === item.keyId ? (updated?.keyId ? updated : { ...k, enabled: nextEnabled }) : k,
+      ),
+    }));
     setCopiedId((cur) => (cur === "snippet" || cur === `key:${item.keyId}` ? null : cur));
     onStatus(
-      updated.enabled
-        ? gt("gate.export.enabledStatus", { name: updated.name })
-        : gt("gate.export.disabledStatus", { name: updated.name }),
+      nextEnabled
+        ? gt("gate.export.enabledStatus", { name: nextName })
+        : gt("gate.export.disabledStatus", { name: nextName }),
     );
+    await loadKeys();
   });
 
   const handleConfirmDangerous = () => {
@@ -194,16 +229,20 @@ export function GroupExportKeysSection({
       if (kind === "rotate") {
         const rotated = await bridge!.invoke<GatewayExportKey>("gateways.exportKeys.rotate", { groupId, keyId: key.keyId });
         if (scopeRef.current !== seq) return;
+        loadSeqRef.current += 1;
         setRevealed((prev) => {
           if (!Object.hasOwn(prev, key.keyId)) return prev;
           const n = { ...prev };
           delete n[key.keyId];
           return n;
         });
-        setKeys((prev) => prev.map((k) => (k.keyId === key.keyId ? rotated : k)));
+        if (rotated?.keyId) {
+          setKeyState((prev) => ({ ...prev, keys: prev.keys.map((k) => (k.keyId === key.keyId ? rotated : k)) }));
+        }
         setCopiedId((cur) => (cur === "snippet" || cur === `key:${key.keyId}` ? null : cur));
         onStatus(gt("gate.export.rotatedStatus", { name: key.name }));
         setConfirmAction(null);
+        await loadKeys();
         return;
       }
 
@@ -224,7 +263,8 @@ export function GroupExportKeysSection({
         if (res && res.revoked === false) {
           throw new Error(gt("gate.export.revokeUncertainErr"));
         }
-        setKeys((prev) => prev.filter((k) => k.keyId !== key.keyId));
+        loadSeqRef.current += 1;
+        setKeyState((prev) => ({ ...prev, keys: prev.keys.filter((k) => k.keyId !== key.keyId) }));
         setCopiedId((cur) => (cur === "snippet" || cur === `key:${key.keyId}` ? null : cur));
         setUncertainRevokedIds((prev) => {
           if (!prev.has(key.keyId)) return prev;
@@ -242,6 +282,7 @@ export function GroupExportKeysSection({
           setCleanupWarning(null);
           onStatus(gt("gate.export.revokedStatus", { name: key.name }));
         }
+        await loadKeys();
       } catch (err) {
         if (scopeRef.current !== seq) return;
         setRevealed((prev) => {
@@ -332,20 +373,60 @@ export function GroupExportKeysSection({
             {gt("gate.export.extConfigBtn")}
           </Button>
         </div>
-        <div className="gate-export-create-row">
-          {keys.length === 0 ? (
-            <Button size="small" variant="primary" busy={busyId === "create"} disabled={loading} onClick={() => void handleCreate("")}>
-              {gt("gate.export.createDefaultBtn")}
-            </Button>
-          ) : (
-            <>
-              <input className="sp-input gate-export-name-input" value={newName} maxLength={60} placeholder={gt("gate.export.namePh")} onChange={(e) => setNewName(e.target.value)} />
-              <Button size="small" variant="primary" busy={busyId === "create"} onClick={() => void handleCreate()}>
-                {gt("gate.export.addKeyBtn")}
+        {viewMode === "load-error" && (
+          <Notice
+            tone="error"
+            title={gt("gate.export.loadErrorTitle")}
+            text={errorText(keyState.loadError)}
+            actions={
+              <Button
+                size="small"
+                data-action="retry-export-keys"
+                busy={loading}
+                disabled={loading}
+                onClick={() => void loadKeys()}
+              >
+                {gt("gate.export.refreshListBtn")}
               </Button>
-            </>
-          )}
-        </div>
+            }
+          />
+        )}
+        {viewMode === "ready" && keyState.loadError !== null && (
+          <Notice
+            tone="warn"
+            title={gt("gate.export.refreshErrorTitle")}
+            text={gt("gate.export.refreshErrorText", { error: errorText(keyState.loadError) })}
+            actions={
+              <Button
+                size="small"
+                data-action="retry-export-keys"
+                busy={loading}
+                disabled={loading}
+                onClick={() => void loadKeys()}
+              >
+                {gt("gate.export.refreshListBtn")}
+              </Button>
+            }
+          />
+        )}
+        {viewMode !== "load-error" && (
+          <div className="gate-export-create-row">
+            {viewMode === "loading" ? (
+              <span className="gate-export-item-meta" role="status">{gt("gate.export.loadingKeys")}</span>
+            ) : viewMode === "empty" ? (
+              <Button size="small" variant="primary" busy={busyId === "create"} disabled={loading} onClick={() => void handleCreate("")}>
+                {gt("gate.export.createDefaultBtn")}
+              </Button>
+            ) : (
+              <>
+                <input className="sp-input gate-export-name-input" value={newName} maxLength={60} placeholder={gt("gate.export.namePh")} onChange={(e) => setNewName(e.target.value)} />
+                <Button size="small" variant="primary" busy={busyId === "create"} onClick={() => void handleCreate()}>
+                  {gt("gate.export.addKeyBtn")}
+                </Button>
+              </>
+            )}
+          </div>
+        )}
         {cleanupWarning && <Notice tone="warn" text={cleanupWarning} />}
         {keys.length > 0 && (
           <div className="gate-export-list">
@@ -508,6 +589,10 @@ export function GroupExportKeysSection({
         routeNativeProtocols={effectiveNativeProtos}
         baseUrl={baseUrl}
         keys={confirmedKeys}
+        keysViewMode={viewMode}
+        keysLoading={loading}
+        keysLoadError={keyState.loadError}
+        onReloadKeys={loadKeys}
         defaultModel={effectiveDefaultModel}
         availableModels={availableModels}
         onClose={() => setExternalConfigOpen(false)}

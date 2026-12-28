@@ -1,4 +1,5 @@
 import type { GatewayProtocol } from "@hikoo-core/ai-law-contracts";
+import type { ExportKeysViewMode } from "./export-keys-state.js";
 import type { ProviderProtocolEndpoint } from "@hikoo-core/ai-scroll-spec";
 import { i18n } from "@hikoo-core/ai-weaver-ui";
 import { collectProviderCatalogModelsUi } from "@hikoo-core/ai-weaver-ui/react";
@@ -728,6 +729,7 @@ export interface ExternalConfigGuardInput {
   protocol: ExternalConfigProtocol;
   modelId: string;
   keyId: string;
+  keysViewMode?: ExportKeysViewMode;
   preview: ExternalConfigPreviewResult | null;
   previewLoading: boolean;
   previewError: string;
@@ -757,6 +759,26 @@ export function resolveExternalConfigGuard(input: ExternalConfigGuardInput): Ext
   }
 
   if (!input.keyId.trim()) {
+    if (input.keysViewMode === "loading") {
+      return {
+        canWrite: false,
+        blockerTone: "warn",
+        blockerTitle: zh ? "正在读取导出 Key 列表" : "Loading export keys",
+        blockerText: zh
+          ? "请等待当前模型组的导出 Key 列表读取完成后再继续配置。"
+          : "Wait for this model group's export keys to finish loading before continuing.",
+      };
+    }
+    if (input.keysViewMode === "load-error") {
+      return {
+        canWrite: false,
+        blockerTone: "error",
+        blockerTitle: zh ? "导出 Key 列表读取失败" : "Failed to load export keys",
+        blockerText: zh
+          ? "请先点击刷新重新读取导出 Key 列表，读取成功后再选择或创建 Key。"
+          : "Refresh and reload the export keys list first before selecting or creating a key.",
+      };
+    }
     return {
       canWrite: false,
       blockerTone: "warn",

@@ -16,6 +16,7 @@ import {
   errorText,
   gatewayNeedsAttention,
   isGatewayDraftEqual,
+  isGatewaySaveMutationLocked,
   isGatewaySectionDirty,
   mergeGatewayPreservingCache,
   mergeSavedGatewayWithCache,
@@ -31,6 +32,7 @@ import {
   type GatewayMergeCandidateGroup,
   type GatewayMergeCommitResult,
   type GatewayMergePreviewResponse,
+  type GatewaySaveLockScope,
   type GatewaySection,
   type GatewaysListResponse,
   type GroupRouteValidationError,
@@ -193,6 +195,11 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   } = pageDraft;
 
   const pendingDerivedDraftRef = useRef<{ entityKey: string; draft: GatewayDraft } | null>(null);
+  const pendingDraftForKey =
+    pendingDerivedDraftRef.current?.entityKey === draftEntityKey
+      ? pendingDerivedDraftRef.current.draft
+      : null;
+  const effectiveDraft = pendingDraftForKey ?? draft;
   useEffect(() => {
     const pending = pendingDerivedDraftRef.current;
     if (!pending || pending.entityKey !== draftEntityKey) return;
@@ -201,19 +208,24 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   }, [draftEntityKey, setPageDraft]);
 
   const sectionDirty = useMemo<Record<GatewaySection, boolean>>(
-    () => computeGatewaySectionDirty(creating, draft, baselineDraft),
-    [baselineDraft, creating, draft],
+    () => computeGatewaySectionDirty(creating, effectiveDraft, baselineDraft),
+    [baselineDraft, creating, effectiveDraft],
   );
   const isReadonlyExternal = !creating && selected?.entryKind === "external";
-  const dirty = isReadonlyExternal ? false : pageDraft.dirty;
+  const dirty = isReadonlyExternal
+    ? false
+    : pendingDraftForKey
+      ? !isGatewayDraftEqual(pendingDraftForKey, serverDraft)
+      : pageDraft.dirty;
 
   const editorGenRef = useRef(0);
   const createSeqRef = useRef(0);
+  const savingScopeRef = useRef<GatewaySaveLockScope | null>(null);
   const exitTimerRef = useRef<number | null>(null);
   const testGenRef = useRef(0);
   const presetMetaRef = useRef<AutoPresetMeta>(createInitialAutoPresetMeta());
   const listStateRef = useRef(listState); listStateRef.current = listState;
-  const draftRef = useRef(draft); draftRef.current = draft;
+  const draftRef = useRef(effectiveDraft); draftRef.current = effectiveDraft;
   const dirtyRef = useRef(dirty); dirtyRef.current = dirty;
   const creatingRef = useRef(creating); creatingRef.current = creating;
   const createExitingRef = useRef(createExiting); createExitingRef.current = createExiting;
@@ -285,14 +297,33 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     selected, creating, editorGen, creatingRef, dirtyRef, setListState, setSelected, setStatus, setActionNotice,
   });
 
-  const openEditor = useCallback((next?: GatewayListItem, defaultEntryKind: GatewayListItem["entryKind"] = "provider", preserveLayout = false) => {
+  const getCurrentSaveScope = useCallback(
+    (): GatewaySaveLockScope => ({
+      creating: creatingRef.current,
+      createSeq: createSeqRef.current,
+      editorGen: editorGenRef.current,
+      gatewayId: selectedRef.current?.id,
+    }),
+    [],
+  );
+
+  const isActiveEditorSaveLocked = useCallback(
+    () => isGatewaySaveMutationLocked(savingScopeRef.current, getCurrentSaveScope()),
+    [getCurrentSaveScope],
+  );
+
+  const openEditor = useCallback((
+    next?: GatewayListItem,
+    defaultEntryKind: GatewayListItem["entryKind"] = "provider",
+    preserveLayout = false,
+  ) => {
     if (exitTimerRef.current !== null) {
       window.clearTimeout(exitTimerRef.current);
       exitTimerRef.current = null;
     }
-    editorGenRef.current += 1;
+    const nextGen = (editorGenRef.current += 1);
     createSeqRef.current += 1;
-    setEditorGen(editorGenRef.current);
+    setEditorGen(nextGen);
     setCreateExiting(false);
     testGenRef.current += 1;
     resetQuotaUi();
@@ -312,9 +343,9 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     }
     presetMetaRef.current = createInitialAutoPresetMeta();
     subLinkSnapshotRef.current = null;
+    const nextDraft = createDraftFromGateway(next, defaultEntryKind);
     pendingDerivedDraftRef.current = null;
     dirtyRef.current = false;
-    const nextDraft = createDraftFromGateway(next, defaultEntryKind);
     draftRef.current = nextDraft;
     if (!next) setCreateBaseline(nextDraft);
     setTesting(false); setTestingProtocol(null); setSelected(next); setCreating(!next);
@@ -369,7 +400,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   }, [resetQuotaUi, resetSubscriptionUi, setActionNotice]);
 
   const handleResetDraft = useCallback(() => {
-    if (creatingRef.current || !selectedRef.current) return;
+    if (isActiveEditorSaveLocked() || creatingRef.current || !selectedRef.current) return;
     const base = createDraftFromGateway(selectedRef.current, selectedRef.current.entryKind);
     subLinkSnapshotRef.current = null;
     presetMetaRef.current = createInitialAutoPresetMeta();
@@ -380,7 +411,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setSecretResetTick((n) => n + 1);
     setPendingKeyReuseConfirm(null);
     setActionNotice(null);
-  }, [resetPageDraft, setActionNotice]);
+  }, [isActiveEditorSaveLocked, resetPageDraft, setActionNotice]);
 
   const clearSelection = useCallback(() => {
     if (exitTimerRef.current !== null) {
@@ -784,6 +815,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         subLink?: "enter" | "leave";
       },
     ) => {
+      if (isActiveEditorSaveLocked()) return;
       const prevPresetMeta: AutoPresetMeta = {
         ...presetMetaRef.current,
         generatedHeaderValues: { ...presetMetaRef.current.generatedHeaderValues },
@@ -819,11 +851,12 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         setSecretResetTick((n) => n + 1);
       }
     },
-    [setPageDraft],
+    [isActiveEditorSaveLocked, setPageDraft],
   );
 
   const applyAdapterToDraft = useCallback(
     (nextAdapterId: string, preset: ProviderAdapterInfo | undefined, mode: "select" | "preset") => {
+      if (isActiveEditorSaveLocked()) return;
       testGenRef.current += 1;
       setTesting(false);
       setTestResult(null);
@@ -860,7 +893,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         setSecretResetTick((n) => n + 1);
       }
     },
-    [setPageDraft],
+    [isActiveEditorSaveLocked, setPageDraft],
   );
 
   const handleAdapterChange = useCallback(
@@ -985,6 +1018,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       const nextBase = createDraftFromGateway(savedWithCache, savedWithCache.entryKind);
       setSelected(savedWithCache);
       draftRef.current = nextBase;
+      dirtyRef.current = false;
       replacePageDraft(nextBase);
       setActionNotice({ tone: "ok", text: gt("gate.ctrl.savedNotice", { label }) });
       setStatus(gt("gate.ctrl.savedStatus", { label }));
@@ -994,11 +1028,12 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   );
 
   const handleSave = useCallback(async (options?: { onCreated?: (saved: GatewayListItem) => void }) => {
-    if (!bridge || saving || createExitingRef.current) return;
+    if (!bridge || saving || savingScopeRef.current || createExitingRef.current) return;
     if (!creatingRef.current && selectedRef.current?.entryKind === "external") return;
-    const saveGen = editorGenRef.current;
-    const wasCreating = creatingRef.current;
-    const createSeq = createSeqRef.current;
+    const lockScope = getCurrentSaveScope();
+    const saveGen = lockScope.editorGen;
+    const wasCreating = lockScope.creating;
+    const createSeq = lockScope.createSeq;
     const prevSelected = selectedRef.current;
     const submittedDraft = draftRef.current;
     const stillActive = () =>
@@ -1006,6 +1041,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
         ? createSeq === createSeqRef.current && creatingRef.current
         : !creatingRef.current && saveGen === editorGenRef.current && selectedRef.current?.id === prevSelected?.id;
 
+    savingScopeRef.current = lockScope;
     setSaving(true);
     setActionNotice(null);
     setBackendGroupError(null);
@@ -1033,20 +1069,20 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
           void notifyMatchingPendingIdentities(saved, undefined, listStateRef.current.gateways);
           return;
         }
-        dirtyRef.current = false;
         await refresh(false);
         if (!stillActive()) {
           setStatus(gt("gate.ctrl.created", { label, name: saved.name }));
           void notifyMatchingPendingIdentities(saved, undefined, listStateRef.current.gateways);
           return;
         }
-        options?.onCreated?.(saved);
-        openEditor(saved);
+        const savedItem = listStateRef.current.gateways.find((g) => g.id === saved.id) ?? saved;
+        options?.onCreated?.(savedItem);
+        openEditor(savedItem, savedItem.entryKind, false);
         if (!options?.onCreated) {
           setActionNotice({ tone: "ok", text: gt("gate.ctrl.savedNotice", { label }) });
         }
         setStatus(gt("gate.ctrl.savedStatus", { label }));
-        void notifyMatchingPendingIdentities(saved, undefined, listStateRef.current.gateways);
+        void notifyMatchingPendingIdentities(savedItem, undefined, listStateRef.current.gateways);
       } else if (prevSelected) {
         applyEditSaveSuccess(saved, prevSelected, stillActive);
       }
@@ -1071,13 +1107,14 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       setStatus(message, true);
       setActionNotice({ tone: "error", text: message });
     } finally {
+      if (savingScopeRef.current === lockScope) savingScopeRef.current = null;
       setSaving(false);
     }
-  }, [applyEditSaveSuccess, bridge, notifyMatchingPendingIdentities, openEditor, refresh, saving, setActionNotice, setStatus]);
+  }, [applyEditSaveSuccess, bridge, getCurrentSaveScope, notifyMatchingPendingIdentities, openEditor, refresh, saving, setActionNotice, setStatus]);
 
   const handleConfirmKeyReuse = useCallback(async () => {
     const pending = pendingKeyReuseConfirm;
-    if (!bridge || !pending || saving) return;
+    if (!bridge || !pending || saving || savingScopeRef.current) return;
     const stillActive = () =>
       !creatingRef.current &&
       pending.editorGen === editorGenRef.current &&
@@ -1086,6 +1123,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       setPendingKeyReuseConfirm(null);
       return;
     }
+    const lockScope = getCurrentSaveScope();
+    savingScopeRef.current = lockScope;
     setSaving(true);
     setActionNotice(null);
     setBackendGroupError(null);
@@ -1105,9 +1144,10 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       setStatus(message, true);
       setActionNotice({ tone: "error", text: message });
     } finally {
+      if (savingScopeRef.current === lockScope) savingScopeRef.current = null;
       setSaving(false);
     }
-  }, [applyEditSaveSuccess, bridge, pendingKeyReuseConfirm, saving, setActionNotice, setStatus]);
+  }, [applyEditSaveSuccess, bridge, getCurrentSaveScope, pendingKeyReuseConfirm, saving, setActionNotice, setStatus]);
 
   const handleCancelKeyReuse = useCallback(() => {
     if (saving) return;
@@ -1289,7 +1329,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
 
   return {
     listState, listLoadError, adapters, localAdapterCount, localAdapterIssues, setLocalAdapterIssues,
-    egressPresets, networkRouting, networkRoutingLoaded, networkRoutingError, refreshNetworkRouting, subscriptionTargets, selected, creating, createExiting, draft, dirty,
+    egressPresets, networkRouting, networkRoutingLoaded, networkRoutingError, refreshNetworkRouting, subscriptionTargets, selected, creating, createExiting, draft: effectiveDraft, dirty,
     sectionDirty, draftChangeToken,
     desktopMode, setDesktopMode, mobileView, setMobileView,
     usageRefreshSeq, setUsageRefreshSeq, secretResetTick, bumpSecretResetTick,

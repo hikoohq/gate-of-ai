@@ -168,6 +168,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const subtabPrefix = useId();
   const idFieldId = `${subtabPrefix}-resource-id`;
   const shellElRef = useRef<HTMLDivElement | null>(null);
+  const configStackRef = useRef<HTMLDivElement | null>(null);
   const setShellRef = useCallback(
     (el: HTMLDivElement | null) => {
       shellElRef.current = el;
@@ -182,6 +183,11 @@ export function GatewayDetail(props: GatewayDetailProps) {
       shellElRef.current.inert = Boolean(creating && createExiting);
     }
   }, [createExiting, creating]);
+  useEffect(() => {
+    if (configStackRef.current) {
+      configStackRef.current.inert = Boolean(saving);
+    }
+  }, [saving]);
 
   const [subTab, setSubTab] = useState<ProviderSubTab>("conn");
   const [groupSubTab, setGroupSubTab] = useState<GroupSubTab>("routes");
@@ -754,7 +760,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
         </div>
       )}
 
-      <div className="gate-config-stack">
+      <div ref={configStackRef} className="gate-config-stack" aria-busy={saving || undefined}>
         {isGroup ? (
           creating ? (
             <ModelGroupForm

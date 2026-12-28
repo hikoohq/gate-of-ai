@@ -7,7 +7,11 @@ import { formatVortexError } from "@hikoo-core/ai-weaver-ui/react";
 import { build } from "esbuild";
 
 const { outputFiles } = await build({
-  entryPoints: [fileURLToPath(new URL("../ui/src/gateway-draft.ts", import.meta.url))],
+  stdin: {
+    resolveDir: fileURLToPath(new URL("../ui/src", import.meta.url)),
+    loader: "ts",
+    contents: `export * from "./gateway-draft.ts"; export * from "./export-keys-state.ts"; export * from "./external-config-model.ts";`,
+  },
   bundle: true,
   format: "esm",
   platform: "node",
@@ -25,16 +29,24 @@ const draftModuleUrl = `data:text/javascript;base64,${Buffer.from(outputFiles[0]
 const {
   GROUP_SECTIONS,
   PROVIDER_SECTIONS,
+  applyExportKeyCreated,
+  applyExportKeysListError,
+  applyExportKeysListSuccess,
   applySubscriptionTargetToDraft,
   buildUniquePresetGatewayId,
   copyGatewaySection,
   createDraftFromGateway,
   createInitialAutoPresetMeta,
+  createInitialExportKeysState,
   errorText,
   formatProbeFailureSummary,
   formatTestResultSummary,
+  isGatewaySaveMutationLocked,
   isGatewaySectionDirty,
   parseBackendGroupRouteError,
+  resolveExportKeysViewMode,
+  resolveExternalConfigGuard,
+  resolveExternalConfigKeySlotState,
   suggestDerivedGroupId,
   validateGroupRoutesForSave,
 } = await import(draftModuleUrl);
@@ -255,4 +267,48 @@ test("Wave C1 R-5: formatTestResultSummary classifies 401/403/404/429/500/invali
   assert.equal(rNoAuth.tone, "ok");
   assert.match(rNoAuth.title, /免鉴权/);
   assert.doesNotMatch(rNoAuth.title, /密钥有效|尚未验证/);
+});
+
+test("W7-06: export keys state and external config guard block create while loading or failed and recover on retry", () => {
+  const initial = createInitialExportKeysState();
+  assert.equal(resolveExportKeysViewMode(initial, true), "loading");
+  assert.equal(resolveExternalConfigKeySlotState({ keysViewMode: "loading", enabledKeyCount: 0 }), "loading");
+  const loadingGuard = resolveExternalConfigGuard({
+    client: "workbuddy", protocol: "openai-chat", modelId: "gpt-5", keyId: "", keysViewMode: "loading",
+    preview: null, previewLoading: false, previewError: "",
+  });
+  assert.equal(loadingGuard.canWrite, false);
+  assert.doesNotMatch(loadingGuard.blockerText ?? "", /一键生成|Create Default Key/);
+
+  const initErr = applyExportKeysListError(initial, "vault unavailable");
+  assert.equal(resolveExportKeysViewMode(initErr, false), "load-error");
+  assert.equal(resolveExternalConfigKeySlotState({ keysViewMode: "load-error", enabledKeyCount: 0 }), "load-error");
+  const errGuard = resolveExternalConfigGuard({
+    client: "workbuddy", protocol: "openai-chat", modelId: "gpt-5", keyId: "", keysViewMode: "load-error",
+    preview: null, previewLoading: false, previewError: "",
+  });
+  assert.equal(errGuard.blockerTone, "error");
+  assert.doesNotMatch(errGuard.blockerText ?? "", /一键生成|Create Default Key/);
+
+  const key1 = { keyId: "ek-1", name: "Default", enabled: true, createdAt: "2026-12-27T00:00:00Z" };
+  const afterCreate = applyExportKeyCreated(initErr, key1);
+  assert.equal(resolveExportKeysViewMode(afterCreate, false), "ready");
+  assert.equal(resolveExportKeysViewMode(applyExportKeysListError(afterCreate, "timeout"), false), "ready");
+
+  const retryReady = applyExportKeysListSuccess([key1]);
+  assert.equal(resolveExportKeysViewMode(retryReady, false), "ready");
+  assert.equal(resolveExternalConfigKeySlotState({ keysViewMode: "ready", enabledKeyCount: 1 }), "ready");
+  assert.equal(resolveExportKeysViewMode(applyExportKeysListSuccess([]), false), "empty");
+});
+
+test("W7-19: gateway save lock blocks mutations on active saving scope without locking switched gateways", () => {
+  const editScope = { creating: false, createSeq: 1, editorGen: 4, gatewayId: "gw-1" };
+  assert.equal(isGatewaySaveMutationLocked(editScope, editScope), true);
+  assert.equal(isGatewaySaveMutationLocked(editScope, { ...editScope, editorGen: 5, gatewayId: "gw-2" }), false);
+  assert.equal(isGatewaySaveMutationLocked(null, editScope), false);
+
+  const createScope = { creating: true, createSeq: 2, editorGen: 6, gatewayId: undefined };
+  assert.equal(isGatewaySaveMutationLocked(createScope, createScope), true);
+  assert.equal(isGatewaySaveMutationLocked(createScope, { ...createScope, createSeq: 3 }), false);
+  assert.equal(isGatewaySaveMutationLocked(createScope, { creating: false, createSeq: 2, editorGen: 6, gatewayId: "gw-1" }), false);
 });
