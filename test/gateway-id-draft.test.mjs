@@ -14,7 +14,7 @@ const { outputFiles } = await build({
       'export * from "./gateway-draft.ts";',
       'export * from "./export-keys-state.ts";',
       'export * from "./external-config-model.ts";',
-      'export { buildDocumentFromDraft, deriveDraftFromBuiltin, draftFromDocument, shouldShowRegionProtocolOverrides, toggleLocalAdapterDraftProtocol } from "./components/LocalAdapterLibraryDialog.tsx";',
+      'export { buildDocumentFromDraft, deriveDraftFromBuiltin, draftFromDocument, isLocalAdapterDraftDirty, shouldShowRegionProtocolOverrides, toggleLocalAdapterDraftProtocol } from "./components/LocalAdapterLibraryDialog.tsx";',
     ].join("\n"),
   },
   bundle: true,
@@ -54,6 +54,7 @@ const {
   gatewayTone,
   isGatewaySaveMutationLocked,
   isGatewaySectionDirty,
+  isLocalAdapterDraftDirty,
   parseBackendGroupRouteError,
   parseGatewayModelInUseReferences,
   resolveExportKeysViewMode,
@@ -433,4 +434,19 @@ test("W14-D4-7: GATEWAY_IN_USE model references parse and format disappearing mo
   assert.match(en, /public model "old-alias" is still directly bound by identity 代码龙女/);
   assert.doesNotMatch(en, /GT-1082|identit\(ies\)/);
   i18n.set("zh-CN");
+});
+
+test("W18-D5-06: isLocalAdapterDraftDirty tracks unsaved edits and returns clean when restored", () => {
+  const base = draftFromDocument({
+    specVersion: "1",
+    id: "corp-gw",
+    name: "Corp GW",
+    supportedProtocols: ["openai-chat"],
+    defaultAuthMode: "api-key",
+    quotaMode: "manual-only",
+  });
+  assert.equal(isLocalAdapterDraftDirty(base, base), false);
+  const edited = { ...base, name: "Corp GW Edited" };
+  assert.equal(isLocalAdapterDraftDirty(edited, base), true);
+  assert.equal(isLocalAdapterDraftDirty({ ...edited, name: "Corp GW" }, base), false);
 });
