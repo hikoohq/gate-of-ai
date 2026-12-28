@@ -73,6 +73,7 @@ export interface GatewayConnectionAuthFormProps {
   idResetKey?: string | number;
   timeoutError?: string;
   showHkWorkspaceError?: boolean;
+  apiKeyClearedByDestChange?: boolean;
   subscriptionTargets: readonly SubscriptionTargetInfo[];
   subscriptionStatus: GatewayAuthStatus | null;
   subscriptionLoading: boolean;
@@ -105,6 +106,7 @@ export function GatewayConnectionAuthForm({
   idResetKey,
   timeoutError,
   showHkWorkspaceError = false,
+  apiKeyClearedByDestChange = false,
   subscriptionTargets,
   subscriptionStatus,
   subscriptionLoading,
@@ -471,6 +473,10 @@ export function GatewayConnectionAuthForm({
           )}
         </div>
       </div>
+
+      {apiKeyClearedByDestChange && !draft.apiKey && (
+        <Notice tone="warn" text={gt("gate.conn.apiKeyClearedNotice")} />
+      )}
 
       {!creating && selected?.apiKeyConfigured && !draft.clearApiKey && (
         <div className="gate-secret-box" data-secret-scope="provider-apikey">

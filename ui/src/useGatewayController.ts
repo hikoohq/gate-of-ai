@@ -175,6 +175,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const [pendingKeyReuseConfirm, setPendingKeyReuseConfirm] = useState<PendingKeyReuseConfirm | null>(null);
 
   const [apiKeyEditSeq, setApiKeyEditSeq] = useState(0);
+  const [apiKeyClearedByDestChange, setApiKeyClearedByDestChange] = useState(false);
   const [proxyCredEditSeq, setProxyCredEditSeq] = useState(0);
   const [presetResetTick, setPresetResetTick] = useState(0);
   const [editorGen, setEditorGen] = useState(0);
@@ -356,7 +357,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setPendingKeyReuseConfirm(null);
     replacePageDraft(nextDraft);
     setActionNotice(null); setTestResult(null); setBackendGroupError(null); setBackendModelInUseRefs([]);
-    setApiKeyEditSeq(0); setProxyCredEditSeq(0);
+    setApiKeyEditSeq(0); setApiKeyClearedByDestChange(false); setProxyCredEditSeq(0);
     if (!preserveLayout) {
       setMobileView("detail");
       setDesktopMode((prev) => (prev === "list" ? "split" : prev));
@@ -399,6 +400,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setTestResult(null);
     setBackendModelInUseRefs([]);
     setApiKeyEditSeq(0);
+    setApiKeyClearedByDestChange(false);
     setProxyCredEditSeq(0);
     setMobileView("detail");
     setDesktopMode((prev) => (prev === "list" ? "split" : prev));
@@ -412,6 +414,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     draftRef.current = base;
     resetPageDraft();
     setApiKeyEditSeq((n) => n + 1);
+    setApiKeyClearedByDestChange(false);
     setProxyCredEditSeq((n) => n + 1);
     setSecretResetTick((n) => n + 1);
     setPendingKeyReuseConfirm(null);
@@ -449,7 +452,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setActionNotice(null);
     setTestResult(null);
     setBackendModelInUseRefs([]);
-    setApiKeyEditSeq(0); setProxyCredEditSeq(0);
+    setApiKeyEditSeq(0); setApiKeyClearedByDestChange(false); setProxyCredEditSeq(0);
     setMobileView("list");
   }, [replacePageDraft, resetQuotaUi, resetSubscriptionUi, setActionNotice]);
 
@@ -858,9 +861,21 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       if (reconciled.clearedApiKey) {
         setApiKeyEditSeq((n) => n + 1);
         setSecretResetTick((n) => n + 1);
+        if (reconciled.draft.authMode === "api-key") {
+          setApiKeyClearedByDestChange(true);
+          toast.push({
+            id: "gate-apikey-dest-cleared",
+            tone: "warn",
+            text: gt("gate.conn.apiKeyClearedNotice"),
+          });
+        } else {
+          setApiKeyClearedByDestChange(false);
+        }
+      } else if (reconciled.draft.apiKey || reconciled.draft.authMode !== "api-key") {
+        setApiKeyClearedByDestChange(false);
       }
     },
-    [isActiveEditorSaveLocked, setPageDraft],
+    [isActiveEditorSaveLocked, setPageDraft, toast],
   );
 
   const applyAdapterToDraft = useCallback(
@@ -904,9 +919,21 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       if (reconciled.clearedApiKey || (prev.apiKey && !reconciled.draft.apiKey)) {
         setApiKeyEditSeq((n) => n + 1);
         setSecretResetTick((n) => n + 1);
+        if (reconciled.draft.authMode === "api-key") {
+          setApiKeyClearedByDestChange(true);
+          toast.push({
+            id: "gate-apikey-dest-cleared",
+            tone: "warn",
+            text: gt("gate.conn.apiKeyClearedNotice"),
+          });
+        } else {
+          setApiKeyClearedByDestChange(false);
+        }
+      } else if (reconciled.draft.apiKey || reconciled.draft.authMode !== "api-key") {
+        setApiKeyClearedByDestChange(false);
       }
     },
-    [isActiveEditorSaveLocked, setPageDraft],
+    [isActiveEditorSaveLocked, setPageDraft, toast],
   );
 
   const handleAdapterChange = useCallback(
@@ -1013,6 +1040,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       stillActive: () => boolean,
     ) => {
       setSecretResetTick((n) => n + 1);
+      setApiKeyClearedByDestChange(false);
       const label = saved.entryKind === "group" ? gt("gate.common.group") : gt("gate.common.providerGateway");
       const savedWithCache = mergeSavedGatewayWithCache(saved, prevSelected);
       const nextGateways = listStateRef.current.gateways.map((g) => (g.id === saved.id ? savedWithCache : g));
@@ -1076,6 +1104,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       } satisfies SaveGatewayInput);
       if (wasCreating) {
         setSecretResetTick((n) => n + 1);
+        setApiKeyClearedByDestChange(false);
         const label = saved.entryKind === "group" ? gt("gate.common.group") : gt("gate.common.providerGateway");
         if (!stillActive()) {
           await refresh(false);
@@ -1354,7 +1383,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     deleteTarget, setDeleteTarget, deleting,
     pendingDiscard, setPendingDiscard, requestDiscard, confirmDiscard,
     pendingKeyReuseConfirm, handleConfirmKeyReuse, handleCancelKeyReuse,
-    apiKeyEditSeq, proxyCredEditSeq, presetResetTick,
+    apiKeyEditSeq, apiKeyClearedByDestChange, proxyCredEditSeq, presetResetTick,
     editorGen, providerCount, groupCount, attentionCount, allUserTags,
     openEditor, startDerivedGroup, handleResetDraft, clearSelection, cancelCreate, withDiscardGuard, refresh,
     handleShellVisibility, handleDocumentHidden,

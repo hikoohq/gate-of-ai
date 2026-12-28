@@ -735,6 +735,7 @@ export function GatewayCatalogTab({
                 onRefreshPoolProviders={(providerIds) => ctrl.handleRefreshPoolProviders(providerIds)}
                 onSubscriptionSaved={(gatewayId, snap) => ctrl.applySubscriptionSnapshot(gatewayId, snap)}
                 apiKeyEditSeq={ctrl.apiKeyEditSeq}
+                apiKeyClearedByDestChange={ctrl.apiKeyClearedByDestChange}
                 proxyCredEditSeq={ctrl.proxyCredEditSeq}
                 presetResetTick={ctrl.presetResetTick}
                 inspectorRef={inspectorRef}

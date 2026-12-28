@@ -2987,6 +2987,10 @@ export const GATE_MESSAGES = {
     "zh-CN": "仅本机回环访问（127.0.0.1），密文加密存 Vault，可给外部 CLI 或第三方工具直连本模型组。",
     en: "Loopback-only (127.0.0.1) with keys encrypted in Vault for external CLI or third-party tools.",
   },
+  "gate.conn.apiKeyClearedNotice": {
+    "zh-CN": "目标地址或认证配置已变更，为防止密钥串用到新地址，已清空先前输入的 API Key，请重新填写后再保存。",
+    en: "Target URL or auth settings changed. To prevent sending a key to the wrong endpoint, your unsaved API key was cleared — please re-enter it before saving.",
+  },
 } as const satisfies MessageBundle;
 
 i18n.register(GATE_MESSAGES);

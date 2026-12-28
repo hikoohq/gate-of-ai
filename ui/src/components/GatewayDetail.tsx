@@ -123,6 +123,7 @@ export interface GatewayDetailProps {
   onRefreshPoolProviders: (providerIds: readonly string[]) => void | Promise<unknown>;
   onSubscriptionSaved?: (gatewayId: string, snapshot: UnifiedQuotaSnapshot | null) => void;
   apiKeyEditSeq: number;
+  apiKeyClearedByDestChange?: boolean;
   proxyCredEditSeq: number;
   presetResetTick?: number;
   inspectorRef?: RefObject<HTMLDivElement | null>;
@@ -163,7 +164,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
     sectionDirty, draftChangeToken, routing,
     adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
-    diagnostics, proxyStatus, testResult, onDismissTestResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, diagnosticsLoading = false, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, onSubscriptionSaved, apiKeyEditSeq, proxyCredEditSeq, presetResetTick = 0, inspectorRef,
+    diagnostics, proxyStatus, testResult, onDismissTestResult, saving, testing, testingProtocol, quotaRefreshing, quotaRefreshingIds, diagnosticsLoading = false, onRefreshQuota, onRefreshProviderQuota, onRefreshPoolProviders, onSubscriptionSaved, apiKeyEditSeq, apiKeyClearedByDestChange = false, proxyCredEditSeq, presetResetTick = 0, inspectorRef,
     onOpenGlobalProxy, onOpenUsageTab, onBack, onCancelCreate, onReset, onTest, onSave, onOpenPublish,
     onDelete, onDraftChange, onAdapterChange, onSelectPreset, onSelectSubscriptionPreset, onSwitchSourceMode, onOpenAdapterLibrary, collectRemoteDraft, onModelsFetched, onPickDefault,
     onPickMapping, onAutoAssignModels, onViewDefaultGroup, onDeriveCustomGroup, onStatus, onHealthResetDone, onCooldownExpired, onHealthError,
@@ -933,6 +934,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
               idResetKey={`${editorKey}:${presetResetTick}`}
               timeoutError={!isGroup && backendGroupError?.fieldId === "gate-provider-timeout" ? backendGroupError.message : undefined}
               showHkWorkspaceError={Boolean(isPendingDashscopeHk && (submitAttempted || (!creating && dirty)))}
+              apiKeyClearedByDestChange={apiKeyClearedByDestChange}
               subscriptionTargets={subscriptionTargets}
               subscriptionStatus={subscriptionStatus}
               subscriptionLoading={subscriptionLoading}
@@ -1037,6 +1039,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 adapters={adapters}
                 timeoutError={!isGroup && backendGroupError?.fieldId === "gate-provider-timeout" ? backendGroupError.message : undefined}
                 showHkWorkspaceError={Boolean(isPendingDashscopeHk && (submitAttempted || dirty))}
+                apiKeyClearedByDestChange={apiKeyClearedByDestChange}
                 subscriptionTargets={subscriptionTargets}
                 subscriptionStatus={subscriptionStatus}
                 subscriptionLoading={subscriptionLoading}
