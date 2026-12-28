@@ -11,7 +11,7 @@ import {
 } from "./attempt.js";
 import type { GatewayDiagnosticEntry } from "./contract.js";
 import type { Gateways } from "./gateways.js";
-import { defaultVirtualModel, projectGroupRoute } from "./groups.js";
+import { defaultVirtualModel, fixedRouteModel, projectGroupRoute } from "./groups.js";
 import type { HealthTracker } from "./health.js";
 import type { ToolHistory } from "./protocol-tool-history.js";
 import type { QuotaTracker } from "./quota.js";
@@ -42,7 +42,7 @@ function disposePendingError(pending: PendingRetryableError | undefined): void {
   pending.upstream.destroy();
 }
 
-type CandidateEntry = { route: GatewayGroupRoute; provider?: ProviderGateway };
+type CandidateEntry = { route: GatewayGroupRoute; provider?: ProviderGateway; matchModel?: string; upstreamModel?: string };
 
 export class GatewayRouter {
   private readonly rrCursors = new Map<string, number>();
@@ -140,6 +140,7 @@ export class GatewayRouter {
 
     const providers = await this.gateways.readProviderMap();
     this.quota.setCatalog(providers);
+    const fixed = !virtualModel ? fixedRouteModel(group, providers, requestedModel) : undefined;
     const enabledEntries: CandidateEntry[] = (virtualModel?.routes ?? group.routes)
       .filter((r) => r.enabled !== false)
       .map((route) => {
@@ -148,7 +149,9 @@ export class GatewayRouter {
         const provider = target && isProviderGateway(target)
           ? projectGroupRoute(target, protocol, modelHint)
           : undefined;
-        return { route, provider };
+        const upstreamModel = provider && resolveRouteModel(group, route, provider,
+          virtualModel ? effectiveModel : requestedModel, Boolean(virtualModel)).upstreamModel;
+        return { route, provider, matchModel: route.model ? fixed : effectiveModel, upstreamModel };
       });
     if (previousResponseId && !pinnedGatewayId && (virtualModel || enabledEntries.length > 1)) {
       sendGroupError(ctx, this.usage, 400, "GATEWAY_RESPONSE_CONTEXT_UNAVAILABLE",
@@ -170,7 +173,7 @@ export class GatewayRouter {
     if (pinnedGatewayId) {
       const pinnedEntry = enabledEntries.find(
         (e) => e.route.gatewayId === pinnedGatewayId && (!e.provider || (
-          e.provider.protocol === protocol && (virtualModel || routeSupportsModel(e.route, e.provider, effectiveModel))
+          e.provider.protocol === protocol && (virtualModel || routeSupportsModel(e.route, e.provider, e.matchModel))
         )),
       );
       if (!pinnedEntry?.provider) {
@@ -181,7 +184,7 @@ export class GatewayRouter {
         );
         return;
       }
-      const decision = this.health.evaluateRoute(pinnedGatewayId);
+      const decision = this.health.evaluateRoute(pinnedGatewayId, Date.now(), pinnedEntry.upstreamModel);
       const forcedProbe = decision.state === "cooldown" || decision.state === "exhausted";
       await this.executePlan(ctx, [pinnedEntry], 1, true, requestedModel, effectiveModel, Boolean(virtualModel), strategy, false, forcedProbe);
       return;
@@ -189,7 +192,7 @@ export class GatewayRouter {
 
     // A2: filter candidates with the effective logical model (requestedModel ?? group.defaultModel).
     const matchingEntries = virtualModel ? enabledEntries
-      : enabledEntries.filter((e) => !e.provider || routeSupportsModel(e.route, e.provider, effectiveModel));
+      : enabledEntries.filter((e) => !e.provider || routeSupportsModel(e.route, e.provider, e.matchModel));
     if (matchingEntries.length === 0) {
       sendGroupError(
         ctx, this.usage, 404, "GATEWAY_MODEL_NOT_SUPPORTED",
@@ -203,7 +206,7 @@ export class GatewayRouter {
     const cooldownBase: Array<{ entry: CandidateEntry; cooldownUntil: number }> = [];
     const exhaustedBase: CandidateEntry[] = [];
     for (const entry of matchingEntries) {
-      const d = this.health.evaluateRoute(entry.route.gatewayId, now);
+      const d = this.health.evaluateRoute(entry.route.gatewayId, now, entry.upstreamModel);
       if (d.state === "healthy" || d.state === "half-open") healthyBase.push(entry);
       else if (d.state === "cooldown") cooldownBase.push({ entry, cooldownUntil: d.cooldownUntil });
       else exhaustedBase.push(entry);
@@ -281,18 +284,10 @@ export class GatewayRouter {
     try {
       for (let i = 0; i < candidates.length && upstreamAttempts < maxAttempts; i++) {
         if (clientSignal.aborted) return "done";
-        const { route } = candidates[i];
+        const { route, matchModel } = candidates[i];
         const targetId = route.gatewayId;
         let acquiredProbe = false;
-        if (!forcedProbe) {
-          const decision = this.health.evaluateRoute(targetId);
-          acquiredProbe = decision.state === "half-open" && this.health.tryAcquireHalfOpenProbe(targetId);
-          if (decision.state !== "healthy" && !acquiredProbe) {
-            skippedByProbeRace++;
-            if (strategy === "priority" && !primaryBypassedUnhealthy && i === 0) skippedPrimaryByProbeRace = true;
-            continue;
-          }
-        }
+        let upstreamModel: string | undefined;
 
         try {
           const authResult = await this.gateways.authorizedRouteTarget(targetId, undefined);
@@ -326,7 +321,7 @@ export class GatewayRouter {
           }
 
           // A2: re-check model compatibility against the freshly authorized provider document.
-          if (!virtual && !routeSupportsModel(route, provider, effectiveModel)) {
+          if (!virtual && !routeSupportsModel(route, provider, matchModel)) {
             skippedByModel = true;
             if (pinned) {
               failPlan(
@@ -338,6 +333,19 @@ export class GatewayRouter {
               return "done";
             }
             continue;
+          }
+
+          const resolvedModel = resolveRouteModel(group, route, provider, virtual ? effectiveModel : requestedModel, virtual);
+          upstreamModel = resolvedModel.upstreamModel;
+          if (!forcedProbe) {
+            const now = Date.now();
+            const decision = this.health.evaluateRoute(targetId, now, upstreamModel);
+            acquiredProbe = decision.state === "half-open" && this.health.tryAcquireHalfOpenProbe(targetId, now, upstreamModel);
+            if (decision.state !== "healthy" && !acquiredProbe) {
+              skippedByProbeRace++;
+              if (strategy === "priority" && !primaryBypassedUnhealthy && i === 0) skippedPrimaryByProbeRace = true;
+              continue;
+            }
           }
 
           // A8: verify original group lease is still live right before any new outbound POST.
@@ -358,7 +366,6 @@ export class GatewayRouter {
 
           upstreamAttempts++;
           const canFailoverMore = !pinned && i + 1 < candidates.length && upstreamAttempts < maxAttempts;
-          const resolvedModel = resolveRouteModel(group, route, provider, virtual ? effectiveModel : requestedModel, virtual);
           const result = await executeRouteAttempt({
             provider,
             toolHistory: this.toolHistory,
@@ -468,7 +475,7 @@ export class GatewayRouter {
           if (canFailoverMore && !clientSignal.aborted && result.canFailover) continue;
           break;
         } finally {
-          if (acquiredProbe) this.health.releaseHalfOpenProbe(targetId);
+          if (acquiredProbe) this.health.releaseHalfOpenProbe(targetId, upstreamModel);
         }
       }
 

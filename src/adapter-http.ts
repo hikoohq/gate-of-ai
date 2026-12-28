@@ -176,6 +176,7 @@ export function extractErrorSummary(bodySnippet: string): ExtractedErrorSummary 
               if (typeof field === "string" && field.trim()) quotaViolations.push(field.trim());
             }
             if (v.quotaValue === 0 || v.quotaValue === "0") quotaViolations.push("limit: 0");
+            if ((v.quotaDimensions as { model?: string } | undefined)?.model) quotaViolations.push("PerModel");
           }
         }
       }

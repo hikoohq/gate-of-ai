@@ -199,6 +199,16 @@ test("W2-24 a proxied Ollama request stays free after deleting the live gateway"
   assert.deepEqual(actual, [1, 1_000_000, "ollama-free", 0, 0, "none"]);
 });
 
+test("W18-D2-03 ledger, summary and budget price a fallback by its actual model", async t => {
+  const store = new UsageStore((await setup(t)).home);
+  const bucket = { gatewayId: "backup", groupId: "pool", model: "gpt-5-mini" };
+  store.record({ ...bucket, upstreamModel: "gpt-5", error: false, usage: { inputTokens: 1_000_000, outputTokens: 0 } });
+  await store.dispose();
+  const { totals, budgetStatus } = store.summary();
+  assert.deepEqual([store.queryLedger().entries[0].estimatedCostUsd, totals.estimatedCostUsd, budgetStatus.todayUsd], [1.25, 1.25, 1.25]);
+  assert.equal(resolveBucketPrice({ ...bucket, upstreamModel: "unknown" }, []).price?.inputPerM, 0.25);
+});
+
 test("price precedence, mapped buckets, and all three aggregation axes agree", async (t) => {
   const { home } = await setup(t);
   const bucket = { gatewayId: "remote", model: "alias", groupId: "pool", upstreamModel: "anthropic/claude-sonnet-4",

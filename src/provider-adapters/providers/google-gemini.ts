@@ -1,4 +1,5 @@
-import type { ProviderErrorClassification, ProviderModelListParseResult } from "@hikoo-core/ai-law-contracts";
+import type { ProviderModelListParseResult } from "@hikoo-core/ai-law-contracts";
+import type { GatewayProviderClassification } from "../../health.js";
 import { extractErrorSummary, isHardQuotaExhaustedText, parseRetryAfterMs } from "../../adapter-http.js";
 import { BaseProviderAdapter, builtinAdapterInfo, stripSlash, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
 import { normalizeRemoteModels, readOpenAiStyleCatalog } from "../catalog-parse.js";
@@ -34,7 +35,7 @@ export class GoogleGeminiAdapter extends BaseProviderAdapter {
     };
   }
 
-  override async classifyError(gateway: AdapterGateway, status: number, headers: Headers, bodySnippet: string): Promise<ProviderErrorClassification> {
+  override async classifyError(gateway: AdapterGateway, status: number, headers: Headers, bodySnippet: string): Promise<GatewayProviderClassification> {
     const base = await super.classifyError(gateway, status, headers, bodySnippet);
     const summary = extractErrorSummary(bodySnippet);
     const errStatus = (summary.status ?? summary.code ?? "").toUpperCase();
@@ -44,13 +45,19 @@ export class GoogleGeminiAdapter extends BaseProviderAdapter {
       const zeroLimit = /\blimit:\s*0\b/i.test(combined);
       const longPeriod = /per[_-\s]*day|\bdaily\b|\brpd\b|\btpd\b|per[_-\s]*month|\bmonthly\b/i.test(combined);
       const needsBilling = /\bbilling\s+(?:account|not\s+enabled|disabled|required|closed|delinquent)\b|\benable\s+billing\b|\bspending\s+cap\b/i.test(combined);
-      if (zeroLimit || longPeriod || needsBilling || isHardQuotaExhaustedText(combined)) {
+      const retryAfterMs = parseRetryAfterMs(headers) ?? summary.retryAfterMs ?? base.retryAfterMs;
+      if (needsBilling || isHardQuotaExhaustedText(combined)) {
         return { kind: "quota_exhausted", retryable: true, message: message || "Google Gemini 每日或账户配额已耗尽。" };
+      }
+      if (zeroLimit || longPeriod) {
+        const modelQuota = /per[_\s-]*model|\bmodel\s*[:=]/i.test(combined);
+        return { kind: "quota_exhausted", retryable: true, message: message || "Google Gemini 周期配额已耗尽。",
+          ...(modelQuota && { modelQuota: true, retryAfterMs }) };
       }
       return {
         kind: "rate_limited",
         retryable: true,
-        retryAfterMs: parseRetryAfterMs(headers) ?? summary.retryAfterMs ?? base.retryAfterMs,
+        retryAfterMs,
         message: message || "Google Gemini 触发速率限制，请稍后重试。",
       };
     }

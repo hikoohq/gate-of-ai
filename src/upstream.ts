@@ -94,7 +94,7 @@ export async function classifyUpstreamError(
   secrets: ReadonlyArray<string | undefined>,
 ): Promise<{ classified: GatewayProviderClassification; code: string }> {
   const classified: GatewayProviderClassification = await adapters.classifyError(provider, status, headers, bodySnippet, secrets);
-  if (classified.kind === "rate_limited") {
+  if (classified.kind === "rate_limited" || classified.modelQuota) {
     const nowMs = Date.now();
     const quotaResetAtMs = Date.parse(parseQuotaResponseHeaders(headers, { status: 429, nowMs })?.resetsAt ?? "");
     if (quotaResetAtMs > nowMs) classified.quotaResetAtMs = quotaResetAtMs;

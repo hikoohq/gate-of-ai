@@ -2,7 +2,7 @@ import type { GatewayProviderHealth, ProviderErrorClassification } from "@hikoo-
 
 const DEFAULT_COOLDOWN_MS = 60_000;
 export const TRANSIENT_COOLDOWN_THRESHOLD = 3;
-export type GatewayProviderClassification = ProviderErrorClassification & { quotaResetAtMs?: number };
+export type GatewayProviderClassification = ProviderErrorClassification & { quotaResetAtMs?: number; modelQuota?: true };
 
 export type RouteHealthDecision =
   | { state: "healthy" }
@@ -15,6 +15,7 @@ export class HealthTracker {
   private readonly transientFailures = new Map<string, number>();
   private readonly periodicQuota = new Map<string, { resetsAt: number; health: GatewayProviderHealth }>();
   private readonly probing = new Set<string>();
+  private readonly modelQuotas = new Map<string, Map<string, { until: number; probing: boolean }>>();
 
   constructor(private readonly onChange?: (gatewayId: string, health: GatewayProviderHealth) => void) {}
 
@@ -61,32 +62,47 @@ export class HealthTracker {
     return { ...existing };
   }
 
-  evaluateRoute(gatewayId: string, now = Date.now()): RouteHealthDecision {
+  recordModelQuota(gatewayId: string, model: string, failure: GatewayProviderClassification, cooldownMs = DEFAULT_COOLDOWN_MS) {
+    const now = Date.now();
+    const until = failure.quotaResetAtMs && failure.quotaResetAtMs > now ? failure.quotaResetAtMs
+      : now + (failure.retryAfterMs ?? cooldownMs);
+    let models = this.modelQuotas.get(gatewayId);
+    if (!models) this.modelQuotas.set(gatewayId, models = new Map());
+    models.set(model, { until, probing: false });
+  }
+
+  evaluateRoute(gatewayId: string, now = Date.now(), model?: string): RouteHealthDecision {
     const existing = this.entries.get(gatewayId);
     const periodic = this.periodicQuotaHealth(gatewayId, now);
-    if (!existing || existing.status === "healthy") return { state: periodic ? "exhausted" : "healthy" };
-    if (existing.status === "exhausted") return { state: "exhausted" };
-    const until = existing.cooldownUntil ?? now;
+    const quota = model ? this.modelQuotas.get(gatewayId)?.get(model) : undefined;
+    if (existing?.status === "exhausted") return { state: "exhausted" };
+    const until = Math.max(existing?.cooldownUntil ?? 0, quota?.until ?? 0);
     if (until > now) return { state: "cooldown", cooldownUntil: until };
     if (periodic) return { state: "exhausted" };
-    if (this.probing.has(gatewayId)) {
+    if (!quota && existing?.status !== "cooldown") return { state: "healthy" };
+    if (this.probing.has(gatewayId) || quota?.probing) {
       return { state: "cooldown", cooldownUntil: now + 1_000 };
     }
     return { state: "half-open" };
   }
 
-  tryAcquireHalfOpenProbe(gatewayId: string, now = Date.now()): boolean {
-    const decision = this.evaluateRoute(gatewayId, now);
+  tryAcquireHalfOpenProbe(gatewayId: string, now = Date.now(), model?: string): boolean {
+    const decision = this.evaluateRoute(gatewayId, now, model);
     if (decision.state !== "half-open") return false;
-    this.probing.add(gatewayId);
+    const quota = model ? this.modelQuotas.get(gatewayId)?.get(model) : undefined;
+    if (quota) quota.probing = true;
+    if (this.entries.get(gatewayId)?.status === "cooldown") this.probing.add(gatewayId);
     return true;
   }
 
-  releaseHalfOpenProbe(gatewayId: string): void {
+  releaseHalfOpenProbe(gatewayId: string, model?: string): void {
     this.probing.delete(gatewayId);
+    const quota = model ? this.modelQuotas.get(gatewayId)?.get(model) : undefined;
+    if (quota) quota.probing = false;
   }
 
-  recordSuccess(gatewayId: string): GatewayProviderHealth {
+  recordSuccess(gatewayId: string, model?: string): GatewayProviderHealth {
+    if (model) this.modelQuotas.get(gatewayId)?.delete(model);
     this.probing.delete(gatewayId);
     const prev = this.get(gatewayId);
     this.periodicQuota.delete(gatewayId);
@@ -164,6 +180,7 @@ export class HealthTracker {
   }
 
   reset(gatewayId: string): GatewayProviderHealth {
+    this.modelQuotas.delete(gatewayId);
     this.probing.delete(gatewayId);
     const prev = this.get(gatewayId);
     this.entries.delete(gatewayId);

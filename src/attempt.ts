@@ -327,8 +327,12 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
           : true;
         const shouldRetry = transientHttp && retryableHttp && canRetrySameRoute(sameRetry);
         if (quotaCurrent()) {
-          if (!shouldRetry) health.recordFailure(provider.id, classified, upstream.status, code, cooldownMs);
-          quota.observeHeaders(savedProvider, upstream.headers, upstream.status, secrets, classified.kind === "rate_limited");
+          if (classified.modelQuota && input.upstreamModel) {
+            health.recordModelQuota(provider.id, input.upstreamModel, classified, cooldownMs);
+          } else {
+            if (!shouldRetry) health.recordFailure(provider.id, classified, upstream.status, code, cooldownMs);
+            quota.observeHeaders(savedProvider, upstream.headers, upstream.status, secrets, classified.kind === "rate_limited");
+          }
         }
         if (shouldRetry) {
           errRead.rest?.destroy();
@@ -421,7 +425,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
       if (errorCode) {
         if (quotaCurrent()) health.recordFailure(provider.id, streamFailure, res.statusCode, errorCode, cooldownMs);
       } else if (quotaCurrent()) {
-        health.recordSuccess(provider.id);
+        health.recordSuccess(provider.id, input.upstreamModel);
         if (!clientSignal.aborted) {
           if (history && isLeaseActive()) history.commit();
           quota.onInferenceSuccess(savedProvider, quotaGeneration);

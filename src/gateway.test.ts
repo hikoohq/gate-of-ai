@@ -448,6 +448,22 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.deepEqual(goRequests, ["/inference/go/v1/models", "/inference/go/openai/v1/chat/completions"].map(path => [path, "Bearer " + apiKey, session]));
   });
 
+  test("W18-D2-01 a flat group honors an explicit route model and preserves default routing", async t => {
+    const origin = await http(t, async (req, res) => {
+      let body = "";
+      for await (const part of req) body += part;
+      json(res, { model: JSON.parse(body).model });
+    });
+    const app = await setup(t);
+    await app.save("both", provider(origin));
+    const routes = ["one", "two"].map(model => ({ gatewayId: "both", model }));
+    const { endpoint } = await app.issue(await app.save("flat", group([], { routes, defaultModel: "alias" })));
+    assert.deepEqual(endpoint.models?.map(m => m.id).sort(), ["alias", "one", "two"]);
+    for (const model of ["two", "alias", undefined]) {
+      assert.deepEqual(await (await post(endpoint, { model })).json(), { model: model === "two" ? "two" : "one" });
+    }
+  });
+
   test("groups rotate routes, pin Responses turns and classify errors before failover", { timeout: 5000 }, async (t) => {
     let status = 503;
     let failOnce = false;

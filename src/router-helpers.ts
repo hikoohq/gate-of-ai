@@ -49,7 +49,9 @@ export function resolveRouteModel(
 }
 
 export function routeSupportsModel(route: GatewayGroupRoute, provider: ProviderGateway, effectiveModel: string | undefined): boolean {
-  if (!effectiveModel || route.model !== undefined || !provider.models?.length) return true;
+  if (!effectiveModel) return true;
+  if (route.model !== undefined) return route.model === effectiveModel;
+  if (!provider.models?.length) return true;
   return provider.models.some((m) => m.id === effectiveModel) || provider.defaultModel === effectiveModel;
 }
 

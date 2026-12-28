@@ -136,17 +136,31 @@ function smallerKnownLimit(current: number | undefined, candidate: number | unde
   return current === undefined || candidate === undefined ? current ?? candidate : Math.min(current, candidate);
 }
 
+// A default name added by the group itself can use any fixed route.
+export function fixedRouteModel(group: ModelGroupGateway, byId: ReadonlyMap<string, Gateway>, requested?: string) {
+  if (!requested || requested !== group.defaultModel) return requested;
+  const declared = group.routes.some(route => {
+    const target = byId.get(route.gatewayId);
+    if (route.enabled === false || !target || !isProviderGateway(target)) return false;
+    if (route.model) return route.model === requested;
+    return resolveProviderProtocolEndpoints(target).some(endpoint =>
+      endpoint.defaultModel === requested || endpoint.models?.some(model => model.id === requested));
+  });
+  return declared ? requested : undefined;
+}
+
 export function groupModelLimits(
   group: ModelGroupGateway, byId: ReadonlyMap<string, Gateway>, modelId: string, protocol: GatewayProtocol,
 ): GatewayModelLimits {
   const virtualModel = group.virtualModels?.find(model => model.id === modelId && model.exposed !== false);
+  const fixed = !virtualModel ? fixedRouteModel(group, byId, modelId) : undefined;
   let contextLength: number | undefined;
   let maxOutputTokens: number | undefined;
   for (const route of virtualModel?.routes ?? group.routes) {
     const target = byId.get(route.gatewayId);
     if (route.enabled === false || !target || !isProviderGateway(target)) continue;
     const provider = projectGroupRoute(target, protocol, route.model ?? modelId);
-    if (!virtualModel && !routeSupportsModel(route, provider, modelId)) continue;
+    if (!virtualModel && !routeSupportsModel(route, provider, route.model ? fixed : modelId)) continue;
     const resolved = resolveRouteModel(group, route, provider, modelId, Boolean(virtualModel));
     contextLength = smallerKnownLimit(contextLength, resolved.declaredContextLength);
     maxOutputTokens = smallerKnownLimit(maxOutputTokens, resolved.declaredMaxOutputTokens);
@@ -196,18 +210,17 @@ export function canRunModel(byId: ReadonlyMap<string, Gateway>, { gatewayId, mod
   const routes = gateway.routes.filter(route => route.enabled !== false);
   if (!routes.length) return { ...group, status: "unsupported", reasonCode: "GROUP_NO_ENABLED_ROUTES" };
   let passthrough = false;
-  let canServeDefault = false;
+  const fixed = fixedRouteModel(gateway, byId, modelId);
   for (const route of routes) {
     const target = byId.get(route.gatewayId);
     if (!target || !isProviderGateway(target)) continue;
     const status = route.model === undefined ? providerCanRunModel(target, modelId).status : undefined;
-    if (route.model === modelId || status === "supported") {
+    if ((route.model && routeSupportsModel(route, target, fixed)) || status === "supported") {
       return { ...group, status: "supported", reasonCode: "GROUP_FLAT_ROUTE_MATCH" };
     }
-    if (route.model !== undefined || status === "unknown") canServeDefault = true;
     if (status === "unknown") passthrough = true;
   }
-  if (gateway.defaultModel === modelId && canServeDefault) {
+  if (gateway.defaultModel === modelId && passthrough) {
     return { ...group, status: "supported", reasonCode: "GROUP_FLAT_ROUTE_MATCH" };
   }
   return passthrough ? { ...group, status: "unknown", reasonCode: "GROUP_FLAT_PASSTHROUGH_UNKNOWN" }

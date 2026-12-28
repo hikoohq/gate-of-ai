@@ -2044,6 +2044,30 @@ test("0.3.19-B built-in adapters plan cross-protocol models/quota, dual-region M
   assert.equal(gemDaily.kind, "quota_exhausted");
 });
 
+test("W18-D2-02 Gemini daily quota cools only the outgoing model until a fresh probe", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const hits: string[] = [];
+  const origin = await http(t, async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const { model } = JSON.parse(body);
+    hits.push(model);
+    if (hits.length === 1) return json(res, { error: { status: "RESOURCE_EXHAUSTED", details: [
+      { "@type": "google.rpc.QuotaFailure", violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel" }] },
+    ] } }, 429);
+    json(res, { model });
+  });
+  const app = await setup(t);
+  await app.save("gemini", provider(origin, { adapter: "google-gemini" }));
+  const routes = ["pro", "flash"].map(model => ({ gatewayId: "gemini", model }));
+  const { endpoint } = await app.issue(await app.save("pool", group([], { virtualModels: [{ id: "chat", routes }] })));
+  for (const ms of [0, 59999, 1]) {
+    t.mock.timers.tick(ms);
+    assert.equal((await post(endpoint, { model: "chat" })).status, 200);
+  }
+  assert.deepEqual(hits, ["pro", "flash", "flash", "pro"]);
+});
+
 test("M-23 Gemini free-tier RPM cools down and returns the primary to service", async t => {
   const now = Date.parse("2026-12-01T00:00:00Z");
   t.mock.timers.enable({ apis: ["Date"], now });
@@ -2085,6 +2109,9 @@ test("M-23 Gemini 429 distinguishes Retry-After, text delays, daily limits and z
   const summary = "Quota exceeded, please check your plan and billing details.";
   const classify = (message: string, violations: unknown[], headers = {}) => adapter.classifyError(gateway, 429, new Headers(headers),
     JSON.stringify({ error: { message, details: [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations }] } }));
+  const daily = [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel" }];
+  assert.equal("modelQuota" in await classify(summary, daily), true);
+  assert.equal("modelQuota" in await classify("Billing account closed.", daily), false);
   for (const [message, headers, retryMs] of [
     [`${summary} Please retry in 1250ms.`, {}, 1_250],
     [`${summary} Please retry in 3.4s.`, { "retry-after": "12" }, 12_000],
