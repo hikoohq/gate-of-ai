@@ -2171,6 +2171,10 @@ export const GATE_MESSAGES = {
     en: "{count} gateway(s) currently reference this adapter ({list}). Direct forwarding continues working, while model listing and quota queries fall back gracefully.",
   },
   "gate.localAdapter.deleteConfirm": { "zh-CN": "确认删除", en: "Delete Adapter" },
+  "gate.localAdapter.discardTextEdit": {
+    "zh-CN": "继续操作会放弃当前适配器表单尚未保存的修改。也可以取消并先点击下方「保存适配器」。",
+    en: "Continuing will discard unsaved edits to this adapter form. You can also cancel and click Save Adapter below first.",
+  },
 
   // External gateways (2A read-only)
   "gate.external.badge": { "zh-CN": "外部网关", en: "External Gateway" },

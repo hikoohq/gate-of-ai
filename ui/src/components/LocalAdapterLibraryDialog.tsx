@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type ProviderQuotaMode, type QuotaUnit } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import {
@@ -6,6 +6,7 @@ import {
   AdvancedSection,
   Button,
   ConfirmDialog,
+  ESCAPE_PRIORITY_POPOVER,
   EmptyState,
   Field,
   LightDialog,
@@ -14,6 +15,7 @@ import {
   ResourceIdField,
   Select,
   StatusBadge,
+  dialogStack,
   focusFormField,
   formatVortexError,
   usePaperToast,
@@ -215,6 +217,73 @@ function createEmptyDraft(): LocalAdapterFormDraft {
   };
 }
 
+function sameProtocolUrls(
+  a: Partial<Record<GatewayProtocol, string>>,
+  b: Partial<Record<GatewayProtocol, string>>,
+): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<GatewayProtocol>;
+  for (const key of keys) {
+    if ((a[key] ?? "") !== (b[key] ?? "")) return false;
+  }
+  return true;
+}
+
+export function isLocalAdapterDraftDirty(
+  draft: LocalAdapterFormDraft,
+  baseline: LocalAdapterFormDraft,
+): boolean {
+  if (
+    draft.id !== baseline.id ||
+    draft.name !== baseline.name ||
+    draft.description !== baseline.description ||
+    draft.defaultUpstreamUrl !== baseline.defaultUpstreamUrl ||
+    draft.defaultAuthMode !== baseline.defaultAuthMode ||
+    draft.defaultAuthHeader !== baseline.defaultAuthHeader ||
+    draft.defaultAuthPrefix !== baseline.defaultAuthPrefix ||
+    draft.defaultAuthPrefixNone !== baseline.defaultAuthPrefixNone ||
+    draft.sharedAuthHeader !== baseline.sharedAuthHeader ||
+    draft.modelsEnabled !== baseline.modelsEnabled ||
+    draft.modelsPath !== baseline.modelsPath ||
+    draft.modelsStyle !== baseline.modelsStyle ||
+    draft.consoleUrl !== baseline.consoleUrl ||
+    draft.quotaMode !== baseline.quotaMode ||
+    draft.quotaEndpoint !== baseline.quotaEndpoint ||
+    draft.quotaMethod !== baseline.quotaMethod ||
+    draft.quotaRemainingPath !== baseline.quotaRemainingPath ||
+    draft.quotaLimitPath !== baseline.quotaLimitPath ||
+    draft.quotaUnit !== baseline.quotaUnit ||
+    draft.egressDomainsText !== baseline.egressDomainsText
+  ) {
+    return true;
+  }
+  if (
+    draft.supportedProtocols.length !== baseline.supportedProtocols.length ||
+    draft.supportedProtocols.some((p, idx) => p !== baseline.supportedProtocols[idx])
+  ) {
+    return true;
+  }
+  if (!sameProtocolUrls(draft.protocolUpstreamUrls, baseline.protocolUpstreamUrls)) return true;
+  if (
+    draft.defaultHeaders.length !== baseline.defaultHeaders.length ||
+    draft.defaultHeaders.some(
+      (h, idx) => h.key !== baseline.defaultHeaders[idx]?.key || h.value !== baseline.defaultHeaders[idx]?.value,
+    )
+  ) {
+    return true;
+  }
+  if (draft.regionalEndpoints.length !== baseline.regionalEndpoints.length) return true;
+  return draft.regionalEndpoints.some((region, idx) => {
+    const baseRegion = baseline.regionalEndpoints[idx];
+    return (
+      !baseRegion ||
+      region.id !== baseRegion.id ||
+      region.label !== baseRegion.label ||
+      region.upstreamUrl !== baseRegion.upstreamUrl ||
+      !sameProtocolUrls(region.protocolUpstreamUrls, baseRegion.protocolUpstreamUrls)
+    );
+  });
+}
+
 function draftFromBase(
   src: Pick<
     ProviderAdapterInfo,
@@ -414,7 +483,8 @@ export function LocalAdapterLibraryDialog({
   const [mode, setMode] = useState<"list" | "create" | "edit">("list");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<LocalAdapterFormDraft>(() => createEmptyDraft());
-  const [formDirty, setFormDirty] = useState(false);
+  const [baselineDraft, setBaselineDraft] = useState<LocalAdapterFormDraft>(() => createEmptyDraft());
+  const [pendingLeave, setPendingLeave] = useState<"close" | "list" | null>(null);
   const [derivedNotice, setDerivedNotice] = useState<string | null>(null);
   const [deriveOpen, setDeriveOpen] = useState(false);
   const [deriveQuery, setDeriveQuery] = useState("");
@@ -430,6 +500,9 @@ export function LocalAdapterLibraryDialog({
 
   const loadSeqRef = useRef(0);
   const applyModeRef = useRef<"select" | "preset" | undefined>(undefined);
+  const derivePanelRef = useRef<HTMLDivElement | null>(null);
+  const deriveSearchRef = useRef<HTMLInputElement | null>(null);
+  const formDirty = mode !== "list" && isLocalAdapterDraftDirty(draft, baselineDraft);
 
   const showFormError = useCallback(
     (message: string, fieldId?: string) => {
@@ -489,7 +562,8 @@ export function LocalAdapterLibraryDialog({
       setMode(nextMode);
       setEditingId(nextEditingId);
       setDraft(nextDraft);
-      setFormDirty(false);
+      setBaselineDraft(nextDraft);
+      setPendingLeave(null);
       setDerivedNotice(notice ?? null);
       setDeriveOpen(false);
       setDeriveQuery("");
@@ -523,7 +597,9 @@ export function LocalAdapterLibraryDialog({
   const resetToList = useCallback(() => {
     setMode("list");
     setEditingId(null);
-    setFormDirty(false);
+    setPendingLeave(null);
+    setDeriveOpen(false);
+    setDeriveQuery("");
     setSubmitAttempted(false);
     setDerivedNotice(null);
   }, []);
@@ -532,9 +608,9 @@ export function LocalAdapterLibraryDialog({
     if (!launch) {
       loadSeqRef.current += 1;
       setDeleteTarget(null);
+      setPendingLeave(null);
       setDeriveOpen(false);
       setDeriveQuery("");
-      setFormDirty(false);
       setSubmitAttempted(false);
       setDerivedNotice(null);
       applyModeRef.current = undefined;
@@ -558,13 +634,53 @@ export function LocalAdapterLibraryDialog({
     });
   }, [enterCreate, enterEdit, launch, loadLocalList, resetToList]);
 
+  useLayoutEffect(() => {
+    if (!open || !deriveOpen) return;
+    return dialogStack.registerEscapeInterceptor(
+      () => derivePanelRef.current,
+      () => {
+        const dialogEl = derivePanelRef.current?.closest<HTMLElement>('[role="dialog"]');
+        setDeriveOpen(false);
+        setDeriveQuery("");
+        window.requestAnimationFrame(() => {
+          dialogEl?.querySelector<HTMLElement>('[data-action="derive-builtin-adapter"]')?.focus({ preventScroll: true });
+        });
+        return true;
+      },
+      ESCAPE_PRIORITY_POPOVER,
+    );
+  }, [open, deriveOpen]);
+
+  useEffect(() => {
+    if (!open || !deriveOpen) return;
+    window.requestAnimationFrame(() => {
+      deriveSearchRef.current?.focus({ preventScroll: true });
+    });
+  }, [open, deriveOpen]);
+
+  const requestCloseDialog = useCallback(() => {
+    if (saving || deleting) return;
+    if (formDirty) {
+      setPendingLeave("close");
+      return;
+    }
+    onClose();
+  }, [deleting, formDirty, onClose, saving]);
+
+  const requestBackToList = useCallback(() => {
+    if (saving || deleting) return;
+    if (formDirty) {
+      setPendingLeave("list");
+      return;
+    }
+    resetToList();
+  }, [deleting, formDirty, resetToList, saving]);
+
   const patchDraft = <K extends keyof LocalAdapterFormDraft>(key: K, value: LocalAdapterFormDraft[K]) => {
-    setFormDirty(true);
     setDraft((prev) => ({ ...prev, [key]: value }));
   };
 
   const mutateDraft = (fn: (prev: LocalAdapterFormDraft) => LocalAdapterFormDraft) => {
-    setFormDirty(true);
     setDraft(fn);
   };
 
@@ -727,7 +843,7 @@ export function LocalAdapterLibraryDialog({
 
   const dialogFooter =
     mode === "list" ? (
-      <Button size="small" onClick={onClose}>
+      <Button size="small" onClick={requestCloseDialog}>
         {gt("gate.common.close")}
       </Button>
     ) : (
@@ -736,8 +852,8 @@ export function LocalAdapterLibraryDialog({
           size="small"
           disabled={saving}
           onClick={() => {
-            if (applyModeRef.current && mode === "create") onClose();
-            else resetToList();
+            if (applyModeRef.current && mode === "create") requestCloseDialog();
+            else requestBackToList();
           }}
         >
           {gt("gate.common.cancel")}
@@ -755,8 +871,9 @@ export function LocalAdapterLibraryDialog({
     );
 
   const derivePicker = deriveOpen ? (
-    <div className="gate-lad-derive-panel" data-derive-picker="true">
+    <div ref={derivePanelRef} className="gate-lad-derive-panel" data-derive-picker="true">
       <input
+        ref={deriveSearchRef}
         type="search"
         className="sp-input gate-lad-derive-search"
         value={deriveQuery}
@@ -789,8 +906,8 @@ export function LocalAdapterLibraryDialog({
     <>
       <LightDialog
         open={open}
-        onClose={onClose}
-        closeOnBackdrop={!(mode !== "list" && formDirty)}
+        onClose={requestCloseDialog}
+        closeOnBackdrop
         size="lg"
         busy={saving || deleting}
         eyebrow={gt("gate.localAdapter.eyebrow")}
@@ -918,7 +1035,7 @@ export function LocalAdapterLibraryDialog({
         ) : (
           <div className="gate-lad-body" data-local-adapter-view={mode}>
             <div className="gate-lad-form-nav">
-              <Button size="small" variant="quiet" disabled={saving} onClick={resetToList}>
+              <Button size="small" variant="quiet" disabled={saving} onClick={requestBackToList}>
                 ← {gt("gate.localAdapter.backToList")}
               </Button>
               {mode === "create" && (
@@ -926,6 +1043,7 @@ export function LocalAdapterLibraryDialog({
                   size="small"
                   variant="quiet"
                   disabled={saving}
+                  data-action="derive-builtin-adapter"
                   onClick={() => {
                     setDeriveOpen((v) => !v);
                     setDeriveQuery("");
@@ -1532,6 +1650,22 @@ export function LocalAdapterLibraryDialog({
           </div>
         )}
       </LightDialog>
+
+      <ConfirmDialog
+        open={Boolean(pendingLeave)}
+        title={mode === "create" ? gt("gate.discard.titleCreate") : gt("gate.discard.titleEdit")}
+        text={mode === "create" ? gt("gate.discard.textCreate") : gt("gate.localAdapter.discardTextEdit")}
+        confirmLabel={pendingLeave === "close" ? gt("gate.discard.confirmCreate") : gt("gate.discard.confirmEdit")}
+        cancelLabel={gt("gate.discard.cancel")}
+        danger
+        onCancel={() => setPendingLeave(null)}
+        onConfirm={() => {
+          const action = pendingLeave;
+          setPendingLeave(null);
+          if (action === "close") onClose();
+          else if (action === "list") resetToList();
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
