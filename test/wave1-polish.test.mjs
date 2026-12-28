@@ -5,6 +5,7 @@ import {
   parseBoundedUnitPrice,
   parseCustomRoutePatterns,
   parseOptionalPositiveBudget,
+  resolveTrackedDefaultVmIdx,
   resolveVmDefaultOnEdit,
   shiftTrackedIndexOnMove,
   shiftTrackedIndexOnRemove,
@@ -88,5 +89,23 @@ describe("gate-of-ai Wave 1 UI behavior", () => {
     assert.equal(shiftTrackedIndexOnMove(0, 1, 0), 1);
     assert.equal(shiftTrackedIndexOnRemove(2, 0), 1);
     assert.equal(shiftTrackedIndexOnRemove(1, 1), null);
+  });
+
+  it("M-10: non-default colliding prefix never hijacks defaultModel while default rename follows and explicit clear stays empty", () => {
+    const s1 = resolveVmDefaultOnEdit({ virtualModels: [{ id: "a" }, { id: "" }], defaultModel: "a", vmIdx: 1, nextId: "a", trackedDefaultIdx: null });
+    assert.deepEqual(s1, { shouldFollowDefault: false, nextDefaultModel: "a", nextTrackedDefaultIdx: 0 });
+    const s2 = resolveVmDefaultOnEdit({ virtualModels: [{ id: "a" }, { id: "a" }], defaultModel: "a", vmIdx: 1, nextId: "ab", trackedDefaultIdx: s1.nextTrackedDefaultIdx });
+    assert.deepEqual(s2, { shouldFollowDefault: false, nextDefaultModel: "a", nextTrackedDefaultIdx: 0 });
+    const vms = [{ id: "a" }, { id: "ab" }];
+    assert.deepEqual(resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel: "a", vmIdx: 0, nextId: "a-v2", trackedDefaultIdx: s2.nextTrackedDefaultIdx }), { shouldFollowDefault: true, nextDefaultModel: "a-v2", nextTrackedDefaultIdx: 0 });
+    assert.deepEqual(resolveVmDefaultOnEdit({ virtualModels: vms, defaultModel: "", vmIdx: 0, nextId: "a-v3", trackedDefaultIdx: null }), { shouldFollowDefault: false, nextDefaultModel: "", nextTrackedDefaultIdx: null });
+  });
+
+  it("M-10: hiding unrelated row preserves default-row tracking while hiding tracked row re-resolves", () => {
+    const dupVms = [{ id: "a", exposed: true }, { id: "a", exposed: true }, { id: "c", exposed: false }];
+    const tracked = resolveTrackedDefaultVmIdx(dupVms, "a", 1);
+    assert.equal(tracked, 1);
+    assert.deepEqual(resolveVmDefaultOnEdit({ virtualModels: dupVms, defaultModel: "a", vmIdx: 0, nextId: "ax", trackedDefaultIdx: tracked }), { shouldFollowDefault: false, nextDefaultModel: "a", nextTrackedDefaultIdx: 1 });
+    assert.equal(resolveTrackedDefaultVmIdx([{ id: "a", exposed: true }, { id: "a", exposed: false }], "a", 1), 0);
   });
 });

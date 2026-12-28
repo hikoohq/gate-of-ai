@@ -57,11 +57,35 @@ export function createGatewayUsageDataSource<TSummary, TLedger, TQuery extends o
 }
 
 export interface VmDefaultFollowInput {
-  virtualModels: ReadonlyArray<{ id: string }>;
+  virtualModels: ReadonlyArray<{ id: string; exposed?: boolean }>;
   defaultModel: string;
   vmIdx: number;
   nextId?: string;
   trackedDefaultIdx: number | null;
+}
+
+export function resolveTrackedDefaultVmIdx(
+  virtualModels: ReadonlyArray<{ id: string; exposed?: boolean }>,
+  defaultModel: string,
+  trackedDefaultIdx: number | null,
+): number | null {
+  const curDefault = defaultModel.trim();
+  if (
+    trackedDefaultIdx !== null &&
+    trackedDefaultIdx >= 0 &&
+    trackedDefaultIdx < virtualModels.length &&
+    virtualModels[trackedDefaultIdx].exposed !== false &&
+    virtualModels[trackedDefaultIdx].id.trim() === curDefault
+  ) {
+    return trackedDefaultIdx;
+  }
+  if (!curDefault) return null;
+  const exposedIdx = virtualModels.findIndex(
+    (vm) => vm.exposed !== false && vm.id.trim() === curDefault,
+  );
+  if (exposedIdx >= 0) return exposedIdx;
+  const anyIdx = virtualModels.findIndex((vm) => vm.id.trim() === curDefault);
+  return anyIdx >= 0 ? anyIdx : null;
 }
 
 export function resolveVmDefaultOnEdit(input: VmDefaultFollowInput): {
@@ -75,10 +99,13 @@ export function resolveVmDefaultOnEdit(input: VmDefaultFollowInput): {
   }
   const curDefault = input.defaultModel.trim();
   const prevId = prevVm.id.trim();
-  const follow = (curDefault !== "" && curDefault === prevId) || (curDefault === "" && prevId === "" && input.trackedDefaultIdx === input.vmIdx);
+  const tracked = resolveTrackedDefaultVmIdx(input.virtualModels, input.defaultModel, input.trackedDefaultIdx);
+  const follow =
+    tracked === input.vmIdx &&
+    ((curDefault !== "" && curDefault === prevId) || (curDefault === "" && prevId === ""));
   return follow
     ? { shouldFollowDefault: true, nextDefaultModel: input.nextId, nextTrackedDefaultIdx: input.vmIdx }
-    : { shouldFollowDefault: false, nextDefaultModel: input.defaultModel, nextTrackedDefaultIdx: input.trackedDefaultIdx };
+    : { shouldFollowDefault: false, nextDefaultModel: input.defaultModel, nextTrackedDefaultIdx: tracked };
 }
 
 export function shiftTrackedIndexOnMove(trackedIdx: number | null, fromIdx: number, toIdx: number): number | null {

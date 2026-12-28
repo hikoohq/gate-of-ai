@@ -25,6 +25,7 @@ import {
 import {
   remapPrefixedRecord,
   reorderItemsByIndices,
+  resolveTrackedDefaultVmIdx,
   resolveVmDefaultOnEdit,
   shiftTrackedIndexOnMove,
   shiftTrackedIndexOnRemove,
@@ -281,8 +282,7 @@ export function ModelGroupForm({
       trackedDefaultVmIdxRef.current = follow.nextTrackedDefaultIdx;
       if (patch.exposed === false) {
         const reconciled = reconcileGroupDefault(follow.nextDefaultModel, nextVirtualModels);
-        const matchedIdx = reconciled.trim() ? nextVirtualModels.findIndex((vm) => vm.id.trim() === reconciled.trim()) : -1;
-        trackedDefaultVmIdxRef.current = matchedIdx >= 0 ? matchedIdx : null;
+        trackedDefaultVmIdxRef.current = resolveTrackedDefaultVmIdx(nextVirtualModels, reconciled, follow.nextTrackedDefaultIdx);
         return { ...prev, virtualModels: nextVirtualModels, defaultModel: reconciled };
       }
       return { ...prev, virtualModels: nextVirtualModels, ...(follow.shouldFollowDefault ? { defaultModel: follow.nextDefaultModel } : {}) };
@@ -293,7 +293,8 @@ export function ModelGroupForm({
     const nextIdx = vmIdx + delta;
     if (nextIdx < 0 || nextIdx >= draft.virtualModels.length) return;
     setExpandedRowIds({});
-    trackedDefaultVmIdxRef.current = shiftTrackedIndexOnMove(trackedDefaultVmIdxRef.current, vmIdx, nextIdx);
+    const baseTracked = resolveTrackedDefaultVmIdx(draft.virtualModels, draft.defaultModel, trackedDefaultVmIdxRef.current);
+    trackedDefaultVmIdxRef.current = shiftTrackedIndexOnMove(baseTracked, vmIdx, nextIdx);
     onDraftChange((prev) => {
       const copy = [...prev.virtualModels];
       const [item] = copy.splice(vmIdx, 1);
@@ -304,10 +305,13 @@ export function ModelGroupForm({
 
   const removeVm = (vmIdx: number) => {
     setExpandedRowIds({});
-    trackedDefaultVmIdxRef.current = shiftTrackedIndexOnRemove(trackedDefaultVmIdxRef.current, vmIdx);
+    const baseTracked = resolveTrackedDefaultVmIdx(draft.virtualModels, draft.defaultModel, trackedDefaultVmIdxRef.current);
+    const shiftedTracked = shiftTrackedIndexOnRemove(baseTracked, vmIdx);
     onDraftChange((prev) => {
       const nextVirtualModels = prev.virtualModels.filter((_, i) => i !== vmIdx);
-      return { ...prev, virtualModels: nextVirtualModels, defaultModel: reconcileGroupDefault(prev.defaultModel, nextVirtualModels) };
+      const nextDefault = reconcileGroupDefault(prev.defaultModel, nextVirtualModels);
+      trackedDefaultVmIdxRef.current = resolveTrackedDefaultVmIdx(nextVirtualModels, nextDefault, shiftedTracked);
+      return { ...prev, virtualModels: nextVirtualModels, defaultModel: nextDefault };
     }, { invalidateTest: true });
   };
 
@@ -469,8 +473,7 @@ export function ModelGroupForm({
                 placeholder={gt("gate.group.defModel.ph")}
                 ariaLabel={gt("gate.group.defModel.labelShort")}
                 onChange={(value) => {
-                  const matchedIdx = value.trim() ? draft.virtualModels.findIndex((vm) => vm.id.trim() === value.trim()) : -1;
-                  trackedDefaultVmIdxRef.current = matchedIdx >= 0 ? matchedIdx : null;
+                  trackedDefaultVmIdxRef.current = resolveTrackedDefaultVmIdx(draft.virtualModels, value, null);
                   onDraftChange((prev) => ({ ...prev, defaultModel: value }), { invalidateTest: true });
                 }}
               />
