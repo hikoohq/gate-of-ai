@@ -497,6 +497,76 @@ test("UX2: validateProviderEndpointsForSave rejects bad-url/empty/non-http with 
   }
 });
 
+test("W16-M12: disabled protocol with invalid URL is caught, stays editable when cleared for refill, and is discardable", async () => {
+  const {
+    createDraftFromGateway,
+    discardDisabledEndpointDraft,
+    shouldShowDisabledEndpointEditor,
+    validateProviderEndpointsForSave,
+    i18n,
+  } = await loadBundle();
+  const prevLocale = i18n.get();
+  i18n.set("zh-CN");
+  try {
+    const baseDraft = createDraftFromGateway({
+      id: "multi-gw",
+      name: "Multi",
+      entryKind: "provider",
+      protocol: "openai-chat",
+      upstreamUrl: "https://api.example.com/v1",
+      authMode: "api-key",
+      apiKeyConfigured: true,
+      document: {
+        specVersion: "1",
+        name: "Multi",
+        protocol: "openai-chat",
+        upstreamUrl: "https://api.example.com/v1",
+      },
+    });
+    // Positive: disabled endpoint with query string is flagged on that protocol, stays open when cleared to refill, and discarding clears it cleanly
+    const withBadDisabled = {
+      ...baseDraft,
+      endpoints: {
+        ...baseDraft.endpoints,
+        "openai-responses": { ...baseDraft.endpoints["openai-responses"], enabled: false, upstreamUrl: "https://api.example.com/v1?bad=1" },
+      },
+    };
+    const err = validateProviderEndpointsForSave(withBadDisabled);
+    assert.equal(err?.protocol, "openai-responses");
+    assert.equal(err?.disabled, true);
+    assert.equal(shouldShowDisabledEndpointEditor({ upstreamUrl: "", hasUrlError: false, keptOpen: true }), true);
+    assert.equal(shouldShowDisabledEndpointEditor({ upstreamUrl: "", hasUrlError: false, keptOpen: false }), false);
+    const cleaned = discardDisabledEndpointDraft(withBadDisabled, "openai-responses");
+    assert.equal(cleaned.endpoints["openai-responses"].upstreamUrl, "");
+    assert.equal(cleaned.endpoints["openai-chat"].upstreamUrl, "https://api.example.com/v1");
+    assert.equal(validateProviderEndpointsForSave(cleaned), null);
+
+    // Boundary 1: valid disabled endpoint passes and stays preserved
+    const withValidDisabled = {
+      ...baseDraft,
+      endpoints: {
+        ...baseDraft.endpoints,
+        "openai-responses": { ...baseDraft.endpoints["openai-responses"], enabled: false, upstreamUrl: "https://api.example.com/responses" },
+      },
+    };
+    assert.equal(validateProviderEndpointsForSave(withValidDisabled), null);
+
+    // Boundary 2: credentials in URL rejected without echoing raw credentials
+    const credDraft = {
+      ...baseDraft,
+      endpoints: {
+        ...baseDraft.endpoints,
+        "openai-chat": { ...baseDraft.endpoints["openai-chat"], upstreamUrl: "https://user:secret@api.example.com/v1" },
+      },
+    };
+    const credErr = validateProviderEndpointsForSave(credDraft);
+    assert.equal(credErr?.protocol, "openai-chat");
+    assert.doesNotMatch(credErr?.message ?? "", /secret/);
+  } finally {
+    i18n.set(prevLocale);
+  }
+});
+
 test("B02a + B03 + B07 (DOM): ProxyTabView blocks save when routing failed to load, resets cleanly on resetSeq, and freezes mutations while saving", async () => {
   const {
     EMPTY_NETWORK_ROUTING,

@@ -882,6 +882,15 @@
   font-weight: 600;
 }
 
+.gate-proto-tab.has-error {
+  border-color: var(--sp-tone-error-border);
+  color: var(--sp-tone-error-ink);
+}
+
+.gate-proto-tab.is-active.has-error {
+  border-color: var(--sp-tone-error);
+}
+
 .gate-proto-dot {
   width: 7px;
   height: 7px;
@@ -892,6 +901,10 @@
 
 .gate-proto-dot.is-enabled {
   background: var(--sp-tone-ok);
+}
+
+.gate-proto-dot.is-error {
+  background: var(--sp-tone-error);
 }
 
 .gate-proto-primary-pill {

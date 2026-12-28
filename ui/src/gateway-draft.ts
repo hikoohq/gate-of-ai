@@ -656,13 +656,116 @@ export function getDraftEnabledProtocols(draft: Pick<GatewayDraft, "entryKind" |
 export interface ProviderEndpointUrlValidationError {
   protocol: GatewayProtocol;
   code: "empty" | "invalid_url" | "dashscope_hk_workspace_required" | "dashscope_hk_protocol_mismatch";
+  disabled?: boolean;
   message: string;
 }
 
+function validateSingleProviderEndpointUrl(
+  rawUrl: string | undefined,
+  proto: GatewayProtocol,
+  options: { required: boolean; disabled?: boolean; checkDashscopeHk?: boolean },
+): ProviderEndpointUrlValidationError | null {
+  const raw = rawUrl?.trim() ?? "";
+  const protoLabel = PROTOCOL_SHORT[proto] ?? proto;
+  if (!raw) {
+    if (!options.required) return null;
+    return {
+      protocol: proto,
+      code: "empty",
+      message: gt("gate.proto.urlRequiredErr", { proto: protoLabel }),
+    };
+  }
+  const makeInvalid = (message: string): ProviderEndpointUrlValidationError => ({
+    protocol: proto,
+    code: "invalid_url",
+    ...(options.disabled ? { disabled: true } : {}),
+    message,
+  });
+  const invalidMsg = options.disabled
+    ? gt("gate.proto.disabledUrlInvalidErr", { proto: protoLabel })
+    : gt("gate.proto.urlInvalidErr", { proto: protoLabel });
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return makeInvalid(invalidMsg);
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+    return makeInvalid(invalidMsg);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return makeInvalid(
+      options.disabled ? invalidMsg : gt("gate.proto.urlDisallowedPartsErr", { proto: protoLabel }),
+    );
+  }
+  if (options.checkDashscopeHk && !options.disabled) {
+    const host = parsed.hostname.toLowerCase();
+    const isMaas = host === DASHSCOPE_HK_MAAS_ROOT || host.endsWith(`.${DASHSCOPE_HK_MAAS_ROOT}`);
+    const isLegacyHk = host === DASHSCOPE_HK_LEGACY_HOST;
+    if (isMaas) {
+      const sub = host === DASHSCOPE_HK_MAAS_ROOT ? "" : host.slice(0, -(DASHSCOPE_HK_MAAS_ROOT.length + 1));
+      if (!isValidDashscopeWorkspaceId(sub)) {
+        return {
+          protocol: proto,
+          code: "dashscope_hk_workspace_required",
+          message: gt("gate.proto.dashscopeHkWorkspaceErr", { proto: protoLabel }),
+        };
+      }
+    }
+    if (isMaas || isLegacyHk) {
+      const expectedPath = proto === "anthropic-messages" ? "/apps/anthropic" : "/compatible-mode/v1";
+      const path = parsed.pathname.replace(/\/+$/, "");
+      const pathOk = path === expectedPath || (proto === "anthropic-messages" && path === `${expectedPath}/v1`);
+      if (parsed.protocol !== "https:" || !pathOk) {
+        return {
+          protocol: proto,
+          code: "dashscope_hk_protocol_mismatch",
+          message: gt("gate.proto.dashscopeHkProtocolPathErr", { proto: protoLabel, expectedPath }),
+        };
+      }
+    }
+  }
+  return null;
+}
+
 /**
- * Validates every enabled protocol endpoint's upstream URL for non-group, non-subscription
- * providers before submitting a save or test RPC. Checks the primary protocol first and returns
- * the first offending field error or `null` when valid.
+ * Collects per-protocol URL errors for every protocol that will be submitted on save:
+ * all enabled protocols (required) plus disabled protocols carrying a non-empty draft URL.
+ */
+export function collectProviderEndpointUrlErrors(
+  draft: Pick<GatewayDraft, "entryKind" | "authMode" | "protocol" | "endpoints"> & {
+    adapter?: string;
+    pendingRegionId?: string;
+  },
+): Partial<Record<GatewayProtocol, ProviderEndpointUrlValidationError>> {
+  if (draft.entryKind === "group" || draft.entryKind === "external") return {};
+  if (draft.authMode === "subscription") return {};
+  const errors: Partial<Record<GatewayProtocol, ProviderEndpointUrlValidationError>> = {};
+  const enabled = getDraftEnabledProtocols(draft);
+  const enabledSet = new Set(enabled);
+  const checkDashscopeHk = draft.adapter === undefined || draft.adapter === "dashscope";
+  for (const proto of enabled) {
+    const err = validateSingleProviderEndpointUrl(draft.endpoints[proto]?.upstreamUrl, proto, {
+      required: true,
+      checkDashscopeHk,
+    });
+    if (err) errors[proto] = err;
+  }
+  for (const proto of GATEWAY_PROTOCOL_ORDER) {
+    if (enabledSet.has(proto)) continue;
+    const err = validateSingleProviderEndpointUrl(draft.endpoints[proto]?.upstreamUrl, proto, {
+      required: false,
+      disabled: true,
+    });
+    if (err) errors[proto] = err;
+  }
+  return errors;
+}
+
+/**
+ * Validates every submitted protocol endpoint's upstream URL for non-group, non-subscription
+ * providers before submitting a save or test RPC. Checks enabled protocols first (primary first),
+ * then disabled protocols that still have a non-empty draft URL.
  */
 export function validateProviderEndpointsForSave(
   draft: Pick<GatewayDraft, "entryKind" | "authMode" | "protocol" | "endpoints"> & {
@@ -682,62 +785,37 @@ export function validateProviderEndpointsForSave(
       message: gt("gate.proto.dashscopeHkWorkspaceErr", { proto: protoLabel }),
     };
   }
+  const errors = collectProviderEndpointUrlErrors(draft);
   for (const proto of enabled) {
-    const raw = draft.endpoints[proto]?.upstreamUrl?.trim() ?? "";
-    const protoLabel = PROTOCOL_SHORT[proto] ?? proto;
-    if (!raw) {
-      return {
-        protocol: proto,
-        code: "empty",
-        message: gt("gate.proto.urlRequiredErr", { proto: protoLabel }),
-      };
-    }
-    let parsed: URL;
-    try {
-      parsed = new URL(raw);
-    } catch {
-      return {
-        protocol: proto,
-        code: "invalid_url",
-        message: gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
-      };
-    }
-    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
-      return {
-        protocol: proto,
-        code: "invalid_url",
-        message: gt("gate.proto.urlInvalidErr", { proto: protoLabel }),
-      };
-    }
-    if (checkDashscopeHk) {
-      const host = parsed.hostname.toLowerCase();
-      const isMaas = host === DASHSCOPE_HK_MAAS_ROOT || host.endsWith(`.${DASHSCOPE_HK_MAAS_ROOT}`);
-      const isLegacyHk = host === DASHSCOPE_HK_LEGACY_HOST;
-      if (isMaas) {
-        const sub = host === DASHSCOPE_HK_MAAS_ROOT ? "" : host.slice(0, -(DASHSCOPE_HK_MAAS_ROOT.length + 1));
-        if (!isValidDashscopeWorkspaceId(sub)) {
-          return {
-            protocol: proto,
-            code: "dashscope_hk_workspace_required",
-            message: gt("gate.proto.dashscopeHkWorkspaceErr", { proto: protoLabel }),
-          };
-        }
-      }
-      if (isMaas || isLegacyHk) {
-        const expectedPath = proto === "anthropic-messages" ? "/apps/anthropic" : "/compatible-mode/v1";
-        const path = parsed.pathname.replace(/\/+$/, "");
-        const pathOk = path === expectedPath || (proto === "anthropic-messages" && path === `${expectedPath}/v1`);
-        if (parsed.protocol !== "https:" || !pathOk) {
-          return {
-            protocol: proto,
-            code: "dashscope_hk_protocol_mismatch",
-            message: gt("gate.proto.dashscopeHkProtocolPathErr", { proto: protoLabel, expectedPath }),
-          };
-        }
-      }
-    }
+    if (errors[proto]) return errors[proto]!;
+  }
+  for (const proto of GATEWAY_PROTOCOL_ORDER) {
+    if (errors[proto]) return errors[proto]!;
   }
   return null;
+}
+
+/** Discards a disabled non-primary protocol endpoint draft so it is omitted on save. */
+export function discardDisabledEndpointDraft(draft: GatewayDraft, protocol: GatewayProtocol): GatewayDraft {
+  if (draft.entryKind === "group" || protocol === draft.protocol) return draft;
+  const cur = draft.endpoints[protocol];
+  if (!cur || cur.enabled) return draft;
+  return {
+    ...draft,
+    endpoints: {
+      ...draft.endpoints,
+      [protocol]: createEmptyEndpointDraft(false),
+    },
+  };
+}
+
+/** Keeps the disabled endpoint URL editor mounted while editing even if cleared to empty for refill. */
+export function shouldShowDisabledEndpointEditor(params: {
+  upstreamUrl: string;
+  hasUrlError: boolean;
+  keptOpen: boolean;
+}): boolean {
+  return params.keptOpen || Boolean(params.upstreamUrl.trim()) || params.hasUrlError;
 }
 
 export { formatProbeFailureSummary, formatTestResultSummary } from "./probe-summary.js";

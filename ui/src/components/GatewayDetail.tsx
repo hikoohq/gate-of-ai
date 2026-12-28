@@ -334,7 +334,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const liveEndpointUrlError = useMemo(() => validateProviderEndpointsForSave(draft), [draft]);
   const showLiveEndpointUrlError = creating
     ? submitAttempted || endpointUrlTouched
-    : dirty || submitAttempted || endpointUrlTouched;
+    : dirty || submitAttempted || endpointUrlTouched || Boolean(liveEndpointUrlError?.disabled);
   const effectiveUrlError = useMemo(
     () =>
       endpointUrlError ??
@@ -390,7 +390,7 @@ export function GatewayDetail(props: GatewayDetailProps) {
         tabId: isGroup ? undefined : "conn",
       });
     }
-    if (!isGroup && liveEndpointUrlError && (creating || dirty)) {
+    if (!isGroup && liveEndpointUrlError && (creating || dirty || liveEndpointUrlError.disabled)) {
       if (isPendingDashscopeHk && liveEndpointUrlError.code === "dashscope_hk_workspace_required") {
         list.push({
           fieldId: "gate-dashscope-hk-workspace",
@@ -401,7 +401,9 @@ export function GatewayDetail(props: GatewayDetailProps) {
       } else {
         list.push({
           fieldId: `${subtabPrefix}-url-${liveEndpointUrlError.protocol}`,
-          label: gt("gate.proto.urlLabel", { proto: PROTOCOL_SHORT[liveEndpointUrlError.protocol] }),
+          label: liveEndpointUrlError.disabled
+            ? gt("gate.proto.disabledUrlLabel", { proto: PROTOCOL_SHORT[liveEndpointUrlError.protocol] })
+            : gt("gate.proto.urlLabel", { proto: PROTOCOL_SHORT[liveEndpointUrlError.protocol] }),
           message: cleanIssue(liveEndpointUrlError.message),
           tabId: `${PROTO_TAB_PREFIX}${liveEndpointUrlError.protocol}`,
         });
@@ -1124,13 +1126,17 @@ export function GatewayDetail(props: GatewayDetailProps) {
                 if (!creating) setGroupSubTab("routes");
               }
             : (tabId) => {
-                if (tabId.startsWith(PROTO_TAB_PREFIX) && liveEndpointUrlError) {
+                if (tabId.startsWith(PROTO_TAB_PREFIX)) {
+                  const proto = tabId.slice(PROTO_TAB_PREFIX.length) as GatewayProtocol;
+                  const targetErr = liveEndpointUrlError ?? effectiveUrlError;
                   if (!creating) setSubTab("conn");
-                  setEndpointUrlError((prev) => ({
-                    protocol: liveEndpointUrlError.protocol,
-                    message: liveEndpointUrlError.message,
-                    seq: (prev?.seq ?? 0) + 1,
-                  }));
+                  if (targetErr?.protocol === proto) {
+                    setEndpointUrlError((prev) => ({
+                      protocol: proto,
+                      message: targetErr.message,
+                      seq: (prev?.seq ?? 0) + 1,
+                    }));
+                  }
                   return;
                 }
                 if (!creating) setSubTab(tabId as ProviderSubTab);

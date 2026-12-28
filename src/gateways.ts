@@ -78,6 +78,10 @@ function draftGateway(id: string, document: unknown): { gateway: ManagedGateway;
       if (error.details?.code === "GATEWAY_FORBIDDEN_HEADER" ||
         error.details?.code === "GATEWAY_DUPLICATE_VIRTUAL_MODEL") throw error;
       if (error.code === "INVALID_ARGUMENT") {
+        if (error.details?.field === "upstreamUrl") {
+          throw invalidArgument("上游地址须为 HTTP(S) 地址，不能包含凭据、查询参数或片段。",
+            { field: "upstreamUrl", protocol: error.details.protocol });
+        }
         const field = /^(timeoutMs|failover\.(?:cooldownMs|maxAttempts|retryableStatuses)) /.exec(error.message)?.[1];
         if (field) throw invalidArgument(error.message, { field });
       }
