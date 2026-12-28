@@ -1,4 +1,5 @@
 import type { MarketProvenance } from "@hikoo-core/ai-law-contracts";
+import { i18n } from "@hikoo-core/ai-weaver-ui";
 import type {
   GatewayGroupRoute,
   GatewayGroupStrategy,
@@ -231,6 +232,32 @@ export interface GroupRouteSummary {
   unreadyCount: number;
   virtualModelCount: number;
   exposedModelCount: number;
+  exposedWithoutRouteCount: number;
+}
+
+export interface GatewayModelInUseReference {
+  readonly modelId: string;
+  readonly identityId: string;
+  readonly name: string;
+}
+
+export function parseGatewayModelInUseReferences(error: unknown): GatewayModelInUseReference[] {
+  const details = (error as { details?: Record<string, unknown> } | null)?.details;
+  if (!details || typeof details !== "object" || details.code !== "GATEWAY_IN_USE") return [];
+  const raw = details.references;
+  if (!Array.isArray(raw)) return [];
+  const out: GatewayModelInUseReference[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const modelId = typeof rec.modelId === "string" ? rec.modelId.trim() : "";
+    const identityId = typeof rec.identityId === "string" ? rec.identityId.trim() : "";
+    const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : identityId;
+    if (modelId && (identityId || name)) {
+      out.push({ modelId, identityId: identityId || name, name });
+    }
+  }
+  return out;
 }
 
 export const NON_RETRYABLE_STATUS_CODES: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 422]);
@@ -467,8 +494,31 @@ export function gateErrorOverrides(): VortexErrorOverrides {
         : "";
       return groups ? gt("gate.err.protocolInUse", { groups }) : gt("gate.err.protocolInUseGeneric");
     },
+    GATEWAY_IN_USE: (err) => {
+      const modelRefs = parseGatewayModelInUseReferences(err);
+      if (modelRefs.length > 0) {
+        const zh = i18n.get().toLowerCase().startsWith("zh");
+        const sep = zh ? "、" : ", ";
+        const models = [...new Set(modelRefs.map((r) => r.modelId))];
+        const identities = [...new Set(modelRefs.map((r) => r.name))];
+        return gt(
+          models.length === 1 && identities.length === 1 ? "gate.err.groupModelInUseOne" : "gate.err.groupModelInUseMany",
+          { models: models.join(sep), identities: identities.join(sep) },
+        );
+      }
+      const raw = err.details?.referencedBy;
+      const groups = Array.isArray(raw)
+        ? raw.filter((v): v is string => typeof v === "string" && v.trim().length > 0).join(", ")
+        : "";
+      return groups ? gt("gate.err.protocolInUse", { groups }) : gt("gate.err.protocolInUseGeneric");
+    },
     GATEWAY_KEY_DESTINATION_CHANGED: () => gt("gate.err.keyDestinationChanged"),
     GATEWAY_KEY_MISSING: () => gt("gate.err.keyMissing"),
+    GATEWAY_GROUP_NO_READY_ROUTE: (err) => {
+      const modelId = typeof err.details?.modelId === "string" ? err.details.modelId.trim() : "";
+      if (modelId) return gt("gate.group.val.exposedVmNoEnabledRoute", { name: modelId });
+      return gt("gate.group.val.noEnabledLegacyRoutes");
+    },
     GATEWAY_GROUP_INVALID: (err) => {
       const reasons = Array.isArray(err.details?.reasons)
         ? err.details.reasons.filter((r): r is string => typeof r === "string")
@@ -484,7 +534,15 @@ export function gateErrorOverrides(): VortexErrorOverrides {
       if (externalIds.length > 0) {
         return gt("gate.err.groupExternalUnsupported", { ids: externalIds.join(", ") });
       }
-      return gt("gate.err.groupInvalidGeneric");
+      const modelId = typeof err.details?.modelId === "string" ? err.details.modelId.trim() : "";
+      if (modelId) {
+        return gt("gate.group.val.exposedVmNoEnabledRoute", { name: modelId });
+      }
+      if (reasons.includes("NO_ENABLED_ROUTES")) {
+        return gt("gate.group.val.noEnabledLegacyRoutes");
+      }
+      const rawMessage = typeof err.message === "string" ? err.message.trim() : "";
+      return rawMessage || gt("gate.err.groupInvalidGeneric");
     },
   };
 }
@@ -614,6 +672,10 @@ export function summarizeGroupRoutes(
     else readyCount++;
   }
 
+  const exposedWithoutRouteCount = vms.filter(
+    (vm) => vm.exposed !== false && !(vm.routes ?? []).some((r) => r.enabled !== false && Boolean(r.gatewayId)),
+  ).length;
+
   return {
     totalCount: routes.length,
     enabledCount,
@@ -624,6 +686,7 @@ export function summarizeGroupRoutes(
     unreadyCount,
     virtualModelCount: vms.length,
     exposedModelCount: vms.filter((vm) => vm.exposed !== false).length,
+    exposedWithoutRouteCount,
   };
 }
 
@@ -634,7 +697,7 @@ export function gatewayNeedsAttention(
   if (gw.entryKind === "external") return false;
   if (gw.entryKind === "group") {
     const s = summarizeGroupRoutes(gw, allGateways);
-    return s.enabledCount === 0 || s.readyCount < s.enabledCount;
+    return s.enabledCount === 0 || s.readyCount < s.enabledCount || s.exposedWithoutRouteCount > 0;
   }
   if (!isProviderCredentialReady(gw)) return true;
   if (isProviderHardExhausted(gw) || isProviderRateLimited(gw) || isOutageCooldownHealth(gw.health)) return true;
@@ -649,6 +712,9 @@ export function gatewayTone(
   if (gw.entryKind === "external") return "info";
   if (gw.entryKind === "group") {
     const s = summarizeGroupRoutes(gw, allGateways);
+    if (s.exposedWithoutRouteCount > 0) {
+      return s.readyCount > 0 ? "waiting" : "error";
+    }
     return resolveGroupDisplayTone({
       enabledCount: s.enabledCount,
       readyCount: s.readyCount,

@@ -21,6 +21,7 @@ import {
   mergeGatewayPreservingCache,
   mergeSavedGatewayWithCache,
   parseBackendGroupRouteError,
+  parseGatewayModelInUseReferences,
   parseKeyDestinationChangedDetails,
   readGatewayUserTags,
   reconcileDraftApiKeyDestination,
@@ -32,6 +33,7 @@ import {
   type GatewayMergeCandidateGroup,
   type GatewayMergeCommitResult,
   type GatewayMergePreviewResponse,
+  type GatewayModelInUseReference,
   type GatewaySaveLockScope,
   type GatewaySection,
   type GatewaysListResponse,
@@ -159,6 +161,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
   const [testResult, setTestResult] = useState<GatewayTestResultView | null>(null);
   const clearTestResult = useCallback(() => setTestResult(null), []);
   const [backendGroupError, setBackendGroupError] = useState<GroupRouteValidationError | null>(null);
+  const [backendModelInUseRefs, setBackendModelInUseRefs] = useState<GatewayModelInUseReference[]>([]);
 
   const [refreshing, setRefreshing] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
@@ -351,7 +354,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setTesting(false); setTestingProtocol(null); setSelected(next); setCreating(!next);
     setPendingKeyReuseConfirm(null);
     replacePageDraft(nextDraft);
-    setActionNotice(null); setTestResult(null); setBackendGroupError(null);
+    setActionNotice(null); setTestResult(null); setBackendGroupError(null); setBackendModelInUseRefs([]);
     setApiKeyEditSeq(0); setProxyCredEditSeq(0);
     if (!preserveLayout) {
       setMobileView("detail");
@@ -393,6 +396,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setPendingKeyReuseConfirm(null);
     setActionNotice(null);
     setTestResult(null);
+    setBackendModelInUseRefs([]);
     setApiKeyEditSeq(0);
     setProxyCredEditSeq(0);
     setMobileView("detail");
@@ -410,6 +414,8 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setProxyCredEditSeq((n) => n + 1);
     setSecretResetTick((n) => n + 1);
     setPendingKeyReuseConfirm(null);
+    setBackendGroupError(null);
+    setBackendModelInUseRefs([]);
     setActionNotice(null);
   }, [isActiveEditorSaveLocked, resetPageDraft, setActionNotice]);
 
@@ -441,6 +447,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     replacePageDraft(blank);
     setActionNotice(null);
     setTestResult(null);
+    setBackendModelInUseRefs([]);
     setApiKeyEditSeq(0); setProxyCredEditSeq(0);
     setMobileView("list");
   }, [replacePageDraft, resetQuotaUi, resetSubscriptionUi, setActionNotice]);
@@ -825,6 +832,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       if (options?.bumpProxyCredSeq) setProxyCredEditSeq((n) => n + 1);
       if (options?.invalidateTest) { testGenRef.current += 1; setTesting(false); setTestingProtocol(null); setTestResult(null); }
       setBackendGroupError(null);
+      setBackendModelInUseRefs([]);
       const subLink = options?.subLink;
       const gatewayId = creatingRef.current ? "__create__" : (selectedRef.current?.id ?? "");
       const prev = draftRef.current;
@@ -1049,6 +1057,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setSaving(true);
     setActionNotice(null);
     setBackendGroupError(null);
+    setBackendModelInUseRefs([]);
     const payload = buildGatewayPayload(submittedDraft, prevSelected);
     const prevBase = !wasCreating && prevSelected
       ? createDraftFromGateway(prevSelected, prevSelected.entryKind)
@@ -1108,6 +1117,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
       }
       const message = errorText(error);
       setBackendGroupError(parseBackendGroupRouteError(error, submittedDraft));
+      setBackendModelInUseRefs(parseGatewayModelInUseReferences(error));
       setStatus(message, true);
       setActionNotice({ tone: "error", text: message });
     } finally {
@@ -1132,6 +1142,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     setSaving(true);
     setActionNotice(null);
     setBackendGroupError(null);
+    setBackendModelInUseRefs([]);
     try {
       const saved = await bridge.invoke<GatewayListItem>("gateways.save", {
         ...pending.payload,
@@ -1337,7 +1348,7 @@ export function useGatewayController(options: UseGatewayControllerOptions = {}) 
     sectionDirty, draftChangeToken,
     desktopMode, setDesktopMode, mobileView, setMobileView,
     usageRefreshSeq, setUsageRefreshSeq, secretResetTick, bumpSecretResetTick,
-    lastSync, setStatus, setActionNotice, testResult, clearTestResult, backendGroupError,
+    lastSync, setStatus, setActionNotice, testResult, clearTestResult, backendGroupError, backendModelInUseRefs,
     refreshing, loadedOnce, saving, testing, testingProtocol, mergeCandidates, quotaRefreshing, quotaRefreshingIds, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     deleteTarget, setDeleteTarget, deleting,
     pendingDiscard, setPendingDiscard, requestDiscard, confirmDiscard,

@@ -65,6 +65,7 @@ export interface GatewayCatalogTabProps {
   onViewDefaultGroup?: (provider: GatewayListItem) => void;
   onDeriveCustomGroup?: (provider: GatewayListItem) => void;
   onEditUnderlyingProvider?: (provider: GatewayListItem) => void;
+  onOpenIdentity?: (identityId: string) => void;
 }
 
 export function GatewayCatalogTab({
@@ -80,6 +81,7 @@ export function GatewayCatalogTab({
   onViewDefaultGroup,
   onDeriveCustomGroup,
   onEditUnderlyingProvider,
+  onOpenIdentity,
 }: GatewayCatalogTabProps) {
   const locale = useUiLocale();
   const tier = useViewportTier();
@@ -704,6 +706,8 @@ export function GatewayCatalogTab({
                 draft={ctrl.draft}
                 dirty={ctrl.dirty}
                 backendGroupError={ctrl.backendGroupError}
+                backendModelInUseRefs={ctrl.backendModelInUseRefs}
+                onOpenIdentity={onOpenIdentity}
                 sectionDirty={ctrl.sectionDirty}
                 draftChangeToken={ctrl.draftChangeToken}
                 routing={ctrl.networkRouting}

@@ -12,7 +12,7 @@ import {
   failedPrecondition, GATEWAY_PROVIDER_ADAPTER_CAPABILITY, isVortexError, notFound, type GatewayProtocol, type HarnessModelEndpoint,
   type ProviderAdapterInfo, type RpcCallContext, type UserTagsStoreFile,
 } from "@hikoo-core/ai-law-contracts";
-import { normalizeUserTags } from "@hikoo-core/ai-scroll-spec";
+import { normalizeUserTags, writeResource } from "@hikoo-core/ai-scroll-spec";
 import { PLUGIN_ID, type GatewayListItem, type GatewayQuotaQueryResult, type GatewayTestResult } from "./contract.js";
 import { createGateOfAiPlugin } from "./plugin.js";
 import plugin from "./index.js";
@@ -796,3 +796,32 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.doesNotMatch(requests[2].raw, /old-signature|old-thought/);
   });
 }
+
+test("public virtual model cannot lose its last enabled route beside a healthy model", async t => {
+  const app = await setup(t);
+  await app.save("p", provider("https://provider.example/v1"));
+  const good = { id: "good", routes: [{ gatewayId: "p" }] };
+  const off = { id: "off", routes: [{ gatewayId: "p", enabled: false }] };
+  const invalid = group([], { virtualModels: [good, off] });
+  await assert.rejects(app.save("team", invalid), (e) => isVortexError(e) &&
+    e.details?.code === "GATEWAY_GROUP_INVALID" && e.details.virtualModelIndex === 1 && e.details.modelId === off.id);
+  await writeFile(join(app.home, "gateways", "team.json"), JSON.stringify(invalid));
+  await assert.rejects(app.issue({ id: "team" }), (e) => isVortexError(e) &&
+    e.details?.code === "GATEWAY_GROUP_NO_READY_ROUTE" && e.details.virtualModelIndex === 1 && e.details.modelId === off.id);
+  const saved = await app.save("team", group([], { virtualModels: [good, { ...off, exposed: false }] }));
+  assert.deepEqual((await app.issue(saved)).endpoint.models, [{ id: "good" }]);
+});
+
+test("renaming a public virtual model requires rebinding direct identities first", async t => {
+  const app = await setup(t);
+  await app.save("p", provider("https://provider.example/v1"));
+  const save = (id: string) => app.save("team", group([], { virtualModels: [{ id, routes: [{ gatewayId: "p" }] }] }));
+  await save("old");
+  await writeResource(app.home, "identity", "worker", { name: "Worker", gateway: "team", model: "old" });
+  await assert.rejects(save("new"), { code: "FAILED_PRECONDITION", details: {
+    code: "GATEWAY_IN_USE", gatewayId: "team", references: [{ modelId: "old", identityId: "worker", name: "Worker" }],
+  } });
+  assert.equal((await app.get("team")).virtualModels?.[0].id, "old");
+  await writeResource(app.home, "identity", "worker", { gateway: "other" });
+  assert.equal((await save("new")).virtualModels?.[0].id, "new");
+});

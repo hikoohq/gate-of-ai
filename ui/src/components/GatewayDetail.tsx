@@ -45,6 +45,7 @@ import {
   validateProviderEndpointsForSave,
   type GatewayDraft,
   type GatewayListItem,
+  type GatewayModelInUseReference,
   type GatewaySection,
   type GroupRouteValidationError,
   type ProviderAdapterInfo,
@@ -93,6 +94,8 @@ export interface GatewayDetailProps {
   draft: GatewayDraft;
   dirty: boolean;
   backendGroupError?: GroupRouteValidationError | null;
+  backendModelInUseRefs?: readonly GatewayModelInUseReference[];
+  onOpenIdentity?: (identityId: string) => void;
   sectionDirty: Record<GatewaySection, boolean>;
   draftChangeToken: number;
   routing: NetworkRoutingConfig;
@@ -154,6 +157,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
   const {
     active, secretResetTick, editorKey, creating, createExiting = false, justCreated = false, selected, allGateways, allUserTags, draft, dirty,
     backendGroupError = null,
+    backendModelInUseRefs = [],
+    onOpenIdentity,
     sectionDirty, draftChangeToken, routing,
     adapters, subscriptionTargets, subscriptionStatus, subscriptionLoading, subscriptionBusy,
     onSubscriptionStart, onSubscriptionCancel, onSubscriptionLogout,
@@ -759,6 +764,8 @@ export function GatewayDetail(props: GatewayDetailProps) {
       <GatewayDetailNotices
         groupExternalBlocked={groupExternalBlocked}
         groupExternalBlockedMessage={groupExternalBlockedMessage}
+        modelInUseReferences={isGroup ? backendModelInUseRefs : undefined}
+        onOpenIdentity={onOpenIdentity}
       />
 
       {!creating && (

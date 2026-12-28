@@ -50,14 +50,18 @@ const {
   errorText,
   formatProbeFailureSummary,
   formatTestResultSummary,
+  gatewayNeedsAttention,
+  gatewayTone,
   isGatewaySaveMutationLocked,
   isGatewaySectionDirty,
   parseBackendGroupRouteError,
+  parseGatewayModelInUseReferences,
   resolveExportKeysViewMode,
   resolveExternalConfigGuard,
   resolveExternalConfigKeySlotState,
   shouldShowRegionProtocolOverrides,
   suggestDerivedGroupId,
+  summarizeGroupRoutes,
   toggleLocalAdapterDraftProtocol,
   validateGroupRoutesForSave,
 } = await import(draftModuleUrl);
@@ -360,4 +364,73 @@ test("W8-25 R-4/R-6: preserves regional protocolUpstreamUrls across draft toggle
   assert.deepEqual(buildDocumentFromDraft(legacyDraft).regionalEndpoints, [{ id: "cn", label: "CN", upstreamUrl: "https://cn.example/v1" }]);
   assert.equal(shouldShowRegionProtocolOverrides(legacyDraft.regionalEndpoints[0], legacyDraft.supportedProtocols), false);
   assert.equal(shouldShowRegionProtocolOverrides(reloadedDraft.regionalEndpoints[0], reloadedDraft.supportedProtocols), true);
+});
+
+test("W14-D4-4: exposed virtual model without enabled route is flagged individually even when another model is healthy", () => {
+  i18n.set("zh-CN");
+  const issues = validateGroupRoutesForSave({
+    entryKind: "group",
+    routes: [],
+    virtualModels: [
+      { id: "healthy-model", exposed: true, routes: [{ gatewayId: "p1", model: "m1", enabled: true }] },
+      { id: "broken-model", exposed: true, routes: [{ gatewayId: "p1", model: "m2", enabled: false }] },
+      { id: "hidden-model", exposed: false, routes: [{ gatewayId: "p1", model: "m3", enabled: false }] },
+    ],
+  });
+  assert.deepEqual(issues.map((i) => i.fieldId), ["gate-group-vm-routes-1"]);
+  assert.equal(issues[0].virtualModelIndex, 1);
+  assert.match(issues[0].message, /broken-model/);
+
+  const provider = { id: "p1", name: "P1", entryKind: "provider", authMode: "none", apiKeyConfigured: true, subscriptionAuthorized: false };
+  const group = {
+    id: "g1",
+    name: "G1",
+    entryKind: "group",
+    virtualModels: [
+      { id: "healthy-model", exposed: true, routes: [{ gatewayId: "p1", enabled: true }] },
+      { id: "broken-model", exposed: true, routes: [{ gatewayId: "p1", enabled: false }] },
+    ],
+  };
+  const summary = summarizeGroupRoutes(group, [provider, group]);
+  assert.equal(summary.exposedWithoutRouteCount, 1);
+  assert.equal(gatewayNeedsAttention(group, [provider, group]), true);
+  assert.equal(gatewayTone(group, [provider, group]), "waiting");
+
+  const saveErr = errorText({
+    code: "INVALID_ARGUMENT",
+    message: "请为公开模型「broken-model」至少启用一条供应商路线，或下架该模型。",
+    details: { code: "GATEWAY_GROUP_INVALID", field: "routes", virtualModelIndex: 1, modelId: "broken-model", reasons: ["NO_ENABLED_ROUTES"] },
+  });
+  assert.match(saveErr, /broken-model.*对外展示/);
+  const otherRouteErr = errorText({
+    code: "INVALID_ARGUMENT",
+    message: "未找到目标供应商「gone-gw」，请重新选择。",
+    details: { code: "GATEWAY_GROUP_INVALID", field: "gatewayId", virtualModelIndex: 0, routeIndex: 1, reasons: ["ROUTE_TARGET_NOT_FOUND:gone-gw"] },
+  });
+  assert.match(otherRouteErr, /未找到目标供应商「gone-gw」/);
+  assert.doesNotMatch(otherRouteErr, /公开虚拟模型/);
+});
+
+test("W14-D4-7: GATEWAY_IN_USE model references parse and format disappearing model IDs and bound identities", () => {
+  const err = {
+    code: "FAILED_PRECONDITION",
+    details: {
+      code: "GATEWAY_IN_USE",
+      ref: "GT-1082",
+      gatewayId: "g1",
+      references: [{ modelId: "old-alias", identityId: "id-coder", name: "代码龙女" }],
+    },
+  };
+  assert.deepEqual(parseGatewayModelInUseReferences(err), [
+    { modelId: "old-alias", identityId: "id-coder", name: "代码龙女" },
+  ]);
+  i18n.set("zh-CN");
+  const zh = errorText(err);
+  assert.match(zh, /old-alias.*代码龙女/);
+  assert.doesNotMatch(zh, /GT-1082/);
+  i18n.set("en");
+  const en = errorText(err);
+  assert.match(en, /public model "old-alias" is still directly bound by identity 代码龙女/);
+  assert.doesNotMatch(en, /GT-1082|identit\(ies\)/);
+  i18n.set("zh-CN");
 });

@@ -19,6 +19,7 @@ import {
   GATEWAY_PROTOCOL_ORDER,
   NON_RETRYABLE_STATUS_CODES,
   PROTOCOL_SHORT,
+  errorText,
   getProviderEnabledProtocols,
   isOpenRouterOfficialUrl,
   readGatewayEndpoints,
@@ -849,7 +850,7 @@ export function validateGroupRoutesForSave(
           virtualModelIndex: vmIdx,
         });
       }
-      if (vm.routes.length === 0) {
+      if (vm.exposed !== false && vm.routes.length === 0) {
         issues.push({
           fieldId: `gate-group-vm-routes-${vmIdx}`,
           label: vmLabel,
@@ -857,6 +858,14 @@ export function validateGroupRoutesForSave(
           virtualModelIndex: vmIdx,
         });
       } else {
+        if (vm.exposed !== false && !vm.routes.some((route) => route.enabled !== false)) {
+          issues.push({
+            fieldId: `gate-group-vm-routes-${vmIdx}`,
+            label: vmLabel,
+            message: gt("gate.group.val.exposedVmNoEnabledRoute", { name: vmLabel }),
+            virtualModelIndex: vmIdx,
+          });
+        }
         vm.routes.forEach((route, rIdx) => {
           if (!route.gatewayId.trim()) {
             issues.push({
@@ -891,6 +900,14 @@ export function validateGroupRoutesForSave(
     return issues;
   }
 
+  if (!draft.routes.some((route) => route.enabled !== false)) {
+    issues.push({
+      fieldId: "gate-group-routes-card",
+      label: gt("gate.group.card2.title"),
+      message: gt("gate.group.val.noEnabledLegacyRoutes"),
+    });
+  }
+
   draft.routes.forEach((route, rIdx) => {
     if (!route.gatewayId.trim()) {
       issues.push({
@@ -913,8 +930,18 @@ export function parseBackendGroupRouteError(
   draft: Pick<GatewayDraft, "entryKind" | "virtualModels">,
 ): GroupRouteValidationError | null {
   if (!error || typeof error !== "object") return null;
-  const message = error instanceof Error ? error.message : String(error);
   const details = (error as { details?: Record<string, unknown> }).details;
+  const detailCode = details && typeof details === "object" && typeof details.code === "string" ? details.code : undefined;
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : "";
+  const message =
+    detailCode === "GATEWAY_GROUP_NO_READY_ROUTE" || detailCode === "GATEWAY_GROUP_INVALID"
+      ? errorText(error)
+      : rawMessage || errorText(error);
   const field = details && typeof details === "object" && typeof details.field === "string" ? details.field : undefined;
 
   if (field === "timeoutMs") {
