@@ -539,3 +539,20 @@ export function buildEditedStandardProxyNode(input: {
     enabled: input.existing ? input.existing.enabled : true,
   };
 }
+
+/**
+ * Keeps an open custom-rule editor's egress node aligned when the matching rule row's
+ * inline selector changes, so saving the rule never overwrites the newer choice.
+ */
+export function syncCustomRuleEditorNodeId(input: {
+  customRuleOpen: boolean;
+  editingRuleId: string | null;
+  currentEditorNodeId: string;
+  changedRuleId: string;
+  nextNodeId: string;
+}): string {
+  if (input.customRuleOpen && input.editingRuleId === input.changedRuleId) {
+    return input.nextNodeId;
+  }
+  return input.currentEditorNodeId;
+}

@@ -53,6 +53,7 @@ import {
   resolveNextPendingNodeAuth,
   resolvePastedInputValue,
   splitProxyUrlCredentials,
+  syncCustomRuleEditorNodeId,
   type FourPartProtocolOption,
   type EgressPreset,
   type NetworkRoutingConfig,
@@ -521,6 +522,9 @@ export function ProxyTabView({
     resetProxyDraft();
     setPortFieldError(null);
     setSaveError(null);
+    setEditingRuleId(null);
+    setCustomRuleOpen(false);
+    setCustomRuleDomainsError(null);
   }, [configuredPort, nodeTags, resetProxyDraft, routing, saving, syncProbeInvalidations]);
 
   const prevResetSeqRef = useRef(resetSeq);
@@ -539,6 +543,7 @@ export function ProxyTabView({
     setNodeUrlError(null);
     setNodeDiscardOpen(false);
     nodeEditorBaselineRef.current = null;
+    setEditingRuleId(null);
     setCustomRuleOpen(false);
     setCustomRuleDomainsError(null);
   }, [configuredPort, nodeTags, resetProxyDraft, resetSeq, routing, syncProbeInvalidations]);
@@ -1111,6 +1116,9 @@ export function ProxyTabView({
       };
     });
     if (nodeEditor?.editingId === node.id) closeNodeEditorNow();
+    if (customRuleOpen && customRuleNodeId === node.id) {
+      setCustomRuleNodeId(PROXY_NODE_SYSTEM);
+    }
   };
 
   const handleEnableNode = (nodeId: string) => {
@@ -1577,12 +1585,21 @@ export function ProxyTabView({
                             options={buildEgressNodeSelectOptions(draft.nodes, rule.nodeId)}
                             value={rule.nodeId}
                             disabled={mutationsLocked}
-                            onChange={(nodeId) =>
+                            onChange={(nodeId) => {
                               updateDraftRouting((prev) => ({
                                 ...prev,
-                                rules: prev.rules.map((r, i) => (i === idx ? { ...r, nodeId } : r)),
-                              }))
-                            }
+                                rules: prev.rules.map((r) => (r.id === rule.id ? { ...r, nodeId } : r)),
+                              }));
+                              setCustomRuleNodeId((prevNodeId) =>
+                                syncCustomRuleEditorNodeId({
+                                  customRuleOpen,
+                                  editingRuleId,
+                                  currentEditorNodeId: prevNodeId,
+                                  changedRuleId: rule.id,
+                                  nextNodeId: nodeId,
+                                }),
+                              );
+                            }}
                           />
                         </div>
                         <div className="gate-route-btns">
@@ -1604,12 +1621,17 @@ export function ProxyTabView({
                             disabled={mutationsLocked}
                             title={gt("gate.proxyTab.removeRule")}
                             aria-label={gt("gate.proxyTab.removeRule")}
-                            onClick={() =>
+                            onClick={() => {
                               updateDraftRouting((prev) => ({
                                 ...prev,
-                                rules: prev.rules.filter((_, i) => i !== idx),
-                              }))
-                            }
+                                rules: prev.rules.filter((r) => r.id !== rule.id),
+                              }));
+                              if (editingRuleId === rule.id) {
+                                setEditingRuleId(null);
+                                setCustomRuleDomainsError(null);
+                                setCustomRuleOpen(false);
+                              }
+                            }}
                           >
                             <svg className="icon" aria-hidden="true"><use href="#i-trash" /></svg>
                           </Button>

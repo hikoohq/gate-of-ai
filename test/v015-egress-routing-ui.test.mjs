@@ -141,3 +141,37 @@ test("M13/M14/M16: disabled nodes excluded from options, probeability tracks sav
     summary.providerEgressLabel({ upstreamUrl: "bad", proxy: { mode: "default" } }, routing),
   );
 });
+
+test("W17-D5-03: inline egress change syncs open custom-rule editor only for the edited rule", async () => {
+  const net = await loadModule("../ui/src/network-types.ts");
+  assert.equal(
+    net.syncCustomRuleEditorNodeId({
+      customRuleOpen: true,
+      editingRuleId: "custom-1",
+      currentEditorNodeId: "node-x",
+      changedRuleId: "custom-1",
+      nextNodeId: "node-y",
+    }),
+    "node-y",
+  );
+  assert.equal(
+    net.syncCustomRuleEditorNodeId({
+      customRuleOpen: true,
+      editingRuleId: "custom-1",
+      currentEditorNodeId: "node-x",
+      changedRuleId: "custom-2",
+      nextNodeId: "node-y",
+    }),
+    "node-x",
+  );
+  assert.equal(
+    net.syncCustomRuleEditorNodeId({
+      customRuleOpen: false,
+      editingRuleId: "custom-1",
+      currentEditorNodeId: "node-x",
+      changedRuleId: "custom-1",
+      nextNodeId: "node-y",
+    }),
+    "node-x",
+  );
+});
