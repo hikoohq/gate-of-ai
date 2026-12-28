@@ -706,9 +706,11 @@ export const GATE_MESSAGES = {
   "gate.proxySec.managePool": { "zh-CN": "管理节点池…", en: "Manage Pool…" },
   "gate.proxySec.optRule": { "zh-CN": "按出口路由自动匹配（推荐）", en: "Auto-match Egress Rules (Recommended)" },
   "gate.proxySec.optDeleted": { "zh-CN": "{id}（节点已删除）", en: "{id} (Node deleted)" },
+  "gate.proxySec.optDisabled": { "zh-CN": "{name}（已停用 · 不可用）", en: "{name} (Disabled)" },
   "gate.proxySec.optLegacyCustom": { "zh-CN": "旧版自定义代理地址（建议改选节点池）", en: "Legacy Custom Proxy URL (use Node Pool instead)" },
   "gate.proxySec.hintMatched": { "zh-CN": "当前将命中规则「{rule}」→ {node}（保存后立即热生效）。", en: "Matches rule \"{rule}\" → {node} (hot-reloads on save)." },
   "gate.proxySec.hintFallback": { "zh-CN": "当前未命中专项规则，将走默认兜底出口：{node}。", en: "No specific rule matched; uses default fallback egress: {node}." },
+  "gate.proxySec.hintUnknownUpstream": { "zh-CN": "填写有效上游接口地址后，将按「网络代理」规则自动预览命中的出口节点。", en: "Enter a valid upstream URL to preview the matched egress rule or fallback." },
   "gate.proxySec.hintPinned": { "zh-CN": "指定节点后，本供应商全部请求与模型拉取均直接走该出口节点，热生效零重启。", en: "All requests and model fetches for this provider route directly through the pinned node." },
   "gate.proxySec.legacyUrlLabel": { "zh-CN": "自定义代理地址（旧版兼容）", en: "Custom Proxy URL (Legacy)" },
   "gate.proxySec.legacyUrlHint": {
@@ -1135,11 +1137,26 @@ export const GATE_MESSAGES = {
   "gate.proxyTab.tagFilterAria": { "zh-CN": "按我的标签筛选代理节点", en: "Filter proxy nodes by tag" },
   "gate.proxyTab.allNodes": { "zh-CN": "全部节点", en: "All Nodes" },
   "gate.proxyTab.vaultAuthBadge": { "zh-CN": "Vault 凭据", en: "Vault Secret" },
+  "gate.proxyTab.nodeDisabledBadge": { "zh-CN": "已停用", en: "Disabled" },
+  "gate.proxyTab.enableNodeBtn": { "zh-CN": "启用", en: "Enable" },
+  "gate.proxyTab.optDisabledNode": { "zh-CN": "{label}（已停用 · 不可选）", en: "{label} (Disabled)" },
+  "gate.proxyTab.ruleDisabledNodeHint": {
+    "zh-CN": "当前指向的节点「{name}」已停用；请先在上方节点池点击「启用」，或改选其他可用出口后再保存。",
+    en: "Selected node \"{name}\" is disabled. Re-enable it in the node pool above or choose another egress before saving.",
+  },
+  "gate.proxyTab.err.disabledNodeSave": {
+    "zh-CN": "无法保存：启用规则或默认兜底指向了已停用的代理节点「{name}」。请先启用该节点或改选其他可用出口。",
+    en: "Cannot save: an active route or default fallback points to disabled proxy node \"{name}\". Re-enable that node or select another egress.",
+  },
   "gate.proxyTab.nodeTagsAria": { "zh-CN": "节点我的标签", en: "Node local tags" },
   "gate.proxyTab.probeBtn": { "zh-CN": "测延迟", en: "Probe" },
   "gate.proxyTab.probeNeedSave": {
     "zh-CN": "请先点击页面底部保存按钮，保存节点后再测延迟。",
     en: "Click Save at the bottom of the page to save this node before probing its latency.",
+  },
+  "gate.proxyTab.probeNeedSaveEdited": {
+    "zh-CN": "节点连接参数或凭据有未保存修改，请先点击页面底部保存按钮，保存后再测延迟。",
+    en: "Node connection settings or credentials have unsaved changes. Click Save at the bottom of the page before probing.",
   },
   "gate.proxyTab.probeAllUnsaved": {
     "zh-CN": "还有 {count} 个节点未保存，请先点击页面底部保存按钮，保存后再全部测延迟。",

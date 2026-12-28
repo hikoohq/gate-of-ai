@@ -1457,6 +1457,17 @@ body {
   background: var(--sp-paper);
 }
 
+.gate-node-row.is-disabled {
+  border-style: dashed;
+  background: var(--sp-paper);
+}
+
+.gate-rule-disabled-node-hint {
+  margin: 0;
+  font-size: var(--sp-text-data-small);
+  color: var(--sp-tone-error);
+}
+
 .gate-node-main {
   display: grid;
   gap: 3px;
