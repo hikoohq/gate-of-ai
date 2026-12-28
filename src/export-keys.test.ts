@@ -440,6 +440,7 @@ test("port conflicts fall back on startup and hot switching drains only previous
   await assert.rejects(models(old, key));
 });
 
+// Direct file writes simulate legacy routes that fail validation on save today.
 const virtualRoutes = [
   { id: "disabled", routes: [{ gatewayId: "engine", enabled: false }] },
   { id: "hidden", exposed: false, routes: [{ gatewayId: "engine" }] },
@@ -448,7 +449,6 @@ const virtualRoutes = [
 
 test("W4-21 only exposed virtual models with an enabled provider may be used externally", async t => {
   const { app, create } = await team(t);
-  // 因 b14 契约变更，夹具写入方式调整，断言未改
   await writeFile(join(app.home, "gateways", "team.json"), JSON.stringify(group([], { virtualModels: virtualRoutes })));
   const { groupId, keyId } = await create();
   const supported = async (modelId: string) => (await app.call<{ status: string }>("gateways.canRunModel",
@@ -467,10 +467,8 @@ test("W4-21 export model list omits disabled routes even when no valid models re
   const { app, create, base, reveal } = await team(t);
   const token = await reveal(await create()), url = await base();
   const ids = async () => (await (await models(url, token)).json() as { data: { id: string }[] }).data.map(row => row.id);
-  // 因 b14 契约变更，夹具写入方式调整，断言未改
   await writeFile(join(app.home, "gateways", "team.json"), JSON.stringify(group([], { virtualModels: virtualRoutes })));
   assert.deepEqual(await ids(), ["usable"]);
-  // 因 b14 契约变更，夹具写入方式调整，断言未改
   await writeFile(join(app.home, "gateways", "team.json"), JSON.stringify(group([], { virtualModels: virtualRoutes.slice(0, 2) })));
   assert.deepEqual(await ids(), []);
 });
@@ -512,7 +510,6 @@ test("R5 W4-25 a hidden default selects the exposed fallback for the probe and t
 
 test("W4-25 concurrent probes match the logical default independently and never expose query data", async t => {
   const { app, base, create, reveal } = await team(t);
-  // 因 b14 契约变更，夹具写入方式调整，断言未改
   await writeFile(join(app.home, "gateways", "team.json"), JSON.stringify(group([], { virtualModels: virtualRoutes, defaultModel: "usable" })));
   const { groupId, keyId } = await create(), token = await reveal({ groupId, keyId });
   const url = await base();
