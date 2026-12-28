@@ -2112,6 +2112,8 @@ test("M-23 Gemini 429 distinguishes Retry-After, text delays, daily limits and z
   const daily = [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel" }];
   assert.equal("modelQuota" in await classify(summary, daily), true);
   assert.equal("modelQuota" in await classify("Billing account closed.", daily), false);
+  const mixed = await classify(summary, [{ quotaId: "GenerateRequestsPerDay" }, { quotaId: "GenerateRequestsPerMinutePerProjectPerModel" }]);
+  assert.deepEqual([mixed.kind, "modelQuota" in mixed], ["quota_exhausted", false]);
   for (const [message, headers, retryMs] of [
     [`${summary} Please retry in 1250ms.`, {}, 1_250],
     [`${summary} Please retry in 3.4s.`, { "retry-after": "12" }, 12_000],

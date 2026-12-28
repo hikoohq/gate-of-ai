@@ -172,11 +172,13 @@ export function extractErrorSummary(bodySnippet: string): ExtractedErrorSummary 
           for (const violation of item.violations) {
             if (!violation || typeof violation !== "object" || Array.isArray(violation)) continue;
             const v = violation as Record<string, unknown>;
+            const fields: string[] = [];
             for (const field of [v.quotaId, v.quotaMetric, v.description]) {
-              if (typeof field === "string" && field.trim()) quotaViolations.push(field.trim());
+              if (typeof field === "string" && field.trim()) fields.push(field.trim());
             }
-            if (v.quotaValue === 0 || v.quotaValue === "0") quotaViolations.push("limit: 0");
-            if ((v.quotaDimensions as { model?: string } | undefined)?.model) quotaViolations.push("PerModel");
+            if (v.quotaValue === 0 || v.quotaValue === "0") fields.push("limit: 0");
+            if ((v.quotaDimensions as { model?: string } | undefined)?.model) fields.push("PerModel");
+            if (fields.length) quotaViolations.push(fields.join(" "));
           }
         }
       }

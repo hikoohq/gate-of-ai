@@ -42,15 +42,15 @@ export class GoogleGeminiAdapter extends BaseProviderAdapter {
     const message = summary.message?.slice(0, 240);
     if (errStatus === "RESOURCE_EXHAUSTED" || status === 429) {
       const combined = [summary.code, summary.type, summary.message, ...(summary.quotaViolations ?? [])].filter(Boolean).join(" ");
-      const zeroLimit = /\blimit:\s*0\b/i.test(combined);
-      const longPeriod = /per[_-\s]*day|\bdaily\b|\brpd\b|\btpd\b|per[_-\s]*month|\bmonthly\b/i.test(combined);
+      const quotaLimit = /\blimit:\s*0\b|per[_-\s]*day|\bdaily\b|\brpd\b|\btpd\b|per[_-\s]*month|\bmonthly\b/i;
       const needsBilling = /\bbilling\s+(?:account|not\s+enabled|disabled|required|closed|delinquent)\b|\benable\s+billing\b|\bspending\s+cap\b/i.test(combined);
       const retryAfterMs = parseRetryAfterMs(headers) ?? summary.retryAfterMs ?? base.retryAfterMs;
       if (needsBilling || isHardQuotaExhaustedText(combined)) {
         return { kind: "quota_exhausted", retryable: true, message: message || "Google Gemini 每日或账户配额已耗尽。" };
       }
-      if (zeroLimit || longPeriod) {
-        const modelQuota = /per[_\s-]*model|\bmodel\s*[:=]/i.test(combined);
+      if (quotaLimit.test(combined)) {
+        const modelQuota = (summary.quotaViolations ?? [combined]).some(violation =>
+          quotaLimit.test(violation) && /per[_\s-]*model|\bmodel\s*[:=]/i.test(violation));
         return { kind: "quota_exhausted", retryable: true, message: message || "Google Gemini 周期配额已耗尽。",
           ...(modelQuota && { modelQuota: true, retryAfterMs }) };
       }
