@@ -13,7 +13,7 @@ import {
   type ProviderAdapterInfo, type RpcCallContext, type UserTagsStoreFile,
 } from "@hikoo-core/ai-law-contracts";
 import { normalizeUserTags, writeResource } from "@hikoo-core/ai-scroll-spec";
-import { PLUGIN_ID, type GatewayListItem, type GatewayQuotaQueryResult, type GatewayTestResult } from "./contract.js";
+import { PLUGIN_ID, type GatewayListItem, type GatewayQuotaQueryResult, type GatewayTestResult, type GatewayUsageLedgerResult } from "./contract.js";
 import { createGateOfAiPlugin } from "./plugin.js";
 import plugin from "./index.js";
 
@@ -462,6 +462,24 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     for (const model of ["two", "alias", undefined]) {
       assert.deepEqual(await (await post(endpoint, { model })).json(), { model: model === "two" ? "two" : "one" });
     }
+  });
+
+  test("W19-F7 an omitted flat-group model routes and bills like the declared default", async t => {
+    const hits: string[][] = [];
+    const origin = await http(t, async (req, res) => {
+      let body = "";
+      for await (const part of req) body += part;
+      hits.push([req.url!.split("/")[1], JSON.parse(body).model]);
+      json(res, { choices: [] });
+    });
+    const app = await setup(t);
+    const routes = [{ gatewayId: "a", model: "pro" }, { gatewayId: "b", model: "lite" }];
+    for (const { gatewayId } of routes) await app.save(gatewayId, provider(origin + "/" + gatewayId));
+    const { endpoint } = await app.issue(await app.save("flat", group([], { routes, defaultModel: "lite" })));
+    for (const body of [{}, { model: "lite" }]) await (await post(endpoint, body)).json();
+    const { entries } = await app.call<GatewayUsageLedgerResult>("gateway.usage.ledger", {}, ui);
+    assert.deepEqual(hits, [["b", "lite"], ["b", "lite"]]);
+    assert.deepEqual(entries.map(e => [e.gatewayId, e.model, e.upstreamModel]), Array(2).fill(["b", "lite", "lite"]));
   });
 
   test("groups rotate routes, pin Responses turns and classify errors before failover", { timeout: 5000 }, async (t) => {

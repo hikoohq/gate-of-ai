@@ -1,6 +1,7 @@
 import type { ProviderModelListParseResult } from "@hikoo-core/ai-law-contracts";
 import type { GatewayProviderClassification } from "../../health.js";
 import { extractErrorSummary, isHardQuotaExhaustedText, parseRetryAfterMs } from "../../adapter-http.js";
+import { parseQuotaResponseHeaders } from "../../quota-headers.js";
 import { BaseProviderAdapter, builtinAdapterInfo, stripSlash, type AdapterGateway, type AdapterHttpResponse, type AdapterRequestPlan } from "../base.js";
 import { normalizeRemoteModels, readOpenAiStyleCatalog } from "../catalog-parse.js";
 
@@ -42,17 +43,26 @@ export class GoogleGeminiAdapter extends BaseProviderAdapter {
     const message = summary.message?.slice(0, 240);
     if (errStatus === "RESOURCE_EXHAUSTED" || status === 429) {
       const combined = [summary.code, summary.type, summary.message, ...(summary.quotaViolations ?? [])].filter(Boolean).join(" ");
-      const quotaLimit = /\blimit:\s*0\b|per[_-\s]*day|\bdaily\b|\brpd\b|\btpd\b|per[_-\s]*month|\bmonthly\b/i;
+      const zeroOrMonthly = /\blimit:\s*0\b|per[_-\s]*month|\bmonthly\b/i;
+      const quotaLimit = (text: string) => zeroOrMonthly.test(text) || /per[_-\s]*day|\bdaily\b|\brpd\b|\btpd\b/i.test(text);
       const needsBilling = /\bbilling\s+(?:account|not\s+enabled|disabled|required|closed|delinquent)\b|\benable\s+billing\b|\bspending\s+cap\b/i.test(combined);
       const retryAfterMs = parseRetryAfterMs(headers) ?? summary.retryAfterMs ?? base.retryAfterMs;
       if (needsBilling || isHardQuotaExhaustedText(combined)) {
         return { kind: "quota_exhausted", retryable: true, message: message || "Google Gemini 每日或账户配额已耗尽。" };
       }
-      if (quotaLimit.test(combined)) {
+      if (quotaLimit(combined)) {
         const modelQuota = (summary.quotaViolations ?? [combined]).some(violation =>
-          quotaLimit.test(violation) && /per[_\s-]*model|\bmodel\s*[:=]/i.test(violation));
-        return { kind: "quota_exhausted", retryable: true, message: message || "Google Gemini 周期配额已耗尽。",
-          ...(modelQuota && { modelQuota: true, retryAfterMs }) };
+          quotaLimit(violation) && /per[_\s-]*model|\bmodel\s*[:=]/i.test(violation));
+        const exhausted: GatewayProviderClassification = {
+          kind: "quota_exhausted", retryable: true, message: message || "Google Gemini 周期配额已耗尽。",
+        };
+        if (modelQuota) return { ...exhausted, modelQuota: true, retryAfterMs };
+        if (status === 429 && !zeroOrMonthly.test(combined)) {
+          const nowMs = Date.now();
+          const reset = parseQuotaResponseHeaders(headers, { status, nowMs })?.resetsAt;
+          exhausted.quotaResetAtMs = reset ? Date.parse(reset) : nowMs + 86_400_000;
+        }
+        return exhausted;
       }
       return {
         kind: "rate_limited",

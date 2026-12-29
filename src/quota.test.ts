@@ -2044,6 +2044,33 @@ test("0.3.19-B built-in adapters plan cross-protocol models/quota, dual-region M
   assert.equal(gemDaily.kind, "quota_exhausted");
 });
 
+test("W19-F9 Gemini project daily quota restores the primary after Retry-After or one day", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const hits: string[] = [];
+  const origin = await http(t, (req, res) => {
+    hits.push(req.url!.split("/")[1]);
+    if (hits.length !== 1) return json(res, { ok: true });
+    if (withHeader) res.setHeader("retry-after", "3600");
+    json(res, { error: { status: "RESOURCE_EXHAUSTED", details: [
+      { "@type": "google.rpc.QuotaFailure", violations: [{ quotaId: "GenerateRequestsPerDay" }] },
+    ] } }, 429);
+  });
+  const app = await setup(t);
+  await app.save("gemini", provider(origin + "/gemini", { adapter: "google-gemini" }));
+  await app.save("backup", provider(origin + "/backup"));
+  const { endpoint } = await app.issue(await app.save("pool", group(["gemini", "backup"])));
+  let withHeader = true;
+  for (const wait of [3_600_000, 86_400_000]) {
+    for (const ms of [0, wait - 1, 1]) {
+      t.mock.timers.tick(ms);
+      await (await post(endpoint)).json();
+    }
+    assert.deepEqual(hits.splice(0), ["gemini", "backup", "backup", "gemini"]);
+    assert.equal((await app.get("gemini")).health.consecutiveFailures, 0);
+    withHeader = false;
+  }
+});
+
 test("W18-D2-02 Gemini daily quota cools only the outgoing model until a fresh probe", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const hits: string[] = [];

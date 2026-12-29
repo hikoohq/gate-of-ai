@@ -213,10 +213,14 @@ function usageFacets(buckets: Iterable<UsageBucket>, labels: UsageLabels, gatewa
   };
 }
 
+// Keep successes without usage separate so a failed request with usage cannot mask them.
+// Older mixed buckets can only prove a missing success when unknowns outnumber errors.
+const missingSuccessUsage = (b: UsageBucket) => b.usageUnknownRequests > b.errors;
+
 function bucketKey(b: UsageBucket): string {
   return JSON.stringify([b.date, b.hour, b.gatewayId, b.groupId, b.model, b.upstreamModel, b.billing ?? "api",
     b.targetId, b.workspaceId, b.workspacePath, b.identityId, b.memberId, b.protocol, b.accountId, b.externalKeyId,
-    b.secretaryId, b.recordId, b.localFree]);
+    b.secretaryId, b.recordId, b.localFree, missingSuccessUsage(b)]);
 }
 
 function bucketFor(entry: StoredUsageEntry): UsageBucket {
@@ -314,7 +318,7 @@ function priceBucket(b: UsageBucket, context: UsageContext, gateway = context.ga
   const { price, priceSource } = resolveBucketPrice(b, context.pricingRules, gateway);
   const cost = b.usageKnownRequests && price ? computeBucketCost(b, price) : null;
   const unpricedRequests = cost ? 0 : b.usageKnownRequests;
-  return { bucket: b, priceSource, cost, unpricedRequests };
+  return { bucket: b, price, priceSource, cost, unpricedRequests };
 }
 type PricedBucket = ReturnType<typeof priceBucket>;
 
@@ -572,15 +576,24 @@ export class UsageStore {
     const currentAcc = new Aggregate(), priorAcc = new Aggregate();
     const today = new Aggregate(), month = new Aggregate(), week = new Aggregate();
     const dayKey = localDateKey(now), monthStart = dayKey.slice(0, 7) + "-01", weekStart = localDateKey(shiftDays(now, -6));
+    let lastMissingCostDate = "";
     const addBudget = (b: UsageBucket) => {
       if (b.date > dayKey || b.date < monthStart && b.date < weekStart) return;
       const item = priceBucket(b, context);
       const billable = b.billing !== "subscription";
+      const { price } = item;
+      if (billable && b.date > lastMissingCostDate && missingSuccessUsage(b) && price &&
+          Math.max(price.inputPerM, price.outputPerM, price.cacheReadPerM, price.cacheWritePerM) > 0) {
+        lastMissingCostDate = b.date;
+      }
       if (b.date === dayKey) today.add(item, billable);
       if (b.date >= monthStart) month.add(item, billable);
       if (b.date >= weekStart) week.add(item, billable);
     };
     for (const b of this.buckets.values()) addBudget(b);
+    const budget = budgetStatus(context.budget ?? { specVersion: "1" }, now, today.totals(), month.totals(), week.totals());
+    if (lastMissingCostDate === dayKey) budget.todayUsdKnown = false;
+    if (lastMissingCostDate >= monthStart) budget.monthUsdKnown = false;
 
     const selected: PricedBucket[] = [];
     const facetBuckets: UsageBucket[] = [];
@@ -621,7 +634,7 @@ export class UsageStore {
       series: observeSeries(selected, current, now),
       heatmap: this.heatmap(current, gatewayId, filterFields.some(key => query[key] !== undefined) ? selected : undefined),
       ...(context.labels && !context.scopeWorkspaceId && { facets: usageFacets(facetBuckets, context.labels, context.gateways) }),
-      budgetStatus: budgetStatus(context.budget ?? { specVersion: "1" }, now, today.totals(), month.totals(), week.totals()),
+      budgetStatus: budget,
     };
   }
 
