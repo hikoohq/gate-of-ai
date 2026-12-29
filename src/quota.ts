@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   QUOTA_AUTO_REFRESH_ONLINE_MS, QUOTA_BALANCE_SERIES_KEY, classifyQuotaState, hasQuotaResetCycleChanged, isPeriodicQuotaWindow, isVortexError,
-  effectiveQuotaWindows, isIndefiniteGatewayExhaustion, projectExpiredPeriodicWindow, quotaWindowSeriesKey,
+  configuredGatewayName, effectiveQuotaWindows, isIndefiniteGatewayExhaustion, isValidHikooId, projectExpiredPeriodicWindow, quotaWindowSeriesKey,
   UNOBSERVED_QUOTA_AT, type SubscriptionOverride,
 } from "@hikoo-core/ai-law-contracts";
 import { isProviderGateway, type Gateway, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
@@ -93,6 +93,12 @@ function snapshot(
 
 function balanceFields({ remaining, limit, unit }: GatewayQuotaSnapshot) {
   return { ...(remaining !== undefined ? { remaining } : {}), ...(limit !== undefined ? { limit } : {}), ...(unit ? { unit } : {}) };
+}
+
+function activeGatewayFields(gateway?: QuotaGateway): Pick<GatewayQuotaSnapshot, "activeGatewayId" | "activeGatewayName"> {
+  if (!gateway || !isProviderGateway(gateway) || !isValidHikooId(gateway.id)) return {};
+  const activeGatewayName = configuredGatewayName(gateway.document.name);
+  return { activeGatewayId: gateway.id, ...(activeGatewayName && { activeGatewayName }) };
 }
 
 function mergedSampleHistory(
@@ -391,7 +397,8 @@ export class QuotaTracker {
 
   getSnapshot(gateway: QuotaGateway, catalog?: Catalog, includeHeaders = true, nowMs = Date.now(), asRoute = false): GatewayQuotaSnapshot {
     const row = this.rawSnapshot(gateway, catalog, includeHeaders, nowMs);
-    return asRoute || gateway.entryKind === "external" ? row : this.withSubscription(row);
+    if (asRoute || gateway.entryKind === "external") return row;
+    return { ...this.withSubscription(row), ...activeGatewayFields(gateway) };
   }
 
   private rawSnapshot(gateway: QuotaGateway, catalog: Catalog | undefined, includeHeaders: boolean, nowMs: number): GatewayQuotaSnapshot {
@@ -415,15 +422,6 @@ export class QuotaTracker {
 
     const routes = enabledTargets(gateway, catalog)
       .map((target) => target && this.getSnapshot(target, undefined, includeHeaders, nowMs, true));
-    const single = routes.length === 1 && routes[0];
-    if (single && (single.source !== "adapter-query" || this.results.has(single.gatewayId) || single.errorKind)) {
-      const { gatewayId, scope, scopeId, source, checkedAt, resetsAt, ...values } = single;
-      if (single.state === "rate_limited" || single.state === "exhausted") {
-        const recovery = routeRecoveryMs(single, nowMs);
-        return snapshot(gateway.id, { ...values, ...(Number.isFinite(recovery) && { resetsAt: new Date(recovery).toISOString() }) }, source, checkedAt);
-      }
-      return snapshot(gateway.id, { ...values, ...(resetsAt && { resetsAt }) }, source, checkedAt);
-    }
     const counts = { ok: 0, low: 0, rate_limited: 0, exhausted: 0, unknown: 0, unsupported: 0 };
     let checkedAt = "";
     for (const route of routes) {
@@ -460,15 +458,23 @@ export class QuotaTracker {
     const matching = routes.filter((route): route is GatewayQuotaSnapshot =>
       route?.state === state || (state === "rate_limited" && route?.state === "exhausted"));
     const rep = representativeRoute(matching, state, nowMs);
-    const sources = matching.flatMap(route => route.state === state ? [route.source] : []);
-    const source = rep?.windows?.length && rep.source !== "runtime-error" ? rep.source
-      : sources.includes("runtime-error") ? "runtime-error" : sources.includes("response-header") ? "response-header" : "adapter-query";
+    // A blocked group's representative describes recovery only.
+    const active = rep && (state === "ok" || state === "low") ? activeGatewayFields(catalog?.get(rep.gatewayId)) : {};
+    const single = routes.length === 1 && routes[0];
     let resetsAt = rep?.resetsAt;
     if (state === "exhausted" || state === "rate_limited") {
       const firstReset = matching.reduce((earliest, route) => Math.min(earliest, routeRecoveryMs(route, nowMs)), Infinity);
       resetsAt = Number.isFinite(firstReset) ? new Date(firstReset).toISOString() : undefined;
     }
-    return snapshot(gateway.id, { ...(rep && representativeFields(rep)), state, message, ...(resetsAt && { resetsAt }) }, source, checkedAt);
+    if (single && (single.source !== "adapter-query" || this.results.has(single.gatewayId) || single.errorKind)) {
+      const { gatewayId, scope, scopeId, source, checkedAt, resetsAt: ownReset, ...values } = single;
+      if (state !== "rate_limited" && state !== "exhausted") resetsAt = ownReset;
+      return snapshot(gateway.id, { ...values, ...active, ...(resetsAt && { resetsAt }) }, source, checkedAt);
+    }
+    const sources = matching.flatMap(route => route.state === state ? [route.source] : []);
+    const source = rep?.windows?.length && rep.source !== "runtime-error" ? rep.source
+      : sources.includes("runtime-error") ? "runtime-error" : sources.includes("response-header") ? "response-header" : "adapter-query";
+    return snapshot(gateway.id, { ...(rep && representativeFields(rep)), ...active, state, message, ...(resetsAt && { resetsAt }) }, source, checkedAt);
   }
 
   async getSnapshots(input: GatewayQuotaQueryInput = {}): Promise<GatewayQuotaQueryResult> {
@@ -622,10 +628,12 @@ export class QuotaTracker {
     if (!next) return;
     const last = this.lastHeaderPublishAt.get(gatewayId);
     const published = this.published.get(gatewayId);
+    const active = activeGatewayFields(gateway);
     if (last !== undefined && nowMs - last < HEADER_PUBLISH_INTERVAL_MS && published?.state === next.state &&
+      published.activeGatewayName === active.activeGatewayName &&
       (!limited || isDeepStrictEqual(published.sampleHistory, next.sampleHistory))) return;
     const burnRate = !next.stale && !next.errorKind ? this.burnRates.get(gatewayId)?.predict(nowMs) : undefined;
-    if (this.publish(this.withSubscription(burnRate ? { ...next, burnRate } : next))) {
+    if (this.publish({ ...this.withSubscription(next), ...active, ...(burnRate && { burnRate }) })) {
       this.lastHeaderPublishAt.set(gatewayId, nowMs);
       this.publishGroups(this.catalog, new Set([gatewayId]));
     }
@@ -713,6 +721,7 @@ export class QuotaTracker {
   private publish(next: GatewayQuotaSnapshot, includeTimestamp = false): boolean {
     const previous = this.published.get(next.gatewayId);
     if (previous && previous.state === next.state && previous.source === next.source
+      && previous.activeGatewayId === next.activeGatewayId && previous.activeGatewayName === next.activeGatewayName
       && previous.remaining === next.remaining && previous.limit === next.limit && previous.unit === next.unit
       && previous.resetsAt === next.resetsAt && previous.message === next.message
       && previous.errorKind === next.errorKind && previous.stale === next.stale

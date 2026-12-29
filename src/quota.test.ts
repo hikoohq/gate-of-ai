@@ -1459,6 +1459,7 @@ test("group quota returns one representative route while keeping group state and
     setRoutes(zero, { state: "ok", windows, bucketsGrouped: false, planLabel: "Fixture", paidCreditsAvailable: true, paidCreditsFallback: false,
       burnRate: { percentPerHour: 5, confidence: "high" }, message: "provider only", consoleUrl: "https://second.example/balance" });
     assert.deepEqual(await read(), { gatewayId: "group", scope: "gateway", scopeId: "group", checkedAt: "", source: "adapter-query",
+      activeGatewayId: "second",
       state: "ok", message: "1/2 条路线额度正常（1 条已耗尽）", windows, bucketsGrouped: false, planLabel: "Fixture",
       paidCreditsAvailable: true, paidCreditsFallback: false, burnRate: { percentPerHour: 5, confidence: "high" } });
   });
@@ -1574,6 +1575,27 @@ test("group quota ranks each blocked route by its last active deadline", async t
     assert.deepEqual([mixed.state, mixed.resetsAt, mixed.windows?.map(window => window.resetsAt)],
       ["rate_limited", reset(2), [reset(2)]]);
   });
+});
+
+test("gateway quota publishes the provider supplying the group's windows through failover", async t => {
+  const observe = captureHeaderObserver(t), app = await setup(t);
+  for (const [id, name] of [["a", "Primary"], ["b", "Backup"]]) await app.save(id, provider(`https://${id}.example/v1`, { name }));
+  await app.save("group", group(["a", "b"]));
+  const events = new Map<string, GatewayQuotaSnapshot>();
+  app.events.on(quotaTopic, ({ gatewayId, snapshot }) => events.set(gatewayId, snapshot));
+  const source = ({ activeGatewayId, activeGatewayName, windows }: GatewayQuotaSnapshot) =>
+    [activeGatewayId, activeGatewayName, windows?.[0].usedPercent];
+  observe("a", { "anthropic-ratelimit-unified-5h-utilization": "0.2" });
+  observe("b", { "anthropic-ratelimit-unified-5h-utilization": "0.4" });
+  assert.deepEqual(source(events.get("group")!), ["a", "Primary", 20]);
+  observe("a", { "retry-after": "120" }, 429);
+  assert.deepEqual(source(events.get("group")!), ["b", "Backup", 40]);
+  const [single, aggregate] = await quotas(app, ["a", "group"]);
+  assert.deepEqual([single.activeGatewayId, single.activeGatewayName, single.state], ["a", "Primary", "rate_limited"]);
+  assert.deepEqual(aggregate, events.get("group"));
+  observe("b", { "retry-after": "120" }, 429);
+  const blocked = events.get("group")!;
+  assert.deepEqual([blocked.state, blocked.activeGatewayId, blocked.activeGatewayName], ["rate_limited", undefined, undefined]);
 });
 
 test("a changed representative window is published as a group quota event", async t => {
