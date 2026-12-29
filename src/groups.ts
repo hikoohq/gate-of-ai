@@ -65,7 +65,7 @@ export function validateGroupDraftFields(document: unknown): void {
   virtualModels.forEach((model, virtualModelIndex) => validate(model?.routes, true, virtualModelIndex));
 }
 
-function locatedRoutes(group: ModelGroupGateway) {
+function locatedRoutes(group: ModelGroupGateway): { route: GatewayGroupRoute; routeIndex: number; virtualModelIndex?: number }[] {
   return group.virtualModels?.length
     ? group.virtualModels.flatMap((model, virtualModelIndex) => model.routes.map((route, routeIndex) => ({ route, routeIndex, virtualModelIndex })))
     : group.routes.map((route, routeIndex) => ({ route, routeIndex }));
@@ -275,7 +275,8 @@ export async function probeModelGroup(
         };
       }
       const preferredProto = requireChatCompletion ? "openai-chat" : probeProtocol;
-      const model = virtual ? undefined : explicitModel ?? group.defaultModel;
+      const model = location.virtualModelIndex !== undefined ? group.virtualModels?.[location.virtualModelIndex].id
+        : explicitModel ?? group.defaultModel;
       const endpoint = projectGroupRoute(auth.gateway, preferredProto, route.model ?? model);
       if (requireChatCompletion && endpoint.protocol !== "openai-chat") {
         return {
@@ -287,13 +288,14 @@ export async function probeModelGroup(
           error: `协议不匹配（需要 openai-chat，实际 ${endpoint.protocol}）。`,
         };
       }
-      const probedModel = route.model ?? model ?? endpoint.defaultModel ?? endpoint.models?.[0]?.id;
+      const override = virtual ? resolveRouteModel(group, route, endpoint, model, true).upstreamModel : route.model;
+      const probedModel = override ?? model ?? endpoint.defaultModel ?? endpoint.models?.[0]?.id;
       const outputLimitWarning =
         (probeProtocol === undefined || endpoint.protocol !== probeProtocol) &&
         (endpoint.protocol === "anthropic-messages" || endpoint.protocol === "openai-chat") &&
         selectModel(endpoint, probedModel).declaredMaxOutputTokens === undefined;
       const res = await probeUpstream(
-        endpoint, auth.apiKey, model, route.model, auth.proxy, auth.refreshAccessToken, requireChatCompletion,
+        endpoint, auth.apiKey, model, override, auth.proxy, auth.refreshAccessToken, requireChatCompletion,
         endpoint.adapter ? await adapters?.resolve(endpoint) : undefined,
       );
       return {

@@ -246,6 +246,8 @@ test("one provider serves native endpoint protocols, bridges a model, and keeps 
   const { endpoint: unmappedEp } = await app.issue(await app.save("unmapped-v", unmapped), undefined, "openai-chat");
   assert.equal((await post(unmappedEp, { model: "native", messages })).status, 200);
   assert.deepEqual(requests.pop(), { url: "/native/v1/messages", model: requestModel, key: apiKey });
+  await app.call("gateways.test", { id: "unmapped-v", document: unmapped, protocol: "openai-chat" }, ui);
+  assert.deepEqual(requests.pop(), { url: "/native/v1/messages", model: requestModel, key: apiKey });
   const probed = await app.call<GatewayTestResult>("gateways.test", { id: "virtual", document: virtual, protocol: "openai-chat" }, ui);
   assert.deepEqual(probed.groupResults?.map(({ ok, upstreamProtocol, protocolBridged }) => [ok, upstreamProtocol, protocolBridged]),
     [[true, "anthropic-messages", true]]);
