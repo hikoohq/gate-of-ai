@@ -1,3 +1,4 @@
+import { withFakeDom } from "@hikoo-core/ai-weaver-ui/testing/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -197,11 +198,9 @@ describe("Gate of AI opendata.changed filtering and hidden-view dirty coalescing
     const mod = await loadGatewayHarness();
     mod.__reset();
     mod.__clearEvents();
-    const prevDocument = globalThis.document;
-    const prevWindow = globalThis.window;
-    globalThis.document = { documentElement: { lang: "zh-CN", dataset: {} } };
-    globalThis.window = { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} };
-    try {
+    await withFakeDom(async ({ document }) => {
+      document.documentElement.lang = "zh-CN";
+      try {
 
     const calls = [];
     const bridge = {
@@ -315,8 +314,7 @@ describe("Gate of AI opendata.changed filtering and hidden-view dirty coalescing
     assert.equal(calls.filter((m) => m === "gateways.list").length, 1);
     } finally {
       mod.__reset();
-      globalThis.document = prevDocument;
-      globalThis.window = prevWindow;
     }
+    });
   });
 });
