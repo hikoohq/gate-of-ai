@@ -1,3 +1,4 @@
+import { withFakeDom } from "@hikoo-core/ai-weaver-ui/testing/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -187,12 +188,9 @@ describe("Item 5: Gate of AI decouples gateways.merge.preview from blocking prim
     const mod = await loadGatewayHarness();
     mod.__reset();
     mod.__clearEvents();
-    const prevDocument = globalThis.document;
-    const prevWindow = globalThis.window;
-    globalThis.document = { documentElement: { lang: "zh-CN", dataset: {} } };
-    globalThis.window = { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} };
-
-    try {
+    await withFakeDom(async ({ document }) => {
+      document.documentElement.lang = "zh-CN";
+      try {
       const previewDeferreds = [];
       mod.__setBridge({
         invoke: async (method) => {
@@ -263,9 +261,8 @@ describe("Item 5: Gate of AI decouples gateways.merge.preview from blocking prim
       assert.equal(ctrlAfterStale.draft.name, "In-Progress Draft");
     } finally {
       mod.__reset();
-      globalThis.document = prevDocument;
-      globalThis.window = prevWindow;
     }
+    });
   });
 
   it("#173 refresh sequence guard drops stale list/detail results and late errors without overwriting newer refresh or prematurely ending refreshing", async () => {
@@ -273,12 +270,9 @@ describe("Item 5: Gate of AI decouples gateways.merge.preview from blocking prim
     mod.__reset();
     mod.__clearEvents();
     mod.__clearToasts();
-    const prevDocument = globalThis.document;
-    const prevWindow = globalThis.window;
-    globalThis.document = { documentElement: { lang: "zh-CN", dataset: {} } };
-    globalThis.window = { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} };
-
-    try {
+    await withFakeDom(async ({ document }) => {
+      document.documentElement.lang = "zh-CN";
+      try {
       const listDeferreds = [];
       mod.__setBridge({
         invoke: async (method) => {
@@ -392,8 +386,7 @@ describe("Item 5: Gate of AI decouples gateways.merge.preview from blocking prim
     } finally {
       mod.__reset();
       mod.__clearToasts();
-      globalThis.document = prevDocument;
-      globalThis.window = prevWindow;
     }
+    });
   });
 });
