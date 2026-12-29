@@ -140,7 +140,7 @@ export class GatewayRouter {
 
     const providers = await this.gateways.readProviderMap();
     this.quota.setCatalog(providers);
-    const fixed = !virtualModel ? fixedRouteModel(group, providers, requestedModel) : undefined;
+    const fixed = !virtualModel ? fixedRouteModel(group, providers, effectiveModel) : undefined;
     const enabledEntries: CandidateEntry[] = (virtualModel?.routes ?? group.routes)
       .filter((r) => r.enabled !== false)
       .map((route) => {
