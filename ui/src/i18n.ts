@@ -1715,6 +1715,7 @@ export const GATE_MESSAGES = {
   "gate.budget.todayUsed": { "zh-CN": "今日已用（本机全量）", en: "Used Today (Local Total)" },
   "gate.budget.monthUsed": { "zh-CN": "本月已用 / 月末预测", en: "Month Used / Projected" },
   "gate.budget.projectedArrow": { "zh-CN": "{month} → 预计 {proj}", en: "{month} → Est. {proj}" },
+  "gate.budget.projectedIncomplete": { "zh-CN": "{month} · 暂无法预测月末", en: "{month} · Projection unavailable" },
   "gate.budget.dailyUsd": { "zh-CN": "日预算上限（USD，可选）", en: "Daily Budget Cap (USD, Optional)" },
   "gate.budget.dailyUsdHint": { "zh-CN": "例如 5；留空不限制。", en: "e.g. 5; blank for no limit." },
   "gate.budget.monthlyUsd": { "zh-CN": "月预算上限（USD，可选）", en: "Monthly Budget Cap (USD, Optional)" },
