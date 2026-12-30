@@ -51,6 +51,29 @@ export type {
 };
 export type GatewayQuotaState = CoreGatewayQuotaState | "rate_limited";
 export type GatewayQuotaSnapshot = Omit<CoreGatewayQuotaSnapshot, "state"> & { state: GatewayQuotaState };
+export { normalizeThresholdPolicy } from "./lease-policy.js";
+export type { GatewayThresholdPolicy } from "./lease-policy.js";
+
+export interface GatewayPoolEntryInput {
+  entryId: string;
+  gatewayId: string;
+  lockedModelId: string;
+  sessionAffinityKey?: string;
+  policy?: unknown;
+}
+
+export type GatewayPoolUnavailableReason = "all_below_hard" | "exhausted" | "cooldown" | "auth_unavailable" | "route_unavailable";
+
+export interface GatewayPoolEntryEvaluation {
+  entryId: string;
+  available: boolean;
+  band: "above-soft" | "below-soft" | "below-hard" | "unavailable";
+  quotaClass: "periodic-window" | "free-exhausted-paid-credits" | "unmetered-api-key" | "unknown-observation";
+  activeRoute?: { providerId: string; providerName: string; snapshot: GatewayQuotaSnapshot };
+  hasAlternativeInGroup: boolean;
+  unblockAt?: string;
+  unavailableReason?: GatewayPoolUnavailableReason;
+}
 export {
   ENCRYPTED_PROXY_PROTOCOLS,
   GATEWAY_AUTH_CHANGED_EVENT,

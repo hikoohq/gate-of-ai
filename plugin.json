@@ -32,7 +32,9 @@
         "market.gateways.verifyRoutes",
         "market.gateways.validateRoutes",
         "gateway.issueEndpoint",
-        "gateway.revokeEndpoint"
+        "gateway.revokeEndpoint",
+        "gateway.updateLeasePolicy",
+        "gateways.evaluatePoolEntries"
       ]
     }
   ],

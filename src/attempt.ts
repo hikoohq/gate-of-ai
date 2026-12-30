@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isVortexError, unauthorized } from "@hikoo-core/ai-law-contracts";
 import { gatewayDestinationDigest, type GatewayProtocol, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
@@ -9,6 +10,7 @@ import type { HealthTracker } from "./health.js";
 import { translateRequestBody } from "./protocol-bridge.js";
 import type { ToolHistory } from "./protocol-tool-history.js";
 import type { QuotaTracker } from "./quota.js";
+import { RESPONSE_CONTEXT_UNAVAILABLE, responseContextMessage, type ResponseChain } from "./session-affinity.js";
 import {
   blockRedirect, CONNECT_TIMEOUT_MS, dispatchUpstreamRequest, readErrorPrefix,
   UpstreamDispatchError, type ErrorPrefixRead,
@@ -57,6 +59,28 @@ function clientOmittedMaxTokens(protocol: GatewayProtocol, body: Record<string, 
   return body.max_completion_tokens == null && body.max_tokens == null;
 }
 
+class ResponseContextUnavailable extends Error {}
+
+export function prepareResponseRoute(
+  chain: ResponseChain | undefined, provider: ProviderGateway, protocol: GatewayProtocol, search: string,
+  upstreamModel: string | undefined, isCurrent: () => boolean,
+) {
+  if (!chain) return;
+  const url = upstreamUrl(provider) + (provider.protocol === protocol ? search : "");
+  const destination = createHash("sha256").update(JSON.stringify([gatewayDestinationDigest(provider), url])).digest("hex");
+  return {
+    url,
+    valid: () => {
+      if (!chain.parent) return true;
+      const parent = chain.findParent();
+      return isCurrent() && parent !== undefined && !parent.bridged && protocol === provider.protocol &&
+        parent.gatewayId === provider.id && parent.destination === destination && parent.upstreamModel === upstreamModel;
+    },
+    remember: (id: string, bridged: boolean, affinityKey: string) =>
+      chain.remember(id, { gatewayId: provider.id, upstreamModel, destination, bridged, affinityKey }),
+  };
+}
+
 export interface RouteAttemptInput {
   toolHistory: ToolHistory;
   sessionScope: string;
@@ -93,6 +117,8 @@ export interface RouteAttemptInput {
   virtual?: boolean;
   rememberResponseId?: (id: string) => void;
   rememberBridgedResponseId?: (id: string) => void;
+  responseRoute?: ReturnType<typeof prepareResponseRoute>;
+  onResponseStart?: () => void;
   adapters: AdapterRegistry;
   health: HealthTracker;
   quota: Pick<QuotaTracker, "observeHeaders" | "onInferenceSuccess">;
@@ -156,7 +182,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
     provider, savedProvider, clientProtocol, search, body, rawBody, req, res, clientSignal, isLeaseActive,
     apiKey, proxy, refreshAccessToken, quotaGeneration, quotaCurrent, secrets, timeoutMs, cooldownMs, waitForBody,
     forcedProbe, sameRouteRetryDelayMs, groupId, attemptCount, failoverUsed,
-    attribution, startedAt, retryableStatuses, virtual, rememberResponseId, rememberBridgedResponseId,
+    attribution, startedAt, retryableStatuses, virtual, rememberResponseId, rememberBridgedResponseId, responseRoute, onResponseStart,
     adapters, health, quota,
   } = input;
 
@@ -267,8 +293,9 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
       let upstream: UpstreamErrorResponse = await dispatchWithSubscriptionRefresh(
         (token) => {
           if (!isLeaseActive()) throw unauthorized("The local gateway token was revoked.");
+          if (responseRoute && !responseRoute.valid()) throw new ResponseContextUnavailable();
           return dispatchUpstreamRequest({
-            url: upstreamUrl(provider) + (bridged ? "" : search),
+            url: responseRoute?.url ?? upstreamUrl(provider) + (bridged ? "" : search),
             headers: upstreamHeaders(provider, token, clientHeaders),
             body: outgoing,
             timeoutMs,
@@ -373,6 +400,7 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
           captureTool: history?.capture,
           expectedChoices: typeof request.n === "number" && Number.isSafeInteger(request.n) && request.n > 1 ? request.n : 1,
           startedAt,
+          onResponseStart,
           onTtft: (ms) => { usageOutcome.ttftMs = ms; },
           ...(bridged
             ? { clientProtocol, logicalModel: diagBase.logicalModel, rememberBridgedResponseId }
@@ -454,6 +482,13 @@ export async function executeRouteAttempt(input: RouteAttemptInput): Promise<Rou
         usageOutcome.error = false;
         usageOutcome.errorCode = "GATEWAY_CLIENT_DISCONNECTED";
         return { kind: "aborted", diagEntry: { ...diagBase, errorCode: "GATEWAY_CLIENT_DISCONNECTED" }, usageOutcome };
+      }
+      if (error instanceof ResponseContextUnavailable) {
+        usageOutcome.errorCode = RESPONSE_CONTEXT_UNAVAILABLE;
+        return {
+          kind: "auth_local", status: 400, code: RESPONSE_CONTEXT_UNAVAILABLE,
+          message: responseContextMessage, canFailover: false, diagBase, usageOutcome,
+        };
       }
       const local = isVortexError(error) ? error : undefined;
       if (local?.code === "INVALID_ARGUMENT") throw local;
