@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  QUOTA_AUTO_REFRESH_ONLINE_MS, QUOTA_BALANCE_SERIES_KEY, classifyQuotaState, hasQuotaResetCycleChanged, isPeriodicQuotaWindow, isVortexError,
+  QUOTA_AUTO_REFRESH_ONLINE_MS, QUOTA_BALANCE_SERIES_KEY, canUsePaidQuotaFallback, classifyQuotaState, hasQuotaResetCycleChanged, isPeriodicQuotaWindow, isVortexError,
   configuredGatewayName, effectiveQuotaWindows, isIndefiniteGatewayExhaustion, isValidHikooId, projectExpiredPeriodicWindow, quotaWindowSeriesKey,
   UNOBSERVED_QUOTA_AT, type SubscriptionOverride,
 } from "@hikoo-core/ai-law-contracts";
@@ -319,9 +319,12 @@ export class QuotaTracker {
   }
 
   private providerSnapshot(id: string, includeHeaders: boolean, nowMs = Date.now(),
-    gateway: QuotaGateway | undefined = this.catalog.get(id)): GatewayQuotaSnapshot | undefined {
+    gateway: QuotaGateway | undefined = this.catalog.get(id), readOnly = false): GatewayQuotaSnapshot | undefined {
     if (gateway?.entryKind === "group" || gateway?.entryKind === "external") return;
-    if (gateway && this.fingerprints.has(id)) this.checkFingerprint(gateway);
+    if (gateway && this.fingerprints.has(id)) {
+      if (!readOnly) this.checkFingerprint(gateway);
+      else if (this.fingerprints.get(id) !== quotaFingerprint(gateway)) return;
+    }
     const rawResult = this.results.get(id);
     if (rawResult?.errorKind && rawResult.errorKind !== "transient") return rawResult;
     const result = rawResult && projectQuotaSnapshot(rawResult, nowMs);
@@ -401,10 +404,18 @@ export class QuotaTracker {
     return { ...this.withSubscription(row), ...activeGatewayFields(gateway) };
   }
 
-  private rawSnapshot(gateway: QuotaGateway, catalog: Catalog | undefined, includeHeaders: boolean, nowMs: number): GatewayQuotaSnapshot {
+  peekProviderSnapshot(gateway: ProviderGateway, nowMs: number): GatewayQuotaSnapshot {
+    return this.rawSnapshot(gateway, undefined, true, nowMs, true);
+  }
+
+  peekRouteQuota(gateway: ProviderGateway, nowMs: number): GatewayQuotaSnapshot | undefined {
+    return this.providerSnapshot(gateway.id, true, nowMs, gateway, true);
+  }
+
+  private rawSnapshot(gateway: QuotaGateway, catalog: Catalog | undefined, includeHeaders: boolean, nowMs: number, readOnly = false): GatewayQuotaSnapshot {
     if (gateway.entryKind === "external") return snapshot(gateway.id, { state: "unknown" }, "adapter-query", "");
     if (gateway.entryKind !== "group") {
-      const cached = this.providerSnapshot(gateway.id, includeHeaders, nowMs, gateway);
+      const cached = this.providerSnapshot(gateway.id, includeHeaders, nowMs, gateway, readOnly);
       const consoleUrl = cached?.consoleUrl ?? builtinConsoleUrl(this.adapters, gateway);
       if (cached) {
         const burnRate = !cached.stale && !cached.errorKind ? this.burnRates.get(gateway.id)?.predict(nowMs) : undefined;
@@ -982,6 +993,10 @@ export class QuotaTracker {
       }));
       if (!parsed.success) return unknown("适配器返回的额度信息无效。");
       const values = parsed.data;
+      if (values.state === "exhausted" && (values.remaining ?? 0) > 0 &&
+          canUsePaidQuotaFallback({ ...values, source: "adapter-query", windows: effectiveQuotaWindows(values.windows) })) {
+        values.state = "low";
+      }
       if (values.planLabel && cleanText(values.planLabel, secrets) !== values.planLabel) delete values.planLabel;
       if (managementKey && current()) {
         const balance = await this.fetchOpenRouterCredits(managementKey, proxy).catch(() => undefined);

@@ -1,4 +1,5 @@
 import { Transform } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import type { GatewayProtocol } from "@hikoo-core/ai-scroll-spec";
 import { baseRespStatusCode } from "./adapter-http.js";
 import { scanUsageFrame } from "./responses-frame.js";
@@ -164,6 +165,7 @@ export function createUsagePeek(
   let anthropicOutputReported = false;
   let protocolError = false;
   let sawTerminal = false;
+  let acceptedResponse = false;
   // Bound unsolicited indices independently of frame size. Do not allocate an array from request.n.
   const choiceBudget = Math.max(1024, expectedChoices);
   const finishedChoices = new Set<number>();
@@ -177,6 +179,7 @@ export function createUsagePeek(
   };
   let jsonBytes = 0;
   let jsonOverflow = false;
+  let largeJson: { decoder: StringDecoder; scanner: ReturnType<typeof scanUsageFrame> } | undefined;
   const jsonChunks: Buffer[] = [];
   let tailBuf: Buffer = Buffer.alloc(0);
   let firstTokenAt: number | undefined;
@@ -184,6 +187,10 @@ export function createUsagePeek(
     if (firstTokenAt !== undefined) return;
     firstTokenAt = performance.now();
     onFirstToken?.(firstTokenAt);
+  };
+  const inspectJson = (parsed: Record<string, unknown> | undefined) => {
+    if (parsed && (parsed.error || (recognizeMiniMaxErrors && hasBusinessError(parsed)))) protocolError = true;
+    acceptedResponse = parsed !== undefined && !protocolError;
   };
 
   function handleEvent(event: string, parsed?: Record<string, unknown>) {
@@ -217,6 +224,13 @@ export function createUsagePeek(
           finishedChoices.add(index);
       });
       usage = mergeUsage(usage, readUsageParts(protocol, chatStreamUsage(parsed)));
+    }
+    if (!protocolError) {
+      if (protocol === "openai-chat") acceptedResponse ||= Array.isArray(parsed.choices);
+      else if (typeof type === "string") {
+        acceptedResponse ||= protocol === "openai-responses" ? type.startsWith("response.")
+          : /^(?:message_|content_block_)/.test(type);
+      }
     }
   }
 
@@ -260,6 +274,11 @@ export function createUsagePeek(
           jsonBytes += buf.byteLength;
         } else {
           const prior = jsonOverflow ? tailBuf : Buffer.concat(jsonChunks, jsonBytes);
+          if (!largeJson) {
+            largeJson = { decoder: new StringDecoder("utf8"), scanner: scanUsageFrame(choiceBudget) };
+            largeJson.scanner.feed(largeJson.decoder.write(prior));
+          }
+          largeJson.scanner.feed(largeJson.decoder.write(buf));
           const next = buf.subarray(-JSON_TAIL_WINDOW);
           tailBuf = Buffer.concat([prior.subarray(Math.max(0, prior.length + next.length - JSON_TAIL_WINDOW)), next]);
           jsonOverflow = true;
@@ -274,12 +293,14 @@ export function createUsagePeek(
       } else if (isJson) {
         if (!jsonOverflow && jsonChunks.length > 0) {
           try {
-            const parsed = JSON.parse(Buffer.concat(jsonChunks).toString("utf8")) as Record<string, unknown>;
-            if (parsed && (parsed.error || (recognizeMiniMaxErrors && hasBusinessError(parsed)))) protocolError = true;
+            const parsed = asRecord(JSON.parse(Buffer.concat(jsonChunks).toString("utf8")));
+            inspectJson(parsed);
             usage = readUsageParts(protocol, parsed?.usage);
           } catch { /* non-JSON or malformed */ }
           jsonChunks.length = 0;
-        } else if (jsonOverflow && tailBuf.length > 0) {
+        } else if (largeJson) {
+          largeJson.scanner.feed(largeJson.decoder.end());
+          inspectJson(largeJson.scanner.result());
           usage = readUsageParts(protocol, extractTailUsageObject(tailBuf.toString("utf8")));
           tailBuf = Buffer.alloc(0);
         }
@@ -290,6 +311,7 @@ export function createUsagePeek(
 
   return {
     transform,
+    hasAcceptedResponse: () => acceptedResponse,
     hasProtocolError: () => protocolError,
     hasTerminalEvent: () => sawTerminal || (protocol === "openai-chat" && finishedChoices.size === expectedChoices),
     getUsage(): ExtractedUsage | undefined {

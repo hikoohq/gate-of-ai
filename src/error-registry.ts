@@ -1,5 +1,13 @@
 import type { ErrorRegistryEntry } from "@hikoo-core/ai-law-contracts";
 
+// The pinned contracts may predate the Core registration. Register the same entry at activation.
+export const CORE_HARD_THRESHOLD_ERROR: ErrorRegistryEntry = {
+  code: "GATEWAY_HARD_THRESHOLD_REQUIRES_FULL_CONTEXT",
+  ref: "GW-1212",
+  categories: ["FAILED_PRECONDITION"],
+  retryable: true,
+};
+
 export const PLUGIN_ERROR_REGISTRY: readonly ErrorRegistryEntry[] = [
   { code: "ADAPTER_PLAN_FORBIDDEN_HEADER", ref: "GT-1007", categories: ["FORBIDDEN"], retryable: false },
   { code: "ADAPTER_PLAN_INVALID_URL", ref: "GT-1017", categories: ["FORBIDDEN"], retryable: false },
@@ -30,4 +38,5 @@ export const PLUGIN_ERROR_REGISTRY: readonly ErrorRegistryEntry[] = [
   { code: "MERGE_TAG_CONFLICT", ref: "GT-1252", categories: ["FAILED_PRECONDITION"], retryable: false },
   { code: "PORT_IN_USE", ref: "GT-1264", categories: ["FAILED_PRECONDITION"], retryable: false },
   { code: "PROTOCOL_MISMATCH", ref: "GT-1276", categories: ["INVALID_ARGUMENT"], retryable: false },
+  { code: "GATEWAY_LEASE_MODEL_LOCKED", ref: "GT-1290", categories: ["INVALID_ARGUMENT"], retryable: false },
 ];

@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { GatewayGroupRoute, GatewayProtocol, ModelGroupGateway, ProviderGateway } from "@hikoo-core/ai-scroll-spec";
 import type { GatewayDiagnosticEntry } from "./contract.js";
+import type { GatewayThresholdPolicy } from "./lease-policy.js";
 import { selectModel } from "./upstream.js";
 import type { UsageAttribution, UsageStore } from "./usage.js";
 
@@ -23,6 +24,9 @@ export interface GroupRouteContext {
   attribution: UsageAttribution;
   startedAt: number;
   isLeaseActive: () => boolean;
+  policy: () => GatewayThresholdPolicy;
+  lockedModelId?: string;
+  sessionAffinityKey?: string;
   clientSignal: AbortSignal;
   recordDiagnostic: (entry: Omit<GatewayDiagnosticEntry, "ts" | "latencyMs">) => void;
 }
@@ -60,14 +64,14 @@ export function writeJsonError(
   status: number,
   code: string,
   message: string,
-  extra?: { retryAfterSec?: number; attempts?: RouteAttemptSummary[] },
+  extra?: { retryAfterSec?: number; attempts?: RouteAttemptSummary[]; reason?: string },
 ): void {
   if (res.headersSent || res.destroyed) return;
   const headers: Record<string, string> = { "content-type": "application/json; charset=utf-8" };
   if (extra?.retryAfterSec !== undefined) headers["retry-after"] = String(extra.retryAfterSec);
   res.writeHead(status, headers);
   res.end(JSON.stringify({
-    error: { code, message, ...(extra?.attempts?.length ? { attempts: extra.attempts } : {}) },
+    error: { code, message, ...(extra?.reason && { reason: extra.reason }), ...(extra?.attempts?.length ? { attempts: extra.attempts } : {}) },
   }));
 }
 
@@ -77,7 +81,7 @@ export function sendGroupError(
   status: number, code: string, message: string,
   opts?: {
     targetGatewayId?: string; upstreamOrigin?: string; logicalModel?: string;
-    upstreamModel?: string; retryAfterSec?: number; upstreamAttempts?: number; attempts?: RouteAttemptSummary[];
+    upstreamModel?: string; retryAfterSec?: number; upstreamAttempts?: number; attempts?: RouteAttemptSummary[]; reason?: string;
   },
 ): void {
   if (!opts?.upstreamAttempts) {
@@ -106,5 +110,5 @@ export function sendGroupError(
     ...(opts?.upstreamModel ? { upstreamModel: opts.upstreamModel } : {}),
     ...(opts?.upstreamAttempts ? { attemptCount: opts.upstreamAttempts, failoverUsed: opts.upstreamAttempts > 1 } : {}),
   });
-  writeJsonError(ctx.res, status, code, message, { retryAfterSec: opts?.retryAfterSec, attempts: opts?.attempts });
+  writeJsonError(ctx.res, status, code, message, opts);
 }
