@@ -261,6 +261,18 @@ test("W19-F8 a successful metered Chat stream without usage makes both budgets i
   assert.deepEqual([budgetStatus.todayUsdKnown, budgetStatus.monthUsdKnown], [false, false]);
 });
 
+test("unpriced API success without usage makes both budgets incomplete", async t => {
+  const store = new UsageStore((await setup(t)).home);
+  const request = { gatewayId: "paid", model: "unlisted-model", error: false };
+  store.record({ ...request, billing: "subscription" });
+  store.record({ ...request, billing: "api", error: true });
+  assert.equal(store.summary().budgetStatus.todayUsdKnown, true);
+  store.record({ ...request, billing: "api" });
+  const { budgetStatus, totals } = store.summary();
+  await store.dispose();
+  assert.deepEqual([budgetStatus.todayUsdKnown, budgetStatus.monthUsdKnown, totals.unpricedRequests], [false, false, 0]);
+});
+
 test("W19-F8 missing usage on failed or free requests does not obscure a known zero", async t => {
   const store = new UsageStore((await setup(t)).home);
   store.record({ gatewayId: "paid", model: "gpt-5", error: true, httpStatus: 429 });

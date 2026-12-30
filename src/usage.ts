@@ -582,8 +582,8 @@ export class UsageStore {
       const item = priceBucket(b, context);
       const billable = b.billing !== "subscription";
       const { price } = item;
-      if (billable && b.date > lastMissingCostDate && missingSuccessUsage(b) && price &&
-          Math.max(price.inputPerM, price.outputPerM, price.cacheReadPerM, price.cacheWritePerM) > 0) {
+      if (billable && b.date > lastMissingCostDate && missingSuccessUsage(b) &&
+          (!price || Math.max(price.inputPerM, price.outputPerM, price.cacheReadPerM, price.cacheWritePerM) > 0)) {
         lastMissingCostDate = b.date;
       }
       if (b.date === dayKey) today.add(item, billable);

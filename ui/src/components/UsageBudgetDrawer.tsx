@@ -6,7 +6,7 @@ import {
   Field,
   fmtBudgetUsd,
   fmtCompactTokens,
-  fmtUsd,
+  fmtProjectedBudgetUsd,
   LightDialog,
   Notice,
   focusFormField,
@@ -220,10 +220,21 @@ export function UsageBudgetDrawer({ open, status, onClose, onSaved }: UsageBudge
             <div>
               <span className="sp-meta">{gt("gate.budget.monthUsed")}</span>
               <strong className="sp-mono">
-                {gt("gate.budget.projectedArrow", {
-                  month: fmtBudgetUsd(status.monthUsd, status.monthUnpricedRequests, status.monthUsdKnown),
-                  proj: fmtUsd(status.projectedMonthUsd),
-                })}
+                {(() => {
+                  const month = fmtBudgetUsd(
+                    status.monthUsd,
+                    status.monthUnpricedRequests,
+                    status.monthUsdKnown,
+                  );
+                  const proj = fmtProjectedBudgetUsd(
+                    status.projectedMonthUsd,
+                    status.monthUnpricedRequests,
+                    status.monthUsdKnown,
+                  );
+                  return proj === null
+                    ? gt("gate.budget.projectedIncomplete", { month })
+                    : gt("gate.budget.projectedArrow", { month, proj });
+                })()}
               </strong>
             </div>
           </div>
