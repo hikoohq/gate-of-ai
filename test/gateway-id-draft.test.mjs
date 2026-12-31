@@ -450,3 +450,49 @@ test("W18-D5-06: isLocalAdapterDraftDirty tracks unsaved edits and returns clean
   assert.equal(isLocalAdapterDraftDirty(edited, base), true);
   assert.equal(isLocalAdapterDraftDirty({ ...edited, name: "Corp GW" }, base), false);
 });
+
+test("D4-03: HTTP 200 rejected-key error reports auth failure in zh/en without blaming unreachable or valid key", () => {
+  const prevLocale = i18n.get();
+  const payload = {
+    latencyMs: 38,
+    testedUrl: "https://api.example.com/v1/chat/completions",
+    endpointReachable: true,
+    ok: false,
+    httpStatus: 200,
+    authVerified: false,
+    authRejected: true,
+    errorCode: "GATEWAY_AUTH_ERROR",
+    error: "接口端点可达，但供应商拒绝了当前 API Key，请核对密钥。",
+  };
+  try {
+    i18n.set("zh-CN");
+    const zhSummary = formatTestResultSummary(payload, "zh-CN");
+    assert.equal(zhSummary.tone, "error");
+    assert.match(zhSummary.title, /密钥无效或被拒绝/);
+    assert.doesNotMatch(zhSummary.title, /密钥有效/);
+    assert.equal(formatProbeFailureSummary(payload).badge, "密钥被拒");
+
+    i18n.set("en");
+    const enSummary = formatTestResultSummary(payload, "en");
+    assert.equal(enSummary.tone, "error");
+    assert.match(enSummary.title, /API Key Rejected/);
+    assert.match(enSummary.text, /rejected the current API key/i);
+    assert.equal(formatProbeFailureSummary(payload).badge, "Auth Rejected");
+
+    // Boundary: GATEWAY_AUTH_ERROR without explicit authRejected still classifies as auth failure;
+    // non-auth HTTP 200 business error does not blame API key.
+    i18n.set("zh-CN");
+    assert.match(
+      formatTestResultSummary({ ...payload, authRejected: undefined }, "zh-CN").title,
+      /密钥无效或被拒绝/,
+    );
+    const bizErr = formatTestResultSummary(
+      { ...payload, authRejected: undefined, errorCode: "GATEWAY_INVALID_RESPONSE", error: "测试未通过，供应商返回了业务错误。请核对网关配置和模型。" },
+      "zh-CN",
+    );
+    assert.equal(bizErr.tone, "error");
+    assert.doesNotMatch(bizErr.title, /密钥无效|被拒绝|密钥有效/);
+  } finally {
+    i18n.set(prevLocale);
+  }
+});

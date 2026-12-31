@@ -26,10 +26,20 @@ export function formatProbeFailureSummary(input: {
   const raw = error?.trim() ?? "";
   const hasCleanZh = zh && /[\u4e00-\u9fff]/.test(raw) && !RAW_CODE_RE.test(raw);
 
-  if (httpStatus === 401 || httpStatus === 403) {
+  const isAuthFailure =
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    authRejected === true ||
+    errorCode === "GATEWAY_AUTH_ERROR" ||
+    errorCode === "GATEWAY_AUTH_FAILED" ||
+    errorCode === "UPSTREAM_AUTH_ERROR";
+
+  if (isAuthFailure) {
     if (authRejected === false) {
       return {
-        badge: zh ? `需要鉴权 (${httpStatus})` : `Auth Required (${httpStatus})`,
+        badge: httpStatus
+          ? (zh ? `需要鉴权 (${httpStatus})` : `Auth Required (${httpStatus})`)
+          : (zh ? "需要鉴权" : "Auth Required"),
         message: hasCleanZh
           ? raw
           : zh
@@ -38,7 +48,11 @@ export function formatProbeFailureSummary(input: {
       };
     }
     return {
-      badge: zh ? "密钥被拒" : `Auth (${httpStatus})`,
+      badge: zh
+        ? "密钥被拒"
+        : httpStatus === 401 || httpStatus === 403
+          ? `Auth (${httpStatus})`
+          : "Auth Rejected",
       message: hasCleanZh
         ? raw
         : zh
@@ -139,7 +153,11 @@ export function isAuthRejectedReachable(r: {
   if (r.ok) return false;
   if (r.authRejected === true) return true;
   if (r.authRejected === false) return false;
-  return r.errorCode === "GATEWAY_AUTH_FAILED" || r.errorCode === "UPSTREAM_AUTH_ERROR";
+  return (
+    r.errorCode === "GATEWAY_AUTH_ERROR" ||
+    r.errorCode === "GATEWAY_AUTH_FAILED" ||
+    r.errorCode === "UPSTREAM_AUTH_ERROR"
+  );
 }
 
 export function formatTestResultSummary(
