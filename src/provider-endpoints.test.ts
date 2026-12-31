@@ -158,6 +158,21 @@ test("gateway tests distinguish rejected keys from HTTP, response and no-auth ou
   assert.deepEqual([groupRejection.authRejected, groupRejection.groupResults?.[0].authRejected], [true, true]);
 });
 
+test("HTTP 200 API errors cannot verify a key", async t => {
+  let error: { message: string } | null = { message: "Invalid API key" };
+  const origin = await http(t, (_req, res) => json(res, { error }));
+  const gateway = validateGateway("draft", provider(origin + "/v1", { authMode: "api-key" }));
+  assert.ok(isProviderGateway(gateway));
+  const probe = () => probeUpstream(gateway, apiKey);
+  assert.partialDeepStrictEqual(await probe(), { httpStatus: 200, ok: false, endpointReachable: true,
+    authVerified: false, authRejected: true, errorCode: "GATEWAY_AUTH_ERROR" });
+  error = { message: "Model unavailable" };
+  const failed = await probe();
+  assert.deepEqual([failed.ok, failed.authVerified, failed.authRejected], [false, false, undefined]);
+  error = null;
+  assert.partialDeepStrictEqual(await probe(), { ok: true, authVerified: true });
+});
+
 test("gateway probe timeouts keep credential verification unknown", async t => {
   let received!: () => void;
   const requestSeen = new Promise<void>(resolve => { received = resolve; });

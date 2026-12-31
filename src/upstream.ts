@@ -501,25 +501,31 @@ function gatewayForRequestHeaders(gateway: ProviderGateway, plan?: AdapterReques
   return gateway;
 }
 
-function isValidProbeApiResponse(
+function probeApiResponse(
   response: UpstreamHttpResponse, body: { text: string; truncated: boolean }, requireChatCompletion = false,
-): boolean {
+): "valid" | "invalid" | "auth-error" | "api-error" {
   const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
   if (contentType && (contentType.includes("text/html") || contentType.includes("xhtml") || contentType.startsWith("image/"))) {
-    return false;
+    return "invalid";
   }
   const trimmed = body.text.trim();
-  if (!trimmed) return false;
-  if (body.truncated) return !requireChatCompletion && contentType.includes("json") && trimmed.startsWith("{");
+  if (!trimmed) return "invalid";
+  if (body.truncated) return !requireChatCompletion && contentType.includes("json") && trimmed.startsWith("{") ? "valid" : "invalid";
   try {
     const parsed = JSON.parse(trimmed);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "invalid";
+    if (parsed.error) {
+      const error = parsed.error;
+      const fields = [error.code, error.type, error.message, error];
+      return fields.some(value => typeof value === "string" &&
+        /\b(?:(?:invalid|incorrect|expired)[ _-]?api[ _-]?key|authentication_error)\b/i.test(value)) ? "auth-error" : "api-error";
+    }
     return !requireChatCompletion || (Array.isArray(parsed.choices) && parsed.choices.some(
       (choice: { message?: { role?: unknown; content?: unknown } } | null) =>
         choice?.message?.role === "assistant" && typeof choice.message.content === "string",
-    ));
+    )) ? "valid" : "invalid";
   } catch {
-    return false;
+    return "invalid";
   }
 }
 
@@ -601,8 +607,11 @@ async function checkProviderKey(
       const classified = await adapter.classifyError(gateway, response.status, response.headers, body.text);
       if (isAuthStatus(response.status) && classified.kind === "auth_error")
         return { status: response.status, verified: false };
-      if (response.status === 200 && classified.kind !== "auth_error" && isValidProbeApiResponse(response, body))
-        return { status: response.status, verified: true };
+      if (response.status === 200) {
+        const outcome = probeApiResponse(response, body);
+        if (outcome === "auth-error") return { status: response.status, verified: false };
+        if (outcome === "valid" && classified.kind !== "auth_error") return { status: response.status, verified: true };
+      }
     })();
     shared.set(requestKey, check);
   }
@@ -698,7 +707,14 @@ export async function probeUpstream(
         if (modelUsed === undefined && fail.authRejected) verificationMode = "models-auth";
         return result(false, fail.code, fail.message, fail.authRejected);
       }
-      if (!isValidProbeApiResponse(response, probeBody, requireChatCompletion)) {
+      const outcome = probeApiResponse(response, probeBody, requireChatCompletion);
+      if (outcome === "auth-error" && sentCredential) {
+        if (modelUsed === undefined) verificationMode = "models-auth";
+        return result(false, UPSTREAM_AUTH_ERROR, rejectedKeyMessage, true);
+      }
+      if (outcome === "api-error" || outcome === "auth-error")
+        return result(false, UPSTREAM_INVALID_RESPONSE, "测试未通过，供应商返回了业务错误。请核对网关配置和模型。");
+      if (outcome === "invalid") {
         return result(
           false,
           UPSTREAM_INVALID_RESPONSE,
