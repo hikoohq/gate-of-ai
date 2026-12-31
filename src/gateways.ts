@@ -478,12 +478,13 @@ export class Gateways {
       [gateway.id, await this.checkSubscriptionStatus(gateway, byId.get(gateway.id))] as const)));
   }
 
-  async readyProviderIds(providers: readonly ProviderGateway[]): Promise<Set<string>> {
+  async readyProviderIds(providers: readonly ProviderGateway[], verifyDestination = false): Promise<Set<string>> {
     const statusById = await this.credentialStatuses(providers);
     return new Set(providers.filter((target) => {
       const st = statusById.get(target.id);
       return target.authMode === "subscription" ? st?.subscriptionAuthorized === true
-        : target.authMode === "none" || st?.apiKeyConfigured === true;
+        : target.authMode === "none" || (st?.apiKeyConfigured === true &&
+          (!verifyDestination || st.confirmedDigest === gatewayDestinationDigest(target)));
     }).map(({ id }) => id));
   }
 
@@ -774,8 +775,8 @@ export class Gateways {
           { code: "GATEWAY_IN_USE", referencedBy: refs },
         );
       }
-      await revoke();
       this.advanceQuotaGeneration(id);
+      await revoke();
       if (await this.readManagementKey(id)) await this.setManagementKey(id);
       await this.settings.forgetProviderProxyAuth(id);
       await this.core("gateway.forget", { gatewayId: id });

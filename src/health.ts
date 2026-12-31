@@ -40,7 +40,6 @@ export class HealthTracker {
   private periodicQuotaHealth(gatewayId: string, now: number): GatewayProviderHealth | undefined {
     const entry = this.periodicQuota.get(gatewayId);
     if (entry && now < entry.resetsAt) return entry.health;
-    if (entry) this.periodicQuota.delete(gatewayId);
   }
 
   get(gatewayId: string, now = Date.now()): GatewayProviderHealth {

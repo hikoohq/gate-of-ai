@@ -1,5 +1,5 @@
 import type { IncomingHttpHeaders, ServerResponse } from "node:http";
-import { PassThrough, Readable, type Transform } from "node:stream";
+import { PassThrough, Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isVortexError, type GatewayRemoteModel, type ProviderErrorClassification } from "@hikoo-core/ai-law-contracts";
 import { effectiveGatewayAuth, type GatewayProtocol, type ProviderGateway } from "@hikoo-core/ai-scroll-spec";
@@ -264,6 +264,7 @@ export async function relayModelResponse(
     captureTool?: CaptureToolContext;
     expectedChoices?: number;
     startedAt: number; onTtft?: (ms: number) => void;
+    onResponseStart?: () => void;
   },
 ): Promise<{ usage?: ExtractedUsage; errorCode?: string; ttftMs?: number }> {
   const { protocol, authMode } = gateway;
@@ -283,6 +284,20 @@ export async function relayModelResponse(
     headers.delete("content-md5");
   }
   const outgoing = clientProtocol ? { ...upstream, headers } : upstream;
+  let accepted = false;
+  let pendingLink: (() => void) | undefined;
+  const accept = () => {
+    if (accepted || clientSignal.aborted) return;
+    accepted = true;
+    options.onResponseStart?.();
+    pendingLink?.();
+    pendingLink = undefined;
+  };
+  const remember = (callback: ((id: string) => void) | undefined, id: string) => {
+    if (!callback || clientSignal.aborted) return;
+    if (accepted) callback(id);
+    else pendingLink = () => callback(id);
+  };
   const endBridgedJson = (body: unknown, status = upstream.status) => {
     copyUpstreamHeaders(outgoing, res, secrets);
     res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
@@ -290,7 +305,7 @@ export async function relayModelResponse(
   };
   const rememberBridged = (body: Record<string, unknown>) => {
     if (clientProtocol === "openai-responses" && typeof body.id === "string" && redactSecrets(body.id, secrets ?? []) === body.id) {
-      options.rememberBridgedResponseId?.(body.id);
+      remember(options.rememberBridgedResponseId, body.id);
     }
   };
   if (authMode === "subscription" && secrets && !options.stream && !contentType.includes("application/json")) {
@@ -313,17 +328,23 @@ export async function relayModelResponse(
     }
     if (clientProtocol) {
       const translated = translateJsonResponse(protocol, clientProtocol, response, options.logicalModel, options.captureTool);
-      rememberBridged(translated);
+      if (!response.error) {
+        accept();
+        rememberBridged(translated);
+      }
       endBridgedJson(translated);
     } else {
+      if (!response.error) {
+        accept();
+        if (typeof response.id === "string" && redactSecrets(response.id, secrets) === response.id) {
+          remember(options.rememberResponseId, response.id);
+        }
+      }
       copyUpstreamHeaders(upstream, res, secrets);
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(redactSecrets(JSON.stringify(response), secrets));
     }
-    if (!clientProtocol && typeof response.id === "string" && redactSecrets(response.id, secrets) === response.id) {
-      options.rememberResponseId?.(response.id);
-    }
-    return { usage: readUsage(protocol, response.usage) };
+    return { usage: readUsage(protocol, response.usage), ...(response.error ? { errorCode: UPSTREAM_STREAM_FAILED } : {}) };
   }
 
   if (clientProtocol && !contentType.includes("text/event-stream")) {
@@ -348,7 +369,10 @@ export async function relayModelResponse(
       return { errorCode: UPSTREAM_INVALID_RESPONSE };
     }
     const translated = translateJsonResponse(protocol, clientProtocol, response, options.logicalModel, options.captureTool);
-    rememberBridged(translated);
+    if (!response.error) {
+      accept();
+      rememberBridged(translated);
+    }
     endBridgedJson(translated);
     return { usage: readUsage(protocol, response.usage), ...(response.error ? { errorCode: UPSTREAM_STREAM_FAILED } : {}) };
   }
@@ -357,14 +381,29 @@ export async function relayModelResponse(
   const peeks = [usage.transform];
   if (secrets) peeks.push(createSecretRedactor(secrets));
   if (protocol === "openai-responses" && options.rememberResponseId) {
-    peeks.push(createResponsesAffinityPeek(contentType, options.rememberResponseId));
+    peeks.push(createResponsesAffinityPeek(contentType, id => remember(options.rememberResponseId, id)));
   }
   const bridge = clientProtocol ? createSseBridgeTransform(protocol, clientProtocol, options.logicalModel, options.captureTool) : undefined;
   if (bridge) {
     peeks.push(bridge);
     if (clientProtocol === "openai-responses" && options.rememberBridgedResponseId) {
-      peeks.push(createResponsesAffinityPeek("text/event-stream", options.rememberBridgedResponseId));
+      peeks.push(createResponsesAffinityPeek("text/event-stream", id => remember(options.rememberBridgedResponseId, id)));
     }
+  }
+  if (options.onResponseStart || options.rememberResponseId || options.rememberBridgedResponseId) {
+    const acceptObservedResponse = () => {
+      if (usage.hasAcceptedResponse() && !bridge?.hasProtocolError()) accept();
+    };
+    peeks.push(new Transform({
+      transform(chunk, _encoding, done) {
+        acceptObservedResponse();
+        done(null, chunk);
+      },
+      flush(done) {
+        acceptObservedResponse();
+        done();
+      },
+    }));
   }
   await relaySuccessResponse(outgoing, res, clientSignal, peeks, secrets, options.waitForBody);
   const missingTerminal = contentType.includes("text/event-stream") && !usage.hasTerminalEvent();

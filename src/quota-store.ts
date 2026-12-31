@@ -17,6 +17,7 @@ const quotaAmount = z.number().finite().nonnegative();
 const quotaReset = z.string().refine(isIsoTimestamp);
 const quotaWindow = z.object({
   key: z.string().trim().min(1),
+  status: z.enum(["low", "exhausted"]).optional(),
   usedPercent: quotaAmount.max(100).optional(),
   remaining: quotaAmount.optional(),
   limit: quotaAmount.optional(),
@@ -30,6 +31,9 @@ export const quotaValuesSchema = z.object({
   state: z.enum(["ok", "low", "exhausted", "unknown", "unsupported"]),
   planLabel: z.string().trim().min(1).max(64).optional().catch(undefined),
   subscriptionExpiresAt: z.string().refine(isSubscriptionTimestamp).optional().catch(undefined),
+  paidCreditsAvailable: z.literal(true).optional().catch(undefined),
+  paidCreditsFallback: z.boolean().optional(),
+  spendControlReached: z.boolean().optional(),
   unit: quotaUnit.optional(),
   remaining: quotaAmount.optional(),
   limit: quotaAmount.optional(),

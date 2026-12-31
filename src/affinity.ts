@@ -1,6 +1,5 @@
 import { Transform } from "node:stream";
 
-const AFFINITY_MAX_ENTRIES = 500;
 const PEEK_BYTE_LIMIT = 32 * 1024;
 
 /**
@@ -112,6 +111,7 @@ function extractSseResponseId(rawData: string): string | undefined {
   if (!trimmed || trimmed === "[DONE]") return undefined;
   try {
     const parsed = JSON.parse(trimmed) as { type?: unknown; id?: unknown; response?: { id?: unknown } };
+    if (parsed?.type === "response.failed" || parsed?.type === "error") return undefined;
     if (typeof parsed?.response?.id === "string" && parsed.response.id.trim()) {
       return parsed.response.id.trim();
     }
@@ -121,13 +121,15 @@ function extractSseResponseId(rawData: string): string | undefined {
     return undefined;
   } catch {
     // Handle truncated >32 KiB SSE event lines: locate nested "response": { ... "id": "..." }.
+    const type = extractTopLevelJsonStringField(trimmed, "type");
+    if (type === "response.failed" || type === "error") return undefined;
     const marker = /"response"\s*:\s*\{/.exec(trimmed);
     if (marker) {
       const nestedStart = marker.index + marker[0].length - 1;
       const nestedId = extractTopLevelJsonStringField(trimmed.slice(nestedStart), "id");
       if (nestedId?.trim()) return nestedId.trim();
     }
-    if (extractTopLevelJsonStringField(trimmed, "type") === "response.created") {
+    if (type === "response.created") {
       const topId = extractTopLevelJsonStringField(trimmed, "id");
       if (topId?.trim()) return topId.trim();
     }
@@ -214,39 +216,4 @@ export function createResponsesAffinityPeek(contentType: string, onResponseId: (
       cb();
     },
   });
-}
-
-const BRIDGED_RESPONSE_SENTINEL = "\0bridged";
-
-export class ResponseAffinityStore {
-  private readonly entries = new Map<string, string>();
-
-  get(groupId: string, previousResponseId: string): string | undefined {
-    const value = this.entries.get(`${groupId}\0${previousResponseId}`);
-    return value === BRIDGED_RESPONSE_SENTINEL ? undefined : value;
-  }
-
-  isBridged(groupId: string, previousResponseId: string): boolean {
-    return this.entries.get(`${groupId}\0${previousResponseId}`) === BRIDGED_RESPONSE_SENTINEL;
-  }
-
-  markBridged(groupId: string, responseId: string): void {
-    this.set(groupId, responseId, BRIDGED_RESPONSE_SENTINEL);
-  }
-
-  set(groupId: string, responseId: string, targetGatewayId: string): void {
-    const key = `${groupId}\0${responseId}`;
-    if (!this.entries.has(key) && this.entries.size >= AFFINITY_MAX_ENTRIES) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest !== undefined) this.entries.delete(oldest);
-    }
-    this.entries.set(key, targetGatewayId);
-  }
-
-  clearGroup(groupId: string): void {
-    const prefix = `${groupId}\0`;
-    for (const key of this.entries.keys()) {
-      if (key.startsWith(prefix)) this.entries.delete(key);
-    }
-  }
 }

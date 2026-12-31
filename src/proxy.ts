@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { dirname, join } from "node:path";
 import {
   failedPrecondition, forbidden, invalidArgument, isVortexError, notFound, unauthorized, unavailable,
   type HarnessModelEndpoint, type VortexErrorCode,
@@ -15,15 +16,22 @@ import { readJsonFile, SerialQueue, writeJsonAtomic } from "@hikoo-core/ai-tide-
 import { proxyCredentialSecrets } from "@hikoo-core/ai-tide-core/net";
 import { redactSecrets } from "./adapter-http.js";
 import type { AdapterRegistry } from "./adapters.js";
-import { executeRouteAttempt, SAME_ROUTE_RETRY_DELAY_MS } from "./attempt.js";
+import { executeRouteAttempt, prepareResponseRoute, SAME_ROUTE_RETRY_DELAY_MS } from "./attempt.js";
 import { PLUGIN_ID, type GatewayDiagnosticEntry, type GatewayRuntimeStatus } from "./contract.js";
 import { matchesToken, type ExportKeys } from "./export-keys.js";
 import type { Gateways } from "./gateways.js";
 import { collectGroupModelIds, defaultVirtualModel, deriveGroupProtocol, groupModelLimits, providerModelLimits } from "./groups.js";
 import type { HealthTracker } from "./health.js";
+import { normalizeThresholdPolicy, thresholdRouteError, type GatewayThresholdPolicy } from "./lease-policy.js";
+import { assessRouteQuota } from "./pool-quota.js";
 import { ToolHistory } from "./protocol-tool-history.js";
 import type { QuotaTracker } from "./quota.js";
 import { GatewayRouter } from "./router.js";
+import { writeJsonError } from "./router-helpers.js";
+import {
+  cacheTtl, explicitSession, RESPONSE_CONTEXT_UNAVAILABLE, responseContextMessage, responseKey, responseParent,
+  SessionAffinityStore, sessionKey,
+} from "./session-affinity.js";
 import { DEFAULT_LISTEN_PORT, listenPortSchema, type SettingsStore } from "./settings.js";
 import { relayErrorResponse, selectModel, UPSTREAM_UNAVAILABLE } from "./upstream.js";
 import type { UsageAttribution, UsageRecordInput, UsageStore } from "./usage.js";
@@ -53,6 +61,9 @@ interface Lease {
   token: string;
   attribution: UsageAttribution;
   server: Server;
+  lockedModelId?: string;
+  sessionAffinityKey?: string;
+  thresholdPolicy: GatewayThresholdPolicy;
 }
 
 interface Access {
@@ -60,6 +71,9 @@ interface Access {
   protocol?: GatewayProtocol;
   token: string;
   attribution: UsageAttribution;
+  lockedModelId?: string;
+  sessionAffinityKey?: string;
+  policy?(): GatewayThresholdPolicy;
   active(): boolean;
   used?(): void;
 }
@@ -118,6 +132,7 @@ export class GatewayProxy {
   private readonly loopbackProbes = new Map<string, LoopbackProbe>();
   private readonly diagnostics: GatewayDiagnosticEntry[] = [];
   private readonly router: GatewayRouter;
+  private readonly affinity: SessionAffinityStore;
   private readonly toolHistory = new ToolHistory();
   private readonly sameRouteRetryDelayMs: number;
   private port = 0;
@@ -130,17 +145,20 @@ export class GatewayProxy {
     private readonly health: HealthTracker,
     private readonly settings: SettingsStore,
     private readonly usage: UsageStore,
-    private readonly quota: Pick<QuotaTracker, "observeHeaders" | "onInferenceSuccess" | "setCatalog" | "smartResetRank">,
+    private readonly quota: Pick<QuotaTracker,
+      "observeHeaders" | "onInferenceSuccess" | "setCatalog" | "smartResetRank" | "peekProviderSnapshot" | "peekRouteQuota">,
     private readonly keys: ExportKeys,
     private readonly portFile: string,
-    options?: { sameRouteRetryDelayMs?: number },
+    options?: { sameRouteRetryDelayMs?: number; onAffinityPersistenceError?: () => void },
   ) {
     this.sameRouteRetryDelayMs = options?.sameRouteRetryDelayMs ?? SAME_ROUTE_RETRY_DELAY_MS;
-    this.router = new GatewayRouter(gateways, adapters, health, usage, quota, this.toolHistory,
+    this.affinity = new SessionAffinityStore(join(dirname(portFile), "session-affinity.json"), options?.onAffinityPersistenceError ?? (() => {}));
+    this.router = new GatewayRouter(gateways, adapters, health, usage, quota, this.toolHistory, this.affinity,
       { sameRouteRetryDelayMs: this.sameRouteRetryDelayMs });
   }
 
   async start(): Promise<void> {
+    await this.affinity.load();
     const settings = await readJsonFile<{ listenPort?: number }>(this.portFile);
     this.configuredPort = listenPortSchema.parse(settings?.listenPort ?? DEFAULT_LISTEN_PORT);
     this.server = await this.listen(this.configuredPort).catch((error: NodeJS.ErrnoException) => {
@@ -219,9 +237,14 @@ export class GatewayProxy {
     if (this.diagnostics.length > 50) this.diagnostics.shift();
   }
 
-  issueEndpoint(params: UsageAttribution & { gatewayId: string; targetId: string; protocol?: GatewayProtocol }): Promise<{ leaseId: string; endpoint: HarnessModelEndpoint }> {
-    const { gatewayId: id, protocol: requestedProtocol, ...attribution } = params;
+  issueEndpoint(params: UsageAttribution & {
+    gatewayId: string; targetId: string; protocol?: GatewayProtocol; lockedModelId?: string; sessionAffinityKey?: string; thresholdPolicy?: unknown;
+  }): Promise<{ leaseId: string; endpoint: HarnessModelEndpoint; executionContext: GatewayThresholdPolicy["mode"] }> {
+    const { gatewayId: id, protocol: requestedProtocol, lockedModelId: modelLock, sessionAffinityKey, thresholdPolicy: input, ...attribution } = params;
     return this.gateways.serial(id, async () => {
+      const thresholdPolicy = normalizeThresholdPolicy(input);
+      const lockedModelId = modelLock?.trim();
+      if (lockedModelId === "" || lockedModelId === "*") throw invalidArgument("请选择网关公开的具体模型。");
       const { gateway } = await this.gateways.authorized(id);
       let protocol: GatewayProtocol;
       let models: HarnessModelEndpoint["models"];
@@ -242,16 +265,26 @@ export class GatewayProxy {
         models = (gateway.endpoints ? collectProviderModels(gateway) : gateway.models)
           ?.map(({ id }) => ({ id, ...providerModelLimits(gateway, id, protocol) }));
       }
+      if (lockedModelId !== undefined) {
+        let model = models?.find(entry => entry.id === lockedModelId);
+        if (!model && !isGatewayGroup(gateway) && collectProviderModels(gateway).some(entry => entry.id === lockedModelId)) {
+          model = { id: lockedModelId, ...providerModelLimits(gateway, lockedModelId, protocol) };
+        }
+        if (!model) throw invalidArgument("所选模型未在此网关中公开。");
+        defaultModelId = lockedModelId;
+        models = [model];
+      }
 
       const server = this.server;
       if (!server?.listening) throw unavailable("The local gateway is not listening.");
 
       const leaseId = randomUUID();
       const token = "hikoo-gw-" + randomBytes(24).toString("hex");
-      this.leases.set(leaseId, { gatewayId: id, protocol, token, attribution, server });
+      this.leases.set(leaseId, { gatewayId: id, protocol, token, attribution, server, lockedModelId, sessionAffinityKey, thresholdPolicy });
       const version = protocol === "anthropic-messages" ? "" : "/v1";
       return {
         leaseId,
+        executionContext: thresholdPolicy.mode,
         endpoint: {
           providerId: PLUGIN_ID,
           protocol,
@@ -264,6 +297,25 @@ export class GatewayProxy {
     });
   }
 
+  updateLeasePolicy(updates: readonly { leaseId: string; thresholdPolicy?: unknown }[]): { updated: string[]; ignored: string[] } {
+    const normalized = updates.map(({ leaseId, thresholdPolicy }) => ({ leaseId, policy: normalizeThresholdPolicy(thresholdPolicy) }));
+    const updated: string[] = [], ignored: string[] = [];
+    for (const { leaseId, policy } of normalized) {
+      const lease = this.leases.get(leaseId);
+      if (lease) {
+        lease.thresholdPolicy = policy;
+        updated.push(leaseId);
+      } else {
+        ignored.push(leaseId);
+      }
+    }
+    return { updated, ignored };
+  }
+
+  evaluatePoolEntries(...args: Parameters<GatewayRouter["evaluatePoolEntries"]>) {
+    return this.router.evaluatePoolEntries(...args);
+  }
+
   revokeEndpoint(leaseId: string): boolean {
     const lease = this.leases.get(leaseId);
     if (!lease) return false;
@@ -272,9 +324,9 @@ export class GatewayProxy {
     return true;
   }
 
-  revokeGateway(id: string): void {
+  revokeGateway(id: string): Promise<void> {
     for (const [leaseId, lease] of this.leases) if (lease.gatewayId === id) this.revokeEndpoint(leaseId);
-    this.router.clearGroupState(id);
+    return this.router.clearGroupState(id);
   }
 
   async dispose(): Promise<void> {
@@ -286,6 +338,7 @@ export class GatewayProxy {
         server.close(() => resolve());
         server.closeAllConnections();
       })));
+      await this.affinity.flush();
     });
   }
 
@@ -326,7 +379,7 @@ export class GatewayProxy {
       const candidate = Buffer.from(token);
       if (id) for (const [leaseId, lease] of this.leases) {
         if (lease.server === server && lease.gatewayId === id && matchesToken(candidate, lease.token))
-          return { ...lease, active: () => this.leases.has(leaseId) };
+          return { ...lease, policy: () => lease.thresholdPolicy, active: () => this.leases.has(leaseId) };
       }
       if (server === this.server) {
         const key = await this.keys.authenticate(token);
@@ -356,9 +409,11 @@ export class GatewayProxy {
     }
     if (!access.active()) throw unauthorized("The local gateway token was revoked.");
     access.used?.();
+    const lockedModelId = access.lockedModelId;
     json(res, 200, {
       object: "list",
-      data: (access.protocol ? ids : [...new Set(ids)].sort()).map(id => ({ id, object: "model", created: 0, owned_by: PLUGIN_ID })),
+      data: lockedModelId !== undefined ? (ids.includes(lockedModelId) ? [{ id: lockedModelId }] : [])
+        : (access.protocol ? ids : [...new Set(ids)].sort()).map(id => ({ id, object: "model", created: 0, owned_by: PLUGIN_ID })),
     });
   }
 
@@ -412,7 +467,19 @@ export class GatewayProxy {
         throw invalidArgument("The request route requires a different model protocol.", { code: "PROTOCOL_MISMATCH" });
       }
 
-      const { raw, body } = await requestBody(req);
+      let { raw, body } = await requestBody(req);
+      const lockedModelId = access.lockedModelId;
+      if (lockedModelId !== undefined) {
+        const model = body.model;
+        const trimmed = typeof model === "string" ? model.trim() : model;
+        if (trimmed !== undefined && trimmed !== "" && trimmed !== lockedModelId) {
+          throw invalidArgument(`当前网关端点已锁定模型「${lockedModelId}」，不允许调用其他模型。`, { code: "GATEWAY_LEASE_MODEL_LOCKED" });
+        }
+        if (model !== lockedModelId) {
+          body.model = lockedModelId;
+          raw = JSON.stringify(body);
+        }
+      }
       const { gateway: savedGateway, apiKey, proxy, refreshAccessToken, generation } = await this.gateways.serial(id, async () => {
         if (!access.active()) throw unauthorized("The local gateway token was revoked.");
         const authorized = await this.gateways.authorized(id);
@@ -459,6 +526,9 @@ export class GatewayProxy {
           attribution,
           startedAt: started,
           isLeaseActive: access.active,
+          policy: access.policy ?? normalizeThresholdPolicy,
+          lockedModelId,
+          sessionAffinityKey: access.sessionAffinityKey,
           clientSignal: clientController.signal,
           recordDiagnostic: (entry) => {
             probeDiagnostic = { ...entry, ts: new Date().toISOString(), latencyMs: Math.round(performance.now() - started) };
@@ -469,6 +539,10 @@ export class GatewayProxy {
       }
 
       const requestedModel = typeof body.model === "string" ? body.model : undefined;
+      if (lockedModelId !== undefined && !collectProviderModels(savedGateway).some(model => model.id === lockedModelId)) {
+        failure(res, 404, "GATEWAY_MODEL_NOT_SUPPORTED", "租约锁定的模型已不在该网关中公开。");
+        return;
+      }
       const { endpoint } = resolveProviderModelEndpoint(savedGateway, requestedModel, protocol);
       const gateway = projectProviderEndpoint(savedGateway, endpoint.protocol);
       activeGatewayId = id;
@@ -478,7 +552,43 @@ export class GatewayProxy {
       secrets.push(apiKey, ...proxyCredentialSecrets(proxy));
       const model = body.model === undefined || typeof body.model === "string" ? selectModel(gateway, requestedModel) : undefined;
       claimProbe(model?.logicalModel);
-      const forcedProbe = this.health.evaluateRoute(id).state !== "healthy";
+      const previousResponseId = responseParent(protocol, body);
+      const explicit = protocol === "openai-responses" ? explicitSession(req, body) : undefined;
+      const chain = protocol === "openai-responses"
+        ? this.affinity.chain(id, previousResponseId, model?.logicalModel, access.sessionAffinityKey, explicit, undefined, access.token)
+        : undefined;
+      const responseRoute = prepareResponseRoute(chain, gateway, protocol, url.search, model?.upstreamModel, quotaCurrent);
+      const anchor = chain && access.sessionAffinityKey !== undefined ? sessionKey(model?.logicalModel, access.sessionAffinityKey) : undefined;
+      const affinityKey = explicit === undefined ? anchor : sessionKey(model?.logicalModel, explicit);
+      const binding = this.affinity.hotBinding(id, affinityKey);
+      const invalidParent = responseRoute !== undefined && !responseRoute.valid();
+      if (invalidParent && (chain?.findParent() || !this.affinity.hotBinding(id, anchor ?? affinityKey))) {
+        failure(res, 400, RESPONSE_CONTEXT_UNAVAILABLE, responseContextMessage);
+        return;
+      }
+      const now = Date.now();
+      const decision = this.health.evaluateRoute(id, now, model?.upstreamModel);
+      const forcedProbe = decision.state !== "healthy";
+      const policy = access.policy?.();
+      if (policy?.enabled && policy.mode === "enforced") {
+        const snapshot = this.quota.peekRouteQuota(savedGateway, now);
+        const assessment = snapshot && assessRouteQuota(snapshot, decision, policy, now);
+        const previous = assessment?.hardReached ? previousResponseId : undefined;
+        if (assessment && (previous || (assessment.thresholdBlocked && !invalidParent))) {
+          const { status, code, message, reason } = thresholdRouteError(previous);
+          writeJsonError(res, status, code, message, { reason,
+            retryAfterSec: assessment.unblockAt === undefined ? undefined : Math.ceil((assessment.unblockAt - now) / 1_000) });
+          return;
+        }
+      }
+      if (invalidParent) {
+        failure(res, 400, RESPONSE_CONTEXT_UNAVAILABLE, responseContextMessage);
+        return;
+      }
+      const canRemember = () => !clientController.signal.aborted && access.active() && quotaCurrent();
+      const rememberResponse = (responseId: string, bridged: boolean) => {
+        if (canRemember()) responseRoute?.remember(responseId, bridged, affinityKey ?? responseKey(model?.logicalModel, responseId));
+      };
       const recordSingleDiagnostic = (entry: Omit<GatewayDiagnosticEntry, "ts" | "latencyMs">) => {
         diagnostic = { ...entry, ts: new Date().toISOString(), latencyMs: Math.round(performance.now() - started) };
         probeDiagnostic = diagnostic;
@@ -510,6 +620,15 @@ export class GatewayProxy {
         waitForBody: false,
         forcedProbe,
         sameRouteRetryDelayMs: this.sameRouteRetryDelayMs,
+        responseRoute,
+        rememberResponseId: responseRoute && (id => rememberResponse(id, false)),
+        rememberBridgedResponseId: responseRoute && (id => rememberResponse(id, true)),
+        onResponseStart: affinityKey === undefined ? undefined : () => {
+          if (canRemember()) this.affinity.bind(id, affinityKey, anchor, binding, {
+            gatewayId: id, lastTurnAtMs: Date.now(), protocol,
+            cacheTtlMs: cacheTtl(gateway, [model?.logicalModel, model?.upstreamModel], body),
+          });
+        },
         attribution,
         startedAt: started,
         adapters: this.adapters,

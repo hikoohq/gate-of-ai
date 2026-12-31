@@ -10,7 +10,7 @@ import { BUILTIN_EGRESS_PRESETS } from "./adapter-presets.js";
 import { AdapterRegistry } from "./adapters.js";
 import { GATEWAY_AUTH_CHANGED_EVENT, PLUGIN_MANIFEST, type GatewayScopedUsageSummary, type GatewayUsageBudgetConfig,
   type LocalAdapterGatewayRef, type SaveGatewayInput } from "./contract.js";
-import { PLUGIN_ERROR_REGISTRY } from "./error-registry.js";
+import { CORE_HARD_THRESHOLD_ERROR, PLUGIN_ERROR_REGISTRY } from "./error-registry.js";
 import { ExportKeys, exportKeyGroup, exportKeyName, exportKeyRef, probeIdentifier, probeModelId, probeProtocol } from "./export-keys.js";
 import { ExternalModelConfig, externalConfigList, externalConfigPreview, externalConfigRemove, externalConfigWrite } from "./external-config.js";
 import { Gateways } from "./gateways.js";
@@ -25,7 +25,7 @@ import { callGatewayCore, CORE_ID } from "./subscriptions.js";
 import { UNATTRIBUTED_USAGE, UsageLabelDirectory, UsageStore } from "./usage.js";
 import { createUsageReport, PricingStore, pricingRulesSchema } from "./usage-pricing.js";
 
-registerErrorRefs(PLUGIN_ERROR_REGISTRY);
+registerErrorRefs([...PLUGIN_ERROR_REGISTRY, CORE_HARD_THRESHOLD_ERROR]);
 
 const FORBIDDEN_MSG = "This caller is not allowed to perform the gateway operation.";
 const marketAccess = { kind: "plugin", allowPrivileges: ["market"] } as const;
@@ -187,10 +187,28 @@ const issueEndpointSchema = z.object({
   secretaryId: hikooIdSchema.optional(),
   recordId: z.string().min(1).max(256).optional(),
   workspacePath: z.string().max(4096).optional(),
+  lockedModelId: z.string().optional(),
+  sessionAffinityKey: nonEmptyStringSchema.optional(),
+  thresholdPolicy: z.unknown().optional(),
 });
 
 const revokeEndpointSchema = z.object({
   leaseId: z.string().min(1, "A leaseId is required."),
+});
+
+const leasePolicyUpdates = z.object({
+  updates: z.array(revokeEndpointSchema.extend({ thresholdPolicy: z.unknown().optional() })),
+});
+
+const poolEntriesSchema = z.object({
+  entries: z.array(z.object({
+    entryId: nonEmptyStringSchema,
+    gatewayId: hikooIdSchema,
+    lockedModelId: z.string().trim().min(1).refine(value => value !== "*", "A concrete model is required."),
+    sessionAffinityKey: nonEmptyStringSchema.optional(),
+    policy: z.unknown().optional(),
+  })),
+  nowMs: z.number().min(0).max(8_640_000_000_000_000).optional(),
 });
 
 export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number }) {
@@ -255,7 +273,10 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
   });
   const keys = new ExportKeys(join(context.dataDir, "export-keys.json"), context.host);
   gateways.setExportKeyChecker((id) => keys.list(id).keys.length > 0);
-  const proxy = new GatewayProxy(gateways, adapters, health, settings, usage, quota, keys, join(context.dataDir, "proxy-settings.json"), options);
+  const proxy = new GatewayProxy(gateways, adapters, health, settings, usage, quota, keys, join(context.dataDir, "proxy-settings.json"), {
+    ...options,
+    onAffinityPersistenceError: () => context.logger.warn("会话亲和记录读写失败。"),
+  });
   const externalConfig = new ExternalModelConfig(() => proxy.status());
   await keys.load();
   await proxy.start();
@@ -294,7 +315,7 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
   const activeWizards = new Set<string>();
   const revokeGateway = async (id: string) => {
     await keys.revoke(id);
-    proxy.revokeGateway(id);
+    await proxy.revokeGateway(id);
   };
   const deleteGateway = async ({ id }: { id: string }) => {
     const result = await gateways.delete(id, () => revokeGateway(id));
@@ -311,9 +332,12 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
     usage.summary(input, await usageContext(usageLabels.read(input?.workspaceId)));
 
   kit.onDispose(async () => {
-    await proxy.dispose();
-    adapters.dispose();
-    await Promise.all([quota.dispose(), keys.dispose(), usage.dispose()]);
+    try {
+      await proxy.dispose();
+    } finally {
+      adapters.dispose();
+      await Promise.all([quota.dispose(), keys.dispose(), usage.dispose()]);
+    }
   });
 
   const instance = {
@@ -775,6 +799,18 @@ export function createGateOfAiPlugin(options?: { sameRouteRetryDelayMs?: number 
         forbiddenMessage: FORBIDDEN_MSG,
         input: revokeEndpointSchema,
         handler: (input) => proxy.revokeEndpoint(input.leaseId),
+      }),
+      "gateway.updateLeasePolicy": rpcMethod({
+        access: { kind: "plugin", allowPlugins: [CORE_ID] },
+        forbiddenMessage: FORBIDDEN_MSG,
+        input: leasePolicyUpdates,
+        handler: ({ updates }) => proxy.updateLeasePolicy(updates),
+      }),
+      "gateways.evaluatePoolEntries": rpcMethod({
+        access: { kind: "plugin", allowPlugins: [CORE_ID] },
+        forbiddenMessage: FORBIDDEN_MSG,
+        input: poolEntriesSchema,
+        handler: ({ entries, nowMs }) => proxy.evaluatePoolEntries(entries, nowMs),
       }),
     }),
   };
