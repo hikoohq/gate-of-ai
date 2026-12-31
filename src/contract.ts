@@ -283,7 +283,7 @@ export type GatewayUsageRow = UnifiedUsageRow;
 export type GatewayUsageSeriesPoint = UnifiedUsageSeriesPoint;
 export type GatewayUsageHeatmapCell = UnifiedUsageHeatmapCell;
 export type GatewayUsageBudgetConfig = UnifiedUsageBudgetConfig;
-export type GatewayUsageBudgetStatus = UnifiedUsageBudgetStatus;
+export type GatewayUsageBudgetStatus = UnifiedUsageBudgetStatus & { dailyBurnUsdKnown?: boolean };
 
 export interface GatewayUsageSummary extends UnifiedUsageSummary {
   budgetStatus: GatewayUsageBudgetStatus;

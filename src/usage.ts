@@ -594,6 +594,7 @@ export class UsageStore {
     const budget = budgetStatus(context.budget ?? { specVersion: "1" }, now, today.totals(), month.totals(), week.totals());
     if (lastMissingCostDate === dayKey) budget.todayUsdKnown = false;
     if (lastMissingCostDate >= monthStart) budget.monthUsdKnown = false;
+    if (lastMissingCostDate >= weekStart) budget.dailyBurnUsdKnown = false;
 
     const selected: PricedBucket[] = [];
     const facetBuckets: UsageBucket[] = [];

@@ -202,7 +202,7 @@ export function budgetStatus(
   return {
     config, todayUsd, todayTokens, monthUsd, monthTokens, dailyBurnUsd, dailyBurnTokens,
     todayUnpricedRequests: today.unpricedRequests, monthUnpricedRequests: month.unpricedRequests,
-    todayUsdKnown: usdKnown(today), monthUsdKnown: usdKnown(month),
+    todayUsdKnown: usdKnown(today), monthUsdKnown: usdKnown(month), dailyBurnUsdKnown: usdKnown(week),
     projectedMonthUsd: monthUsd + dailyBurnUsd * remaining,
     projectedMonthTokens: monthTokens + dailyBurnTokens * remaining,
     dailyUsdRatio, monthlyUsdRatio, dailyTokensRatio, monthlyTokensRatio,

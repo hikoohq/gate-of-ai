@@ -143,13 +143,15 @@ export function formatUsageReport(summary: GatewayUsageSummary, format: GatewayU
   const detail = rows.map((row, i) => [i + 1, row.label, ...metrics(row),
     row.priceSource + (row.billing === "subscription" ? "（订阅折算）" : row.billing === "mixed" ? "（含订阅折算）" : "")]);
   const overall = [null, "合计", ...metrics(totals), null];
+  const spent = (value: number, known?: boolean) => known !== false ? value : value ? `已定价 ${value}（总额未知）` : "未知";
+  const burnKnown = budgetStatus.dailyBurnUsdKnown !== false;
   const budget = [
-    ["今日花费 (USD)", budgetStatus.todayUsd], ["每日预算 (USD)", budgetStatus.config.dailyUsd ?? null],
-    ["本月花费 (USD)", budgetStatus.monthUsd], ["每月预算 (USD)", budgetStatus.config.monthlyUsd ?? null],
+    ["今日花费 (USD)", spent(budgetStatus.todayUsd, budgetStatus.todayUsdKnown)], ["每日预算 (USD)", budgetStatus.config.dailyUsd ?? null],
+    ["本月花费 (USD)", spent(budgetStatus.monthUsd, budgetStatus.monthUsdKnown)], ["每月预算 (USD)", budgetStatus.config.monthlyUsd ?? null],
     ["今日 Token", budgetStatus.todayTokens], ["每日 Token 预算", budgetStatus.config.dailyTokens ?? null],
     ["本月 Token", budgetStatus.monthTokens], ["每月 Token 预算", budgetStatus.config.monthlyTokens ?? null],
-    ["日均烧速 (USD)", budgetStatus.dailyBurnUsd], ["日均烧速 (Token)", budgetStatus.dailyBurnTokens],
-    ["月末预测 (USD)", budgetStatus.projectedMonthUsd], ["月末预测 (Token)", budgetStatus.projectedMonthTokens],
+    ["日均烧速 (USD)", burnKnown ? budgetStatus.dailyBurnUsd : "未知"], ["日均烧速 (Token)", budgetStatus.dailyBurnTokens],
+    ["月末预测 (USD)", burnKnown && budgetStatus.monthUsdKnown !== false ? budgetStatus.projectedMonthUsd : "未知"], ["月末预测 (Token)", budgetStatus.projectedMonthTokens],
     ["预算状态", budgetStatus.alertLevel],
   ] as const;
   if (format === "csv") {

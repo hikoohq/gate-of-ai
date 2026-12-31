@@ -256,9 +256,15 @@ test("W19-F8 a successful metered Chat stream without usage makes both budgets i
   const { endpoint } = await app.issue(await app.save("paid", provider(origin, { authMode: "api-key", defaultModel: "gpt-5" }), { apiKey }));
   await app.call("gateway.usage.budget.save", { dailyUsd: 10 }, ui);
   assert.equal(await (await post(endpoint, { stream: true })).text(), frame);
-  const { totals, budgetStatus } = await app.call<GatewayUsageSummary>("gateway.usage.summary");
+  const summary = await app.call<GatewayUsageSummary>("gateway.usage.summary");
+  const { totals, budgetStatus } = summary;
   assert.deepEqual([totals.errors, totals.usageUnknownRequests, totals.unpricedRequests, totals.totalTokens], [0, 1, 0, null]);
   assert.deepEqual([budgetStatus.todayUsdKnown, budgetStatus.monthUsdKnown], [false, false]);
+  const markdown = formatUsageReport(summary, "markdown"), [columns, total] = formatUsageReport(summary, "csv").split("\r\n");
+  for (const label of ["今日花费", "本月花费", "日均烧速", "月末预测"]) {
+    assert.ok(markdown.includes(label + " (USD) 未知"));
+    assert.equal(total.split(",")[columns.split(",").indexOf('"' + label + ' (USD)"')], '"未知"');
+  }
 });
 
 test("unpriced API success without usage makes both budgets incomplete", async t => {
@@ -277,9 +283,10 @@ test("W19-F8 missing usage on failed or free requests does not obscure a known z
   const store = new UsageStore((await setup(t)).home);
   store.record({ gatewayId: "paid", model: "gpt-5", error: true, httpStatus: 429 });
   store.record({ gatewayId: "local", model: "qwen3", error: false, localFree: true });
-  const { budgetStatus } = store.summary();
+  const summary = store.summary(), { budgetStatus } = summary;
   await store.dispose();
   assert.deepEqual([budgetStatus.todayUsd, budgetStatus.todayUsdKnown, budgetStatus.monthUsdKnown], [0, true, true]);
+  assert.ok(formatUsageReport(summary, "markdown").includes("今日花费 (USD) 0"));
 });
 
 test("W5-22 usage-only Chat stream retains counts and records missing terminal as an error", async t => {
