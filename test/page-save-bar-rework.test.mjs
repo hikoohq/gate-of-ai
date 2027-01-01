@@ -1,4 +1,4 @@
-import { getReactProps as reactProps, withFakeDom as withSharedFakeDom } from "@hikoo-core/ai-weaver-ui/testing/dom";
+import { getReactProps as reactProps, domFixture, flushMicrotasks as flush } from "@hikoo-core/ai-weaver-ui/testing/dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -50,16 +50,7 @@ function loadBundle() {
   return cachedBundlePromise;
 }
 
-function withFakeDom(fn) {
-  return withSharedFakeDom(({ document, container, window: win }) => {
-    win.navigator = { userAgent: "node-test", platform: "MacIntel" };
-    return fn({ document, container });
-  });
-}
-
-async function flush() {
-  for (let i = 0; i < 6; i += 1) await Promise.resolve();
-}
+const withFakeDom = domFixture({ window: { navigator: { userAgent: "node-test", platform: "MacIntel" } } });
 
 function makeBridge(invokeHandler, prefOverrides = {}) {
   const prefs = { ...DEFAULT_UI_PREFERENCES, confirmBeforeSave: false, ...prefOverrides };

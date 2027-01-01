@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { build as esbuild } from "esbuild";
-import { getReactProps, installFakeDom } from "@hikoo-core/ai-weaver-ui/testing/dom";
+import { getReactProps, installFakeDom, trackMessageChannels } from "@hikoo-core/ai-weaver-ui/testing/dom";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const UI_SRC_DIR = join(TEST_DIR, "..", "ui", "src");
@@ -64,39 +64,20 @@ function loadUiBundle() {
   return bundlePromise;
 }
 
-function createFakeDom(t) {
-  const OrigMessageChannel = globalThis.MessageChannel;
-  const openChannels = [];
-  globalThis.MessageChannel = class TrackedMessageChannel extends OrigMessageChannel {
-    constructor() { super(); openChannels.push(this); }
-  };
-  const { doc, window: win, container, restore } = installFakeDom();
-  const copied = [];
-  const intervals = new Set();
-  const timeouts = new Set();
-  win.requestAnimationFrame = (cb) => { const h = setTimeout(() => cb(Date.now()), 0); h.unref?.(); timeouts.add(h); return h; };
-  win.cancelAnimationFrame = (id) => { clearTimeout(id); timeouts.delete(id); };
+function clipboardFixture(t) {
+  trackMessageChannels(t);
+  const copied = [], intervals = new Set(), timeouts = new Set();
+  const { doc, window: win, container, restore } = installFakeDom({
+    globals: { navigator: { clipboard: { writeText: async (txt) => { copied.push(txt); } } } },
+  });
   win.setTimeout = (fn, ms, ...args) => { const h = setTimeout(fn, ms, ...args); h.unref?.(); timeouts.add(h); return h; };
   win.clearTimeout = (id) => { clearTimeout(id); timeouts.delete(id); };
   win.setInterval = (fn, ms, ...args) => { const h = setInterval(fn, ms, ...args); h.unref?.(); intervals.add(h); return h; };
   win.clearInterval = (id) => { clearInterval(id); intervals.delete(id); };
-  globalThis.requestAnimationFrame = win.requestAnimationFrame;
-  globalThis.cancelAnimationFrame = win.cancelAnimationFrame;
-
-  const savedNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  Object.defineProperty(globalThis, "navigator", {
-    configurable: true,
-    writable: true,
-    value: { clipboard: { writeText: async (txt) => { copied.push(txt); } } },
-  });
   t.after(() => {
     for (const h of intervals) clearInterval(h);
     for (const h of timeouts) clearTimeout(h);
-    if (savedNav) Object.defineProperty(globalThis, "navigator", savedNav);
-    else delete globalThis.navigator;
     restore();
-    for (const ch of openChannels) { ch.port1.close(); ch.port2.close(); }
-    globalThis.MessageChannel = OrigMessageChannel;
   });
   return { doc, container, copied, reactProps: getReactProps, activeIntervalCount: () => intervals.size };
 }
@@ -110,7 +91,7 @@ function makeKeyRow(keyId, name, secret, enabled = true) {
 }
 
 async function mountInProviders(t, mod, bridge, element) {
-  const dom = createFakeDom(t);
+  const dom = clipboardFixture(t);
   const root = mod.createRoot(dom.container);
   const wrap = (el) =>
     mod.React.createElement(mod.UiBridgeProvider, { bridge, scrollbars: "native" },
